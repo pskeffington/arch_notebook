@@ -22580,10 +22580,12 @@ impl eframe::App for App {
                             }
                             ui.horizontal(|ui| {
                                 ui.label("Case file");
+                                let case_path_tooltip = self.case_path_input.clone();
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.case_path_input)
                                         .desired_width(260.0),
-                                );
+                                )
+                                .on_hover_text(case_path_tooltip);
                                 if self.data_mode != DataMode::Automation {
                                     ui.label("Description");
                                     ui.add(
@@ -53902,6 +53904,7 @@ mod tests {
                 .expect("correctness fixture is a valid case");
         case.description = "Retained case description".into();
         let mut app = App::automation_context(case, "/tmp/automation-workspace-ui.case.json");
+        let full_case_path = app.case_path_input.clone();
         app.page = super::WorkspacePage::Data;
         app.data_mode = super::DataMode::Automation;
         app.import_path = "sample.csv".into();
@@ -53922,6 +53925,20 @@ mod tests {
                 "expected visible Automation workspace control: {visible}"
             );
         }
+        let path_rect =
+            find_headless_text_rect(&automation_ui, "/tmp/automation-workspace-ui.case.json")
+                .expect("case file path remains visible in the Automation workspace");
+        let tooltip_frame = render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            1.0 / 60.0,
+            vec![egui::Event::PointerMoved(path_rect.center())],
+        );
+        assert!(
+            find_headless_text_point(&tooltip_frame, &full_case_path).is_some(),
+            "hovering the case path should show its full tooltip"
+        );
         for hidden in ["CASE RECORDS", "Description", "Import path", "Export path"] {
             assert!(
                 find_headless_text_point(&automation_ui, hidden).is_none(),
