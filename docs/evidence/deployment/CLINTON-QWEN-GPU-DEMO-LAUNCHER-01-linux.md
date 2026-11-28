@@ -21,8 +21,8 @@ The launcher automatically selects the first enumerated GPU backend (or accepts 
 | Launcher syntax | PASS | `bash -n` exited 0 for both shell scripts; Python AST parsing and SVG XML parsing passed. |
 | Per-user deployment | PASS | Installer exited 0. Installed icon and launcher hashes match repository assets; application-menu and Desktop entries are identical and validated. |
 | Synthetic launcher acceptance | PASS | `python3 scripts/test-qwen-gpu-demo-launcher.py` exercised automatic backend selection, explicit device override, layer flags, private output permissions, ten-page structure and quote validation, missing-device fail-closed behavior, missing-offload rejection, untraceable-quote rejection, and aggregate-only sidecar contents/mode/digests. It uses synthetic pages and a fake runner; it does not invoke Qwen or a GPU. |
-| GPU-only guard on this host | PASS, guard behavior | Running the installed launcher printed `Available devices: (none)` and exited 1 with `/dev/dri/renderD128` not exposed; inference did not start and there was no CPU fallback. |
-| Installed helper synchronized | PASS | Installed helper SHA-256 `c1e42f2397e0f0f1d05b00583f12fc31955611b08f102a3274c6807771952ac7` matches the repository script. Menu and Desktop entries pass `desktop-file-validate`. |
+| GPU-only guard on this host | PASS, guard behavior | Running the installed launcher printed `Available devices: (none)` and exited 1 with `/dev/dri/renderD128` not exposed; it wrote a private BLOCKED sidecar with `inference_started: false`, and no CPU fallback ran. The sidecar digest and inventory digest are recorded in [GPU log-channel evidence](CLINTON-QWEN-GPU-LOG-CHANNEL-FIX-01-linux-20261128.md). |
+| Installed helper synchronized | PASS | Installed helper SHA-256 `a74e781e51bfeaf98bba16e544fd941fec531060a95c508e7f4ea467ee78240a` matches the repository script. Menu and Desktop entries pass `desktop-file-validate`. |
 | Qwen GPU inference | BLOCKED | The current environment exposes no llama.cpp GPU device. No output is accepted as Qwen analysis evidence. |
 
 Installed paths:
@@ -44,7 +44,7 @@ desktop-file-validate packaging/arch/arch-notebook-qwen-gpu-demo.desktop
 /home/sysadmin/.local/bin/arch-notebook-clinton-qwen-gpu-demo
 ```
 
-On this execution context, the final command exits 1 because `/dev/dri/renderD128` is not exposed and llama.cpp enumerates `(none)`. The helper selects the first recognized GPU backend automatically; set `LLAMA_GPU_DEVICE` to an exact enumerated backend ID to select another one. It will not use a CPU fallback. After inference starts, it creates a private `*.evidence.json` sidecar with backend/offload evidence and aggregate artifact hashes. A no-device preflight fails before inference and has only the terminal error, not a sidecar.
+On this execution context, the final command exits 1 because `/dev/dri/renderD128` is not exposed and llama.cpp enumerates `(none)`. The helper selects the first recognized GPU backend automatically; set `LLAMA_GPU_DEVICE` to an exact enumerated backend ID to select another one. It will not use a CPU fallback. After inference starts, it creates a private `*.evidence.json` sidecar with backend/offload evidence and aggregate artifact hashes. A no-device preflight creates a private BLOCKED sidecar with the device-inventory digest and `inference_started: false`.
 
 ## Changed paths
 
