@@ -137,6 +137,15 @@ def main() -> int:
             raise SystemExit("no-device path did not fail closed with a clear message")
         if calls != ["--list-devices"]:
             raise SystemExit("inference runner was invoked despite missing GPU device")
+        blocked_manifest = list(root.glob("gpu-qwen-output-*.evidence.json"))
+        if len(blocked_manifest) != 1:
+            raise SystemExit("missing-device preflight did not create one evidence manifest")
+        blocked = json.loads(blocked_manifest[0].read_text(encoding="utf-8"))
+        if blocked["result"] != "BLOCKED" or blocked["inference_started"] or blocked["output_sha256"] is not None:
+            raise SystemExit("missing-device manifest did not distinguish preflight block from inference")
+        if blocked["device_inventory_sha256"] is None or stat.S_IMODE(blocked_manifest[0].stat().st_mode) != 0o600:
+            raise SystemExit("missing-device manifest omitted inventory digest or private permissions")
+        blocked_manifest[0].unlink()
 
         call_log.unlink()
         no_offload = invoke(root, fake_runner, devices="Available devices:\n  Vulkan0: fixture GPU", call_log=call_log, offload=False)
