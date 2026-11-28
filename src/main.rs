@@ -15795,22 +15795,37 @@ fn rebase_case_chart_coordinates(case: &mut CaseFile) -> Option<(usize, usize, u
         return None;
     }
 
-    let mut coordinates = ChartCoordinateMap::for_case(case);
-    // A stale identity bounds record can leave outliers outside the visible frame.
-    // In that case, derive the recovery frame from the entity coordinates themselves.
-    if coordinates.identity {
-        coordinates = ChartCoordinateMap::from_entity_positions(case);
-    }
-
+    let current_coordinates = ChartCoordinateMap::for_case(case);
+    let projected_entities: Vec<_> = case
+        .entities
+        .iter()
+        .map(|entity| current_coordinates.to_viewport(entity.x, entity.y))
+        .collect();
+    let projected_labels: Vec<_> = case
+        .labels
+        .iter()
+        .map(|label| current_coordinates.to_viewport(label.x, label.y))
+        .collect();
+    let rebased_coordinates = ChartCoordinateMap::from_positions(
+        projected_entities.iter().chain(&projected_labels).copied(),
+    )?;
     let entity_count = case.entities.len();
     let label_count = case.labels.len();
-    for entity in &mut case.entities {
-        let rebased = coordinates.to_viewport(entity.x, entity.y);
+    for (entity, projected) in case.entities.iter_mut().zip(projected_entities) {
+        let rebased = if rebased_coordinates.identity {
+            projected
+        } else {
+            rebased_coordinates.to_viewport(projected.x, projected.y)
+        };
         entity.x = rebased.x;
         entity.y = rebased.y;
     }
-    for label in &mut case.labels {
-        let rebased = coordinates.to_viewport(label.x, label.y);
+    for (label, projected) in case.labels.iter_mut().zip(projected_labels) {
+        let rebased = if rebased_coordinates.identity {
+            projected
+        } else {
+            rebased_coordinates.to_viewport(projected.x, projected.y)
+        };
         label.x = rebased.x;
         label.y = rebased.y;
     }
@@ -15819,6 +15834,27 @@ fn rebase_case_chart_coordinates(case: &mut CaseFile) -> Option<(usize, usize, u
 }
 
 impl ChartCoordinateMap {
+    fn from_positions(positions: impl IntoIterator<Item = egui::Pos2>) -> Option<Self> {
+        let mut min = egui::pos2(f32::INFINITY, f32::INFINITY);
+        let mut max = egui::pos2(f32::NEG_INFINITY, f32::NEG_INFINITY);
+        let mut found = false;
+        for point in positions {
+            if !point.x.is_finite() || !point.y.is_finite() {
+                continue;
+            }
+            found = true;
+            min.x = min.x.min(point.x);
+            min.y = min.y.min(point.y);
+            max.x = max.x.max(point.x);
+            max.y = max.y.max(point.y);
+        }
+        found.then(|| Self {
+            min,
+            max,
+            identity: min.x >= 0.0 && min.y >= 0.0 && max.x <= 1.0 && max.y <= 1.0,
+        })
+    }
+
     fn for_case(case: &CaseFile) -> Self {
         if let Some([min_x, min_y, max_x, max_y]) = case.chart_coordinate_bounds
             && [min_x, min_y, max_x, max_y]
@@ -21778,7 +21814,7 @@ impl eframe::App for App {
                             if ui
                                 .button(&action)
                                 .on_hover_text(
-                                    "Rebase active-chart entities and labels into normalized 0–1 coordinates while retaining the current layout. This changes only the case; save it to keep the coordinate cleanup. SQL snapshots and source data are unchanged.",
+                                    "Rebase active-chart entities and labels into normalized 0–1 coordinates. Current valid bounds preserve the displayed layout; stale bounds or outlying labels are fitted into the normalized frame. This changes only the case; save it to keep the cleanup. SQL snapshots and source data are unchanged.",
                                 )
                                 .clicked()
                             {
@@ -55365,6 +55401,8 @@ mod tests {
         let mut stale_identity_bounds = case.clone();
         stale_identity_bounds.entities[0].y = 1.25;
         stale_identity_bounds.entities[2].y = 140.75;
+        stale_identity_bounds.labels[0].x = 10_000.0;
+        stale_identity_bounds.labels[0].y = -10_000.0;
         stale_identity_bounds.chart_coordinate_bounds = Some([0.0, 0.0, 1.0, 1.0]);
         assert_eq!(
             super::rebase_case_chart_coordinates(&mut stale_identity_bounds),
@@ -55374,6 +55412,12 @@ mod tests {
             stale_identity_bounds.entities.iter().all(|entity| {
                 (0.0..=1.0).contains(&entity.x) && (0.0..=1.0).contains(&entity.y)
             })
+        );
+        assert!(
+            stale_identity_bounds
+                .labels
+                .iter()
+                .all(|label| { (0.0..=1.0).contains(&label.x) && (0.0..=1.0).contains(&label.y) })
         );
     }
 
