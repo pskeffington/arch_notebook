@@ -97,18 +97,25 @@ def main() -> int:
         invocation = call_log.read_text(encoding="utf-8")
         if "--device Vulkan0" not in invocation or "--gpu-layers all" not in invocation:
             raise SystemExit("launcher did not auto-select the enumerated Vulkan device and request GPU layers")
-        outputs = list(root.glob("gpu-qwen-output-*.json"))
+        outputs = [path for path in root.glob("gpu-qwen-output-*.json") if not path.name.endswith(".evidence.json")]
         logs = [path for path in root.glob("gpu-qwen-output-*.log") if not path.name.endswith(".stderr.log")]
         stderr_logs = list(root.glob("gpu-qwen-output-*.stderr.log"))
-        if len(outputs) != 1 or len(logs) != 1 or len(stderr_logs) != 1:
-            raise SystemExit("successful path did not create exactly one private result and backend log")
-        if any(stat.S_IMODE(path.stat().st_mode) != 0o600 for path in outputs + logs + stderr_logs):
+        evidence = list(root.glob("gpu-qwen-output-*.evidence.json"))
+        if len(outputs) != 1 or len(logs) != 1 or len(stderr_logs) != 1 or len(evidence) != 1:
+            raise SystemExit(f"successful path artifact counts differ: outputs={outputs}, logs={logs}, stderr={stderr_logs}, evidence={evidence}; stderr={success.stderr}")
+        if any(stat.S_IMODE(path.stat().st_mode) != 0o600 for path in outputs + logs + stderr_logs + evidence):
             raise SystemExit("successful path did not keep output and backend log private")
         if "10 page records" not in success.stdout:
             raise SystemExit("successful path omitted output validation confirmation")
+        manifest = json.loads(evidence[0].read_text(encoding="utf-8"))
+        if manifest["result"] != "PASS" or manifest["gpu_offload"] != "offloaded 8/8 layers to GPU":
+            raise SystemExit("successful manifest did not capture GPU offload acceptance")
+        if manifest["output_sha256"] is None or manifest["backend_log_sha256"] is None:
+            raise SystemExit("successful manifest omitted output or backend-log digest")
         outputs[0].unlink()
         logs[0].unlink()
         stderr_logs[0].unlink()
+        evidence[0].unlink()
 
         call_log.unlink()
         override = invoke(
@@ -118,9 +125,10 @@ def main() -> int:
         )
         if override.returncode != 0 or "--device CUDA0" not in call_log.read_text(encoding="utf-8"):
             raise SystemExit(f"explicit device override failed: {override.stdout}{override.stderr}")
-        list(root.glob("gpu-qwen-output-*.json"))[0].unlink()
+        [path for path in root.glob("gpu-qwen-output-*.json") if not path.name.endswith(".evidence.json")][0].unlink()
         [path for path in root.glob("gpu-qwen-output-*.log") if not path.name.endswith(".stderr.log")][0].unlink()
         list(root.glob("gpu-qwen-output-*.stderr.log"))[0].unlink()
+        list(root.glob("gpu-qwen-output-*.evidence.json"))[0].unlink()
 
         call_log.unlink()
         no_device = invoke(root, fake_runner, devices="Available devices:\n  (none)", call_log=call_log)
@@ -134,18 +142,22 @@ def main() -> int:
         no_offload = invoke(root, fake_runner, devices="Available devices:\n  Vulkan0: fixture GPU", call_log=call_log, offload=False)
         if no_offload.returncode == 0 or "unverified private output retained" not in no_offload.stderr:
             raise SystemExit("backend without GPU offload evidence was incorrectly accepted")
-        if any(not path.name.endswith(".unverified.json") for path in root.glob("gpu-qwen-output-*.json")):
+        if any(not path.name.endswith((".unverified.json", ".evidence.json")) for path in root.glob("gpu-qwen-output-*.json")):
             raise SystemExit("unverified output was left with the accepted-result filename")
         if len(list(root.glob("gpu-qwen-output-*.unverified.json"))) != 1:
             raise SystemExit("output without backend offload evidence was not retained for private diagnosis")
+        failed_manifest = json.loads(list(root.glob("gpu-qwen-output-*.evidence.json"))[0].read_text(encoding="utf-8"))
+        if failed_manifest["result"] != "FAIL" or failed_manifest["output_sha256"] is None:
+            raise SystemExit("offload failure manifest omitted its failure state or private-output digest")
         for path in list(root.glob("gpu-qwen-output-*.unverified.json")) + [path for path in root.glob("gpu-qwen-output-*.log") if not path.name.endswith(".stderr.log")] + list(root.glob("gpu-qwen-output-*.stderr.log")):
             path.unlink()
+        list(root.glob("gpu-qwen-output-*.evidence.json"))[0].unlink()
 
         call_log.unlink()
         bad_quote = invoke(root, fake_runner, devices="Available devices:\n  Vulkan0: fixture GPU", call_log=call_log, bad_quote=True)
         if bad_quote.returncode == 0 or "quote validation failed" not in bad_quote.stderr:
             raise SystemExit("untraceable quote output was incorrectly accepted")
-        if any(not path.name.endswith(".unverified.json") for path in root.glob("gpu-qwen-output-*.json")):
+        if any(not path.name.endswith((".unverified.json", ".evidence.json")) for path in root.glob("gpu-qwen-output-*.json")):
             raise SystemExit("quote-invalid output was left with the accepted-result filename")
         if len(list(root.glob("gpu-qwen-output-*.unverified.json"))) != 1:
             raise SystemExit("quote-invalid output was not retained privately for diagnosis")
