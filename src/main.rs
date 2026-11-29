@@ -1737,6 +1737,28 @@ fn proximity_map_node_hit_radius(member_count: usize, is_proxy: bool) -> f32 {
     proximity_map_node_radius(member_count) + if is_proxy { 7.0 } else { 4.0 }
 }
 
+fn proximity_group_sample_names(group: &proximity::ContactGroup, entities: &[Entity]) -> String {
+    let names = group
+        .members
+        .iter()
+        .take(2)
+        .filter_map(|id| {
+            entities
+                .iter()
+                .find(|entity| entity.id == *id)
+                .map(|entity| entity.name.as_str())
+        })
+        .collect::<Vec<_>>();
+    let remaining = group.members.len().saturating_sub(names.len());
+    if remaining == 0 {
+        names.join(" · ")
+    } else if names.is_empty() {
+        format!("+{remaining} entities")
+    } else {
+        format!("{} · +{remaining}", names.join(" · "))
+    }
+}
+
 fn proximity_map_node_position(column: usize, row: usize) -> egui::Pos2 {
     egui::pos2(74.0 + column as f32 * 148.0, 50.0 + row as f32 * 64.0)
 }
@@ -29191,8 +29213,9 @@ impl eframe::App for App {
                                             ui.make_persistent_id(("proximity_sampled_group", analysis_origin, group_index)),
                                             egui::Sense::click(),
                                         ).on_hover_text(format!(
-                                            "G{} · hop {} · {} · {}",
+                                            "G{} · {} · hop {} · {} · {}",
                                             group_index + 1,
+                                            proximity_group_sample_names(group, &self.case.entities),
                                             group.hop_distance,
                                             count_with_noun(group.members.len(), "entity", "entities"),
                                             count_with_noun(group.internal_record_count, "internal record", "internal records"),
@@ -29219,8 +29242,9 @@ impl eframe::App for App {
                                 && let Some(group) = analysis.groups.get(group_index)
                             {
                                 format!(
-                                    "G{} · hop {} · {} · {} internal records",
+                                    "G{} · {} · hop {} · {} · {} internal records",
                                     group_index + 1,
+                                    proximity_group_sample_names(group, &self.case.entities),
                                     group.hop_distance,
                                     count_with_noun(group.members.len(), "entity", "entities"),
                                     group.internal_record_count,
@@ -29280,8 +29304,9 @@ impl eframe::App for App {
                                     )).small().color(muted));
                                 }
                                 ui.label(egui::RichText::new(format!(
-                                    "GROUP G{} CONTACTS · hop {} · {} · {}",
+                                    "GROUP G{} CONTACTS · {} · hop {} · {} · {}",
                                     group_index + 1,
+                                    proximity_group_sample_names(group, &self.case.entities),
                                     group.hop_distance,
                                     count_with_noun(group.members.len(), "entity", "entities"),
                                     count_with_noun(analysis.expanded_map_interaction_indices[group_index].len(), "contact group", "contact groups"),
@@ -29298,21 +29323,24 @@ impl eframe::App for App {
                                             } else {
                                                 interaction.first_group
                                             };
+                                            let other_group_names = proximity_group_sample_names(
+                                                &analysis.groups[other_group],
+                                                &self.case.entities,
+                                            );
                                             let key = (interaction.first_group, interaction.second_group);
                                             let selected = self.selected_proximity_interaction == Some(key);
                                             if ui.push_id(("proximity_contact_row", analysis_origin, key), |ui| {
-                                                ui.selectable_label(
-                                                selected,
-                                                format!(
-                                                    "G{} · {} · {} · →{} ←{} ↔{}",
+                                                ui.add(egui::Button::new(format!(
+                                                    "G{} · {} · {} · {} · →{} ←{} ↔{}",
                                                     other_group + 1,
+                                                    other_group_names,
                                                     count_with_noun(interaction.relationship_record_count, "record", "records"),
                                                     count_with_noun(interaction.distinct_endpoint_pair_count, "endpoint pair", "endpoint pairs"),
                                                     interaction.first_to_second_record_count,
                                                     interaction.second_to_first_record_count,
                                                     interaction.undirected_record_count,
-                                                ),
-                                            )
+                                                )).selected(selected).truncate()
+                                            ).on_hover_text(format!("G{} · {}", other_group + 1, proximity_group_sample_names(&analysis.groups[other_group], &self.case.entities)))
                                             }).inner.clicked() {
                                                 self.selected_proximity_interaction = Some(key);
                                             }
@@ -29328,9 +29356,11 @@ impl eframe::App for App {
                                             && let Some(interaction) = analysis.interactions.iter().find(|item| (item.first_group, item.second_group) == key)
                                         {
                                             ui.label(format!(
-                                                "Selected G{} ↔ G{} · {} exact records",
+                                                "Selected G{} ({}) ↔ G{} ({}) · {} exact records",
                                                 interaction.first_group + 1,
+                                                proximity_group_sample_names(&analysis.groups[interaction.first_group], &self.case.entities),
                                                 interaction.second_group + 1,
+                                                proximity_group_sample_names(&analysis.groups[interaction.second_group], &self.case.entities),
                                                 interaction.link_indices.len(),
                                             ));
                                             egui::ScrollArea::vertical()
@@ -29392,9 +29422,6 @@ impl eframe::App for App {
                                 .show_rows(ui, 32.0, analysis.groups.len(), |ui, rows| {
                                     for index in rows {
                                         let group = &analysis.groups[index];
-                                        let sample_names = group.members.iter().take(3)
-                                            .filter_map(|id| self.case.entities.iter().find(|entity| entity.id == *id).map(|entity| entity.name.as_str()))
-                                            .collect::<Vec<_>>().join(" · ");
                                         ui.horizontal(|ui| {
                                             if ui.push_id(("proximity_group_index_row", analysis_origin, index), |ui| {
                                                 ui.selectable_label(
@@ -29406,7 +29433,7 @@ impl eframe::App for App {
                                                     count_with_noun(group.members.len(), "entity", "entities"),
                                                     count_with_noun(group.internal_record_count, "internal record", "internal records"),
                                                 ),
-                                            ).on_hover_text(sample_names)
+                                            ).on_hover_text(proximity_group_sample_names(group, &self.case.entities))
                                             }).inner.clicked() {
                                                 self.selected_proximity_group = Some(index);
                                                 self.selected_proximity_interaction = None;
@@ -29436,6 +29463,14 @@ impl eframe::App for App {
                                         for row in rows {
                                             let interaction = &analysis.interactions[row];
                                             let key = (interaction.first_group, interaction.second_group);
+                                            let first_group_names = proximity_group_sample_names(
+                                                &analysis.groups[interaction.first_group],
+                                                &self.case.entities,
+                                            );
+                                            let second_group_names = proximity_group_sample_names(
+                                                &analysis.groups[interaction.second_group],
+                                                &self.case.entities,
+                                            );
                                             let label = format!(
                                                 "G{} ↔ G{} · {} / {} · →{} ←{} ↔{}",
                                                 interaction.first_group + 1,
@@ -29451,6 +29486,13 @@ impl eframe::App for App {
                                                     self.selected_proximity_interaction == Some(key),
                                                     label,
                                                 )
+                                                .on_hover_text(format!(
+                                                    "G{} · {} ↔ G{} · {}",
+                                                    interaction.first_group + 1,
+                                                    first_group_names,
+                                                    interaction.second_group + 1,
+                                                    second_group_names,
+                                                ))
                                                 .clicked()
                                             {
                                                 self.selected_proximity_interaction = Some(key);
@@ -51080,11 +51122,7 @@ mod tests {
             "selected group should have a rendered selection ring"
         );
         assert!(
-            find_headless_text_rect(
-                &selected_group_view,
-                "G4 · 1 record · 1 endpoint pair · →0 ←0 ↔1"
-            )
-            .is_some(),
+            find_headless_text_rect(&selected_group_view, "G4 · Isolate 012").is_some(),
             "selected group contact missing; visible: {:?}",
             collect_headless_texts(&selected_group_view)
         );
@@ -51092,11 +51130,8 @@ mod tests {
             find_headless_text_rect(&selected_group_view, "Selected G2 ↔ G3 · 2 exact records")
                 .is_none()
         );
-        let interaction_row = find_headless_text_point(
-            &selected_group_view,
-            "G4 · 1 record · 1 endpoint pair · →0 ←0 ↔1",
-        )
-        .expect("selected group exposes its exact adjacent group contact");
+        let interaction_row = find_headless_text_point(&selected_group_view, "G4 · Isolate 012")
+            .expect("selected group exposes its exact adjacent group contact");
         time += 1.0 / 60.0;
         render_headless_app_frame_at(
             &context,
@@ -51153,10 +51188,19 @@ mod tests {
             Vec::new(),
             map_viewport,
         );
+        let selected_analysis = &app.network_proximity_analysis.as_ref().unwrap().1;
         let selected_summary = format!(
-            "Selected G{} ↔ G{} · {} exact records",
+            "Selected G{} ({}) ↔ G{} ({}) · {} exact records",
             first_map_interaction.0 + 1,
+            super::proximity_group_sample_names(
+                &selected_analysis.groups[first_map_interaction.0],
+                &app.case.entities,
+            ),
             first_map_interaction.1 + 1,
+            super::proximity_group_sample_names(
+                &selected_analysis.groups[first_map_interaction.1],
+                &app.case.entities,
+            ),
             selected_record_count,
         );
         assert!(
@@ -51817,11 +51861,7 @@ mod tests {
         assert!(
             find_headless_text_rect(
                 &omitted_pair_shapes,
-                &format!(
-                    "Selected G{} ↔ G{} ·",
-                    omitted_pair.0 + 1,
-                    omitted_pair.1 + 1
-                ),
+                &format!("Selected G{} (", omitted_pair.0 + 1,),
             )
             .is_some()
         );

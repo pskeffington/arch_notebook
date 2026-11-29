@@ -22,6 +22,8 @@ The current installed product binary (`819dd79e…`, product source `5cbb1a9`) p
 
 A separate current-candidate scale run also passes two fictional joined-header snapshots of 7,121 rows each, preserving 7,121 composite record IDs across 4,121 repeated endpoint pairs, nullable attributes, a confidence-decline comparison, and read-only source access during each capture. This acceptance is recorded in [SQL-SCALE-02](docs/evidence/sql-automation/SQL-SCALE-02-current-installed-20261128.md); it does not establish IBM interoperability or live scheduler delivery.
 
+The current source adds a fictional 2,813-entity starburst topology regression and shows representative entity names in map hovers and contact drilldown; its full suite, locked offline builds, and retained Clinton topology render checks pass. These headless checks do not complete native analyst review or establish IBM visual parity. See [starburst scale evidence](docs/evidence/vector-ui/PROXIMITY-MAP-CLINTON-STAR-01-20261128.md) and [named contact drilldown evidence](docs/evidence/vector-ui/PROXIMITY-MAP-ENTITY-LABELS-01-20261128.md).
+
 ## Publish a version
 
 1. Set the new semantic version in `Cargo.toml` and update user-facing release notes.
