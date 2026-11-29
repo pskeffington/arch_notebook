@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "benchmark": "headless_chart_ui_and_egui_tessellation_cpu",
+  "source_commit": "8d47210f1f57a924ae41930d992010b9a5675f28",
+  "fixture_path": "/tmp/arch-notebook-dense-a.case.json",
+  "fixture_sha256": "8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8",
+  "fixture": {
+    "family": "dense",
+    "entities": 10000,
+    "relationship_records": 100000
+  },
+  "build_profile": "release",
+  "viewport_points": { "width": 1440, "height": 900 },
+  "warmup_runs": 5,
+  "iterations": 7,
+  "sample_order": "culling variants alternate order within each warmup and measurement pair",
+  "scope": "headless full-app egui chart frame build and egui CPU tessellation; excludes topology-analysis computation, GPU, compositor, presentation, input-to-display latency, and FPS",
+  "variants": [
+    {
+      "culling_enabled": true,
+      "clipped_shapes": 20350,
+      "tessellated_primitives": 13,
+      "mesh_vertices": 94222,
+      "mesh_indices": 152703,
+      "frame_build_ns": {
+        "min": 79676391,
+        "median": 83326481,
+        "mean": 85268234,
+        "p95": 91160159,
+        "max": 91160159
+      },
+      "cpu_tessellation_ns": {
+        "min": 972187,
+        "median": 1136541,
+        "mean": 1185875,
+        "p95": 1721289,
+        "max": 1721289
+      }
+    },
+    {
+      "culling_enabled": false,
+      "clipped_shapes": 20350,
+      "tessellated_primitives": 13,
+      "mesh_vertices": 94222,
+      "mesh_indices": 152703,
+      "frame_build_ns": {
+        "min": 79565834,
+        "median": 82694305,
+        "mean": 83293057,
+        "p95": 88953240,
+        "max": 88953240
+      },
+      "cpu_tessellation_ns": {
+        "min": 1006454,
+        "median": 1171342,
+        "mean": 1285214,
+        "p95": 1896396,
+        "max": 1896396
+      }
+    }
+  ],
+  "picking_probe": {
+    "visible_route_candidates": 24,
+    "nearby_routes_for_pointer": 2,
+    "repeated_pick_samples": 30,
+    "pick_scan_ns": {
+      "min": 3409,
+      "median": 3437,
+      "mean": 3542,
+      "p95": 3709,
+      "max": 6104
+    },
+    "outcome": "PASS; rendered route resolves and only sampled route indices are considered"
+  }
+}

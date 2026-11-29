@@ -25,6 +25,8 @@ Hop summaries now compute once with the cached analysis in a single pass across 
 | Full Rust suite | **PASS** | `TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target cargo test --locked --offline`: 128 passed, 0 failed, 3 ignored. |
 | Formatting and whitespace | **PASS** | `cargo fmt --all` and `git diff --check`, exit 0. |
 | Deterministic dense workload fixture | **PASS** | Generated the 10,000-entity / 100,000-record dense fixture twice with `scripts/generate-chart-fixtures.py`; outputs matched byte-for-byte (SHA-256 `8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8`), record count was 100,000, and `python3 -m json.tool` accepted the JSON. |
+| Dense topology production map | **PASS** | Exact source `8d47210`, `dense_proximity_map_culls_before_sampling_without_losing_visible_routes`: 48 sampled groups, 576 contact pairs, 156 viewport candidates, 420 hull-culled routes, and 1,872 expected route segments painted inside the production route clip. |
+| Exact-head release dense chart benchmark | **PASS, CPU only** | Exact source `8d47210`; release profile, 10,000 entities / 100,000 records, 1440×900, five warmups and seven measured iterations. Median frame build 83.33 ms, median CPU tessellation 1.14 ms, 20,350 clipped shapes / 94,222 mesh vertices. The two culling-toggle variants have identical output because dense sampling precedes that toggle. [Sanitized raw metrics](artifacts/PROXIMITY-HOP-SUMMARY-DENSE-RELEASE-20261129.json). This excludes topology-analysis computation, GPU, compositor, input-to-display latency, and FPS. |
 | First full-suite attempt | **FAIL — environment capacity** | 109 passed, 17 fixture/database tests failed with `ENOSPC` because `/tmp` was full. Rerunning with `TMPDIR` on the workspace filesystem passed all non-ignored tests. No assertion failure remained. |
 | Native app launch and startup render | **PASS, limited scope** | The installed `e1871f6` build opened the fictional `VECTOR UI CORRECTNESS FIXTURE` on the desktop and a fresh capture showed the chart and Analysis pane. The capture also includes unrelated desktop windows, so it was not added to repository evidence. This does not show the topology summary interaction. |
 | Native pointer/scroll review and GPU presentation | **BLOCKED / NOT MEASURED** | `xwininfo` could not open X display `:0`, and `xdotool` could not create an input connection. Headless results do not establish topology-pane scrolling feel or GPU/compositor/input latency. |
@@ -40,6 +42,13 @@ python3 scripts/generate-chart-fixtures.py --family dense --nodes 10000 --output
 python3 scripts/generate-chart-fixtures.py --family dense --nodes 10000 --output /tmp/dense-b.case.json
 cmp /tmp/dense-a.case.json /tmp/dense-b.case.json
 python3 -m json.tool /tmp/dense-a.case.json >/dev/null
+
+ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE=/tmp/dense-a.case.json \
+ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS=7 \
+TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp \
+CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target \
+  cargo test --release --locked --offline \
+  benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture
 
 CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target \
   cargo test --locked --offline \
@@ -67,4 +76,4 @@ CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target \
 
 ## Handoff status
 
-Summary aggregation and visible-row rendering: **PASS**. Native app launch/startup rendering: **PASS, limited scope**. Topology-pane interaction, GPU/compositor latency, exact-head CI, and IBM interoperability remain **OPEN**. Re-run candidate-bound checks after source changes. The 50,000-group helper test is distinct from the 10,000-entity full-analysis test; neither claims a 50,000-entity import benchmark.
+Summary aggregation and visible-row rendering: **PASS**. Dense topology production-map culling/render test: **PASS**. Exact-head dense release chart frame/tessellation benchmark: **PASS for CPU-only scope**. Native app launch/startup rendering: **PASS, limited scope**. Native topology-pane pointer/scroll review, GPU/compositor latency, exact-head hosted CI, and IBM interoperability remain **OPEN**. Re-run candidate-bound checks after source changes. The 50,000-group helper test is distinct from the 10,000-entity full-analysis test; neither claims a 50,000-entity import benchmark.
