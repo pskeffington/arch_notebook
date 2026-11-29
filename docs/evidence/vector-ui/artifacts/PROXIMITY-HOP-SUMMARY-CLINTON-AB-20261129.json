@@ -1,0 +1,69 @@
+{
+  "benchmark": "production_chart_frame_with_and_without_sampled_clinton_topology",
+  "source_commit": "e1871f6",
+  "fixture": {
+    "label": "retained Clinton corpus; aggregate counts only",
+    "entities": 2813,
+    "relationship_records": 6173,
+    "reachable_entities": 2128,
+    "hop_columns": 10
+  },
+  "topology": {
+    "sampled_groups": 48,
+    "sampled_contact_pairs": 47,
+    "represented_relationship_records": 1315,
+    "crossings_before_reordering": 23,
+    "crossings_after_reordering": 3
+  },
+  "method": {
+    "warmup_frames_per_variant": 5,
+    "measured_frames_per_variant": 20,
+    "variant_order": "alternates for each paired sample",
+    "viewport_points": {
+      "width": 1440,
+      "height": 1600
+    },
+    "scope": "full production Chart frame; toggles only display of previously computed sampled topology"
+  },
+  "without_topology": {
+    "frame_build_ns": {
+      "min": 70770901,
+      "median": 70993233,
+      "mean": 71061679,
+      "p95": 71467468,
+      "max": 71712987
+    },
+    "cpu_tessellation_ns": {
+      "min": 2110916,
+      "median": 2156134,
+      "mean": 2307296,
+      "p95": 2502048,
+      "max": 2511066
+    },
+    "clipped_shapes": 6046
+  },
+  "with_topology": {
+    "frame_build_ns": {
+      "min": 74369034,
+      "median": 74585634,
+      "mean": 74658679,
+      "p95": 75176564,
+      "max": 75276689
+    },
+    "cpu_tessellation_ns": {
+      "min": 3139084,
+      "median": 3170602,
+      "mean": 3180353,
+      "p95": 3242812,
+      "max": 3274218
+    },
+    "clipped_shapes": 6392
+  },
+  "not_measured": [
+    "topology analysis computation",
+    "GPU presentation",
+    "compositor latency",
+    "pointer-to-display latency",
+    "FPS"
+  ]
+}

@@ -21,6 +21,7 @@ Hop summaries now compute once with the cached analysis in a single pass across 
 | Deep synthetic summary regression | **PASS** | 50,000 hop groups with contact and entity counts; `hop_group_summary_handles_deep_large_topologies_in_linear_space` passed. Focused test runtime 0.15 s on the first candidate; the test passed again after summaries moved into cached analysis. This exercises the summary helper, not end-to-end 50k-entity graph analysis. |
 | Full 10k-entity deep-chain topology analysis | **PASS** | `analyze_large_deep_chain_keeps_group_summary_and_map_bounded`: 10,000 reachable entities and hops, 10,000 groups and summaries, 9,999 group interactions, correct endpoint/interior contact counts, 40 sampled hop columns/groups, and 9,998 proxy entities. Focused test passed in 0.41 s. |
 | Production hop-summary viewport | **PASS** | `headless_proximity_hop_summary_virtualizes_large_row_sets_and_reaches_tail`: renders a 10,000-row summary, shows ten rows in the 190 px viewport, scrolls to `Hop 9999`, and keeps the tail viewport at no more than 11 rendered rows. |
+| Retained Clinton corpus topology and production Analysis pane | **PASS** | Exact source `e1871f6`, local `clinton_case_topology` run: 2 passed, 0 failed. The 2,813-entity / 6,173-record case retains 2,128 reachable entities, 10 hop columns, 48 sampled groups, 47 pairs, and 1,315 sampled records; aggregate crossings remain 23→3. The production pane headless A/B measured map-visible frame-build median 74.59 ms vs 70.99 ms without the map, and CPU tessellation median 3.17 ms vs 2.16 ms. This is debug/test-profile CPU timing over 20 frames after five warmups, excluding analysis computation, GPU, compositor, input latency, and FPS. [Aggregate measurements](artifacts/PROXIMITY-HOP-SUMMARY-CLINTON-AB-20261129.json). |
 | Full Rust suite | **PASS** | `TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target cargo test --locked --offline`: 128 passed, 0 failed, 3 ignored. |
 | Formatting and whitespace | **PASS** | `cargo fmt --all` and `git diff --check`, exit 0. |
 | First full-suite attempt | **FAIL — environment capacity** | 109 passed, 17 fixture/database tests failed with `ENOSPC` because `/tmp` was full. Rerunning with `TMPDIR` on the workspace filesystem passed all non-ignored tests. No assertion failure remained. |
@@ -47,6 +48,11 @@ TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp \
 CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target \
   cargo test --locked --offline \
   headless_proximity_hop_summary_virtualizes_large_row_sets_and_reaches_tail
+
+ARCH_NOTEBOOK_CLINTON_CASE_PATH=/home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json \
+TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp \
+CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target \
+  cargo test --locked --offline clinton_case_topology -- --ignored --nocapture
 
 TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp \
 CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target \

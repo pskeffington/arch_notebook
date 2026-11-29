@@ -16,3 +16,16 @@
 | Native rendering/input review | BLOCKED | X11 access failed with `unable to open display ":0"`; Wayland access failed with `Operation not permitted`. Headless output does not establish native appearance or pointer feel. |
 
 This is structural UI coverage, not semantic review of the Clinton records, IBM compatibility validation, or a performance benchmark. No names or entity IDs are included in the test output or evidence.
+
+## Exact current candidate follow-up — 2026-11-29
+
+The two retained-corpus checks were rerun on product source `e1871f6`, including the updated cached hop summary and virtualized production renderer:
+
+```sh
+ARCH_NOTEBOOK_CLINTON_CASE_PATH=/home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json \
+TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp \
+CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target \
+  cargo test --locked --offline clinton_case_topology -- --ignored --nocapture
+```
+
+Result: **2 passed, 0 failed**, exit 0. The structural sampler retained 48 groups, 47 pairs, and 1,315 sampled records; crossings reduced from 23 to 3. The production headless Analysis-pane run scrolled to the sampled topology and rendered selected-group details. In its 20-frame / five-warmup A/B, median frame construction was 74.59 ms with topology visible and 70.99 ms without it; median CPU tessellation was 3.17 ms and 2.16 ms respectively. This test-profile CPU measurement excludes topology-analysis computation, GPU/compositor presentation, pointer latency, and FPS. It is not semantic content review or IBM interoperability validation.
