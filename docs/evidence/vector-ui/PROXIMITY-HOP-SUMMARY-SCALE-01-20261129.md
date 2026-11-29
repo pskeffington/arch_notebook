@@ -22,7 +22,8 @@ Hop summaries now compute once with the cached analysis in a single pass across 
 | Full Rust suite | **PASS** | `TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target cargo test --locked --offline`: 126 passed, 0 failed, 3 ignored. |
 | Formatting and whitespace | **PASS** | `cargo fmt --all` and `git diff --check`, exit 0. |
 | First full-suite attempt | **FAIL — environment capacity** | 109 passed, 17 fixture/database tests failed with `ENOSPC` because `/tmp` was full. Rerunning with `TMPDIR` on the workspace filesystem passed all non-ignored tests. No assertion failure remained. |
-| Native screenshot, pointer review, GPU presentation | **BLOCKED / NOT MEASURED** | Current desktop capture/input access is unavailable in this session. Headless results do not establish native scrolling feel or presentation latency. |
+| Native app launch and startup render | **PASS, limited scope** | The installed build opened the fictional `VECTOR UI CORRECTNESS FIXTURE` on the desktop and a fresh capture showed the chart and Analysis pane. The capture also includes unrelated desktop windows, so it was not added to repository evidence. This does not show the topology summary interaction. |
+| Native pointer/scroll review and GPU presentation | **BLOCKED / NOT MEASURED** | `xwininfo` could not open X display `:0`, and `xdotool` could not create an input connection. Headless results do not establish topology-pane scrolling feel or GPU/compositor/input latency. |
 | Exact-head hosted CI and IBM interoperability | **OPEN** | Not checked for this candidate. |
 
 ## Reproduction
@@ -42,4 +43,4 @@ CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target \
 
 ## Handoff status
 
-Summary aggregation and visible-row rendering: **PASS**. Native interaction, current screenshot, GPU/compositor latency, exact-head CI, and IBM interoperability remain **OPEN**. Re-run candidate-bound checks after source changes. Do not treat the helper stress case as a full 50,000-entity import benchmark.
+Summary aggregation and visible-row rendering: **PASS**. Native app launch/startup rendering: **PASS, limited scope**. Topology-pane interaction, GPU/compositor latency, exact-head CI, and IBM interoperability remain **OPEN**. Re-run candidate-bound checks after source changes. Do not treat the helper stress case as a full 50,000-entity import benchmark.

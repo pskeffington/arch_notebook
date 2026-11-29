@@ -4,7 +4,7 @@
 
 Large-scale review found the hop summary rescanned every contact group for every hop and constructed all rows on every repaint. Summary totals now compute once with the cached topology analysis, and the 190 px pane virtualizes visible rows. The 50,000-hop summary regression and full suite pass: 126 passed, 0 failed, 3 ignored. The first full-suite attempt had 17 filesystem fixture failures because `/tmp` was full; rerunning with `TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp` passed. Native pointer/scroll review, GPU/compositor timing, exact-head CI, and IBM validation remain open. See [scale QA evidence](evidence/vector-ui/PROXIMITY-HOP-SUMMARY-SCALE-01-20261129.md).
 
-The optimized source was rebuilt and installed into the current-user launcher. Isolated installer acceptance, menu/Desktop equality, desktop-file validation, installed executable hash, icon assets, automation helper, MIME definition, and version output all pass. The open notebook process was left running; reopening loads the updated build. See [launcher acceptance](evidence/deployment/LOCAL-INSTALL-24-hop-summary-refresh-20261129.md).
+The optimized source was rebuilt and installed into the current-user launcher. Isolated installer acceptance, menu/Desktop equality, desktop-file validation, installed executable hash, icon assets, automation helper, MIME definition, and version output all pass. A fresh launch on the fictional correctness fixture rendered the startup chart and Analysis pane. Pointer-driven topology review remains open because the X display input connection is inaccessible; GPU/compositor timing is unmeasured. See [launcher acceptance](evidence/deployment/LOCAL-INSTALL-24-hop-summary-refresh-20261129.md).
 
 ## Large import and topology QA — 2026-11-29
 
