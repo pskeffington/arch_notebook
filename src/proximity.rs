@@ -817,6 +817,125 @@ mod tests {
     }
 
     #[test]
+    fn clinton_scale_silo_mesh_condenses_communities_and_surfaces_brokers() {
+        const ENTITY_COUNT: usize = 2_813;
+        const RECORD_COUNT: usize = 6_173;
+        const SILO_COUNT: usize = 8;
+        const MEMBERS_PER_SILO: usize = 350;
+        let mut entities = Vec::with_capacity(ENTITY_COUNT);
+        let origin = id(1);
+        entities.push((origin, "Synthetic central office".to_owned()));
+        let brokers: Vec<_> = (0..SILO_COUNT)
+            .map(|index| {
+                let broker = id(index as u128 + 2);
+                entities.push((broker, format!("Synthetic broker {index}")));
+                broker
+            })
+            .collect();
+        let silos: Vec<Vec<Uuid>> = (0..SILO_COUNT)
+            .map(|silo| {
+                (0..MEMBERS_PER_SILO)
+                    .map(|member| {
+                        let entity_id =
+                            id((SILO_COUNT + 2 + silo * MEMBERS_PER_SILO + member) as u128);
+                        entities
+                            .push((entity_id, format!("Synthetic silo {silo} member {member}")));
+                        entity_id
+                    })
+                    .collect()
+            })
+            .collect();
+        for index in entities.len()..ENTITY_COUNT {
+            let entity_id = id(index as u128 + 1);
+            entities.push((entity_id, format!("Synthetic isolate {index}")));
+        }
+
+        let mut links = Vec::with_capacity(RECORD_COUNT);
+        for broker in &brokers {
+            links.push((origin, *broker, true));
+        }
+        for (silo_index, members) in silos.iter().enumerate() {
+            let broker = brokers[silo_index];
+            for member in members {
+                links.push((broker, *member, true));
+            }
+            for pair in members.windows(2) {
+                links.push((pair[0], pair[1], false));
+            }
+            // Sparse inter-silo messages model brokers routing across otherwise
+            // separate communities without merging same-hop groups.
+            for target_silo in 0..SILO_COUNT {
+                if target_silo != silo_index {
+                    links.push((broker, silos[target_silo][silo_index], false));
+                }
+            }
+        }
+        let unique_record_count = links.len();
+        while links.len() < RECORD_COUNT {
+            let (from, to, directed) =
+                links[(links.len() - unique_record_count) % unique_record_count];
+            links.push((from, to, !directed));
+        }
+        assert_eq!(entities.len(), ENTITY_COUNT);
+        assert_eq!(unique_record_count, 5_656);
+        assert_eq!(links.len(), RECORD_COUNT);
+
+        let analysis = analyze(
+            entities
+                .iter()
+                .map(|(entity_id, name)| (*entity_id, name.as_str())),
+            links.iter().copied(),
+            origin,
+        );
+
+        assert_eq!(analysis.reachable_entity_count, ENTITY_COUNT - 4);
+        assert_eq!(analysis.unreachable_entity_count, 4);
+        assert_eq!(analysis.groups.len(), SILO_COUNT * 2 + 1);
+        assert_eq!(analysis.layers.len(), 2);
+        assert_eq!(analysis.map_group_indices.len(), SILO_COUNT * 2 + 1);
+        assert_eq!(
+            analysis.cross_group_relationship_record_count
+                + analysis
+                    .groups
+                    .iter()
+                    .map(|group| group.internal_record_count)
+                    .sum::<usize>(),
+            RECORD_COUNT
+        );
+        assert_eq!(
+            analysis
+                .expanded_map_interaction_indices
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>(),
+            analysis.interactions.len() * 2
+        );
+
+        for (index, broker) in brokers.iter().enumerate() {
+            let summary = analysis
+                .proxies
+                .iter()
+                .find(|proxy| proxy.entity_id == *broker)
+                .expect("each broker contacts multiple condensed groups");
+            assert_eq!(summary.distinct_group_contacts, SILO_COUNT + 1);
+            assert_eq!(
+                summary.distinct_counterpart_entities,
+                MEMBERS_PER_SILO + SILO_COUNT
+            );
+            assert!(summary.relationship_record_count >= summary.distinct_counterpart_entities);
+            assert!(
+                analysis
+                    .groups
+                    .iter()
+                    .any(|group| { group.hop_distance == 1 && group.members.contains(broker) })
+            );
+            assert!(analysis.groups.iter().any(|group| {
+                group.hop_distance == 2 && group.members.contains(&silos[index][0])
+            }));
+        }
+    }
+
+    #[test]
     fn group_map_sampling_is_bounded_deterministic_and_covers_sampled_hops() {
         let groups_by_hop = [
             vec![0, 1, 2],
