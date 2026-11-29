@@ -24,6 +24,7 @@ Hop summaries now compute once with the cached analysis in a single pass across 
 | Retained Clinton corpus topology and production Analysis pane | **PASS** | Exact source `e1871f6`, local `clinton_case_topology` run: 2 passed, 0 failed. The 2,813-entity / 6,173-record case retains 2,128 reachable entities, 10 hop columns, 48 sampled groups, 47 pairs, and 1,315 sampled records; aggregate crossings remain 23→3. The production pane headless A/B measured map-visible frame-build median 74.59 ms vs 70.99 ms without the map, and CPU tessellation median 3.17 ms vs 2.16 ms. This is debug/test-profile CPU timing over 20 frames after five warmups, excluding analysis computation, GPU, compositor, input latency, and FPS. [Aggregate measurements](artifacts/PROXIMITY-HOP-SUMMARY-CLINTON-AB-20261129.json). |
 | Full Rust suite | **PASS** | `TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target cargo test --locked --offline`: 128 passed, 0 failed, 3 ignored. |
 | Formatting and whitespace | **PASS** | `cargo fmt --all` and `git diff --check`, exit 0. |
+| Deterministic dense workload fixture | **PASS** | Generated the 10,000-entity / 100,000-record dense fixture twice with `scripts/generate-chart-fixtures.py`; outputs matched byte-for-byte (SHA-256 `8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8`), record count was 100,000, and `python3 -m json.tool` accepted the JSON. |
 | First full-suite attempt | **FAIL — environment capacity** | 109 passed, 17 fixture/database tests failed with `ENOSPC` because `/tmp` was full. Rerunning with `TMPDIR` on the workspace filesystem passed all non-ignored tests. No assertion failure remained. |
 | Native app launch and startup render | **PASS, limited scope** | The installed `e1871f6` build opened the fictional `VECTOR UI CORRECTNESS FIXTURE` on the desktop and a fresh capture showed the chart and Analysis pane. The capture also includes unrelated desktop windows, so it was not added to repository evidence. This does not show the topology summary interaction. |
 | Native pointer/scroll review and GPU presentation | **BLOCKED / NOT MEASURED** | `xwininfo` could not open X display `:0`, and `xdotool` could not create an input connection. Headless results do not establish topology-pane scrolling feel or GPU/compositor/input latency. |
@@ -34,6 +35,11 @@ Hop summaries now compute once with the cached analysis in a single pass across 
 ```sh
 cargo fmt --all
 git diff --check
+
+python3 scripts/generate-chart-fixtures.py --family dense --nodes 10000 --output /tmp/dense-a.case.json
+python3 scripts/generate-chart-fixtures.py --family dense --nodes 10000 --output /tmp/dense-b.case.json
+cmp /tmp/dense-a.case.json /tmp/dense-b.case.json
+python3 -m json.tool /tmp/dense-a.case.json >/dev/null
 
 CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target \
   cargo test --locked --offline \
