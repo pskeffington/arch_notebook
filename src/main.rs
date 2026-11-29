@@ -26977,6 +26977,72 @@ impl eframe::App for App {
                                 }
                             }
                         }
+                        if let Some(link_index) = self
+                            .selected_link
+                            .filter(|index| visible_link_indices.contains(index))
+                            && let Some(link) = self.case.links.get(link_index)
+                            && let (Some(&from), Some(&to)) = (
+                                entity_positions.get(&link.from),
+                                entity_positions.get(&link.to),
+                            )
+                        {
+                            let lane = route_lanes[link_index] * chart_zoom;
+                            let points = connection_curve_points(
+                                from,
+                                to,
+                                lane,
+                                link.from == link.to,
+                            );
+                            let label_mid = connection_label_position(
+                                &points,
+                                link.from == link.to,
+                                lane,
+                                chart_zoom,
+                            );
+                            let label_rect = egui::Rect::from_center_size(
+                                label_mid,
+                                egui::vec2(110.0, 18.0) * chart_zoom,
+                            );
+                            if chart_link_route_may_intersect_viewport(
+                                &points,
+                                label_rect,
+                                link.attributes.len(),
+                                rect,
+                                chart_zoom,
+                            ) {
+                                for segment in points.windows(2) {
+                                    p.line_segment(
+                                        [segment[0], segment[1]],
+                                        egui::Stroke::new(3.0 * chart_zoom, cyan),
+                                    );
+                                }
+                                if link.directed
+                                    && let Some((tip, tangent)) = connection_arrowhead(
+                                        &points,
+                                        from.distance_sq(to) <= f32::EPSILON,
+                                        chart_zoom,
+                                    )
+                                {
+                                    let wing = egui::vec2(-tangent.y, tangent.x)
+                                        * 5.0
+                                        * chart_zoom;
+                                    p.line_segment(
+                                        [
+                                            tip,
+                                            tip - tangent * 10.0 * chart_zoom + wing,
+                                        ],
+                                        egui::Stroke::new(3.0 * chart_zoom, cyan),
+                                    );
+                                    p.line_segment(
+                                        [
+                                            tip,
+                                            tip - tangent * 10.0 * chart_zoom - wing,
+                                        ],
+                                        egui::Stroke::new(3.0 * chart_zoom, cyan),
+                                    );
+                                }
+                            }
+                        }
                         for (link_index, mid, label_rect) in link_label_geometry {
                             let link = &self.case.links[link_index];
                             let in_path = path_link_indices.contains(&link_index);
@@ -53297,7 +53363,10 @@ mod tests {
         let selected_shapes =
             render_headless_app_frame(&context, &mut app, &mut frame, 3.0 / 60.0, Vec::new());
         assert_eq!(count_relationship_labels(&selected_shapes), 1);
-        assert_eq!(count_route_segments(&selected_shapes), auto_route_count);
+        assert_eq!(
+            count_route_segments(&selected_shapes),
+            auto_route_count + 16
+        );
 
         let mut time = 3.0 / 60.0;
         click_headless_text(&context, &mut app, &mut frame, &mut time, "View…");
@@ -53321,7 +53390,7 @@ mod tests {
         let all_shapes =
             render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         assert_eq!(count_relationship_labels(&all_shapes), 40);
-        assert_eq!(count_route_segments(&all_shapes), auto_route_count);
+        assert_eq!(count_route_segments(&all_shapes), auto_route_count + 16);
 
         app.show_all_relationship_labels = false;
         app.selected_link = None;
@@ -53438,6 +53507,107 @@ mod tests {
                 22.0,
             ),
             Some(selected_link)
+        );
+    }
+
+    #[test]
+    fn selected_chart_route_is_repainted_above_crossings_below_entities() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let entities = [
+            (83_001, "Northwest", 0.25, 0.25),
+            (83_002, "Southeast", 0.75, 0.75),
+            (83_003, "Southwest", 0.25, 0.75),
+            (83_004, "Northeast", 0.75, 0.25),
+        ];
+        case.entities = entities
+            .into_iter()
+            .map(|(id, name, x, y)| Entity {
+                id: Uuid::from_u128(id),
+                x,
+                y,
+                ..layout_entity(name, "PERSON", false)
+            })
+            .collect();
+        let make_link = |from, to, connection_id: &str| super::Link {
+            from: Uuid::from_u128(from),
+            to: Uuid::from_u128(to),
+            connection_id: connection_id.into(),
+            label: "CONTACTS".into(),
+            date: String::new(),
+            confidence: 3,
+            directed: false,
+            notes: String::new(),
+            source_notes: String::new(),
+            source_reference: String::new(),
+            ingest_source: None,
+            attributes: Vec::new(),
+        };
+        case.links = vec![
+            make_link(83_001, 83_002, "selected-crossing"),
+            make_link(83_003, 83_004, "later-crossing"),
+        ];
+
+        let mut app = App::automation_context(case, "/tmp/chart-selected-crossing.case.json");
+        app.selected_link = Some(0);
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let selected_color = egui::Color32::from_rgb(73, 211, 207);
+        let base_color = egui::Color32::from_rgb(72, 104, 120);
+        let selected_overlay_positions: Vec<usize> = shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, clipped)| match &clipped.shape {
+                egui::epaint::Shape::LineSegment { stroke, .. }
+                    if stroke.color == selected_color =>
+                {
+                    Some(index)
+                }
+                _ => None,
+            })
+            .collect();
+        let later_crossing_positions: Vec<usize> = shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, clipped)| match &clipped.shape {
+                egui::epaint::Shape::QuadraticBezier(curve)
+                    if matches!(
+                        &curve.stroke.color,
+                        egui::epaint::ColorMode::Solid(color) if *color == base_color
+                    ) =>
+                {
+                    Some(index)
+                }
+                _ => None,
+            })
+            .collect();
+        let first_entity_card_position = shapes
+            .iter()
+            .enumerate()
+            .find_map(|(index, clipped)| match &clipped.shape {
+                egui::epaint::Shape::Rect(rect)
+                    if rect.fill == egui::Color32::from_rgb(25, 39, 51) =>
+                {
+                    Some(index)
+                }
+                _ => None,
+            })
+            .expect("entity cards are painted after graph routes");
+
+        assert_eq!(
+            selected_overlay_positions.len(),
+            16,
+            "selected route receives a complete 16-segment highlight overlay"
+        );
+        assert!(
+            selected_overlay_positions.first().unwrap() > later_crossing_positions.last().unwrap(),
+            "the selected diagonal is repainted above the later crossing route"
+        );
+        assert!(
+            selected_overlay_positions.last().unwrap() < &first_entity_card_position,
+            "the selected route remains below entity cards"
         );
     }
 
