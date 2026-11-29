@@ -32552,12 +32552,15 @@ fn chart_link_cycle_candidates(
             let to = case.entities.get(*entity_indices.get(&link.to)?)?;
             let from_pos = positions[&from.id];
             let to_pos = positions[&to.id];
-            let points = connection_curve_points(
-                from_pos,
-                to_pos,
-                route_lanes[index] * zoom,
-                link.from == link.to,
-            );
+            let lane = route_lanes[index] * zoom;
+            let hit_region =
+                egui::Rect::from_center_size(pointer, egui::vec2(44.0 * zoom, 44.0 * zoom));
+            if !connection_curve_control_bounds(from_pos, to_pos, lane, link.from == link.to)
+                .intersects(hit_region)
+            {
+                return None;
+            }
+            let points = connection_curve_points(from_pos, to_pos, lane, link.from == link.to);
             Some((index, polyline_distance(pointer, &points)))
         })
         .filter(|(_, distance)| *distance < 22.0 * zoom)
@@ -33220,6 +33223,36 @@ fn connection_curve_points(
             + end.to_vec2() * (t * t);
         egui::pos2(point.x, point.y)
     })
+}
+
+fn connection_curve_control_bounds(
+    start: egui::Pos2,
+    end: egui::Pos2,
+    lane: f32,
+    is_self_loop: bool,
+) -> egui::Rect {
+    let mut min = start.min(end);
+    let mut max = start.max(end);
+    let mut include = |point: egui::Pos2| {
+        min = min.min(point);
+        max = max.max(point);
+    };
+    if is_self_loop || start.distance_sq(end) <= f32::EPSILON {
+        let radius = lane.abs().max(18.0) * 3.0;
+        let lane_side = if lane.is_sign_negative() { -1.0 } else { 1.0 };
+        if is_self_loop {
+            include(start + egui::vec2(radius * lane_side, -2.0 * radius));
+            include(start + egui::vec2(-radius * lane_side, -2.0 * radius));
+        } else {
+            include(start + egui::vec2(2.0 * radius * lane_side, -radius));
+            include(start + egui::vec2(2.0 * radius * lane_side, radius));
+        }
+    } else {
+        let direction = (end - start).normalized();
+        let normal = egui::vec2(-direction.y, direction.x);
+        include(start.lerp(end, 0.5) + normal * lane * 2.0);
+    }
+    egui::Rect::from_min_max(min, max)
 }
 
 /// Conservatively keeps a routed record when its line or nearby chart
@@ -55470,6 +55503,39 @@ mod tests {
                 .all(|point| point.x.is_finite() && point.y.is_finite())
         );
         assert_ne!(center[8], upper_lane[8]);
+    }
+
+    #[test]
+    fn connection_curve_control_bounds_enclose_every_sampled_route_point() {
+        let cases = [
+            (egui::pos2(20.0, 30.0), egui::pos2(380.0, 260.0), 0.0, false),
+            (
+                egui::pos2(20.0, 30.0),
+                egui::pos2(380.0, 260.0),
+                72.0,
+                false,
+            ),
+            (
+                egui::pos2(120.0, 140.0),
+                egui::pos2(120.0, 140.0),
+                18.0,
+                true,
+            ),
+            (
+                egui::pos2(120.0, 140.0),
+                egui::pos2(120.0, 140.0),
+                -54.0,
+                false,
+            ),
+        ];
+        for (start, end, lane, is_self_loop) in cases {
+            let bounds = super::connection_curve_control_bounds(start, end, lane, is_self_loop);
+            let points = super::connection_curve_points(start, end, lane, is_self_loop);
+            assert!(
+                points.iter().all(|point| bounds.contains(*point)),
+                "curve point escaped conservative bounds: {bounds:?}"
+            );
+        }
     }
 
     #[test]
