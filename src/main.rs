@@ -51868,6 +51868,124 @@ mod tests {
     }
 
     #[test]
+    fn clinton_scale_silo_mesh_renders_in_production_analysis_pane() {
+        let (fixture_entities, fixture_links, origin, brokers, _) =
+            super::proximity::clinton_scale_silo_mesh_fixture();
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        case.entities = fixture_entities
+            .into_iter()
+            .enumerate()
+            .map(|(index, (entity_id, name))| {
+                let mut entity = layout_entity(&name, "SYNTHETIC ENTITY", false);
+                entity.id = entity_id;
+                entity.x = (index % 64) as f32 / 63.0;
+                entity.y = (index / 64) as f32 / 44.0;
+                entity.detail.clear();
+                entity
+            })
+            .collect();
+        case.links = fixture_links
+            .into_iter()
+            .enumerate()
+            .map(|(index, (from, to, directed))| super::Link {
+                from,
+                to,
+                connection_id: format!("synthetic-silo-record-{index}"),
+                label: "EMAIL CONTACT".into(),
+                date: String::new(),
+                confidence: 2,
+                directed,
+                notes: String::new(),
+                source_notes: String::new(),
+                source_reference: String::new(),
+                ingest_source: None,
+                attributes: Vec::new(),
+            })
+            .collect();
+
+        let mut app = App::automation_context(case, "/tmp/clinton-silo-mesh-ui.case.json");
+        app.selected = Some(origin);
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let initial = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            egui::vec2(1_440.0, 900.0),
+        );
+        assert!(find_headless_text_point(&initial, "Measure hop layers").is_some());
+        click_headless_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            "Measure hop layers",
+        );
+        let analysis = &app
+            .network_proximity_analysis
+            .as_ref()
+            .expect("the production action builds the silo topology")
+            .1;
+        assert_eq!(app.case.entities.len(), 2_813);
+        assert_eq!(app.case.links.len(), 6_173);
+        assert_eq!(analysis.groups.len(), 17);
+        assert_eq!(analysis.map_group_indices.len(), 17);
+        assert_eq!(analysis.reachable_entity_count, 2_809);
+        assert_eq!(analysis.unreachable_entity_count, 4);
+        let broker_group = analysis
+            .groups
+            .iter()
+            .position(|group| group.members.contains(&brokers[0]))
+            .expect("broker appears in its hop-layer group");
+        assert_eq!(
+            analysis.expanded_map_interaction_indices[broker_group].len(),
+            9
+        );
+        let mut scroll_time = time + 1.0 / 60.0;
+        let visible_summary = scroll_headless_until_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut scroll_time,
+            "CONTACT GROUPS BY HOP",
+            egui::pos2(1_370.0, 780.0),
+        );
+        assert!(find_headless_text_rect(&visible_summary, "CONTACT GROUPS BY HOP").is_some());
+        let visible_map = scroll_headless_until_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut scroll_time,
+            "SAMPLED CONTACT TOPOLOGY",
+            egui::pos2(1_370.0, 780.0),
+        );
+        assert!(find_headless_text_rect(&visible_map, "GROUP CONTACT TOPOLOGY").is_some());
+        assert!(find_headless_text_rect(&visible_map, "SAMPLED CONTACT TOPOLOGY").is_some());
+
+        app.selected_proximity_group = Some(broker_group);
+        let heading = format!("GROUP G{} CONTACTS", broker_group + 1);
+        let selected_broker = scroll_headless_until_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut scroll_time,
+            &heading,
+            egui::pos2(1_370.0, 780.0),
+        );
+        assert!(find_headless_text_rect(&selected_broker, &heading).is_some());
+        assert!(
+            collect_headless_texts(&selected_broker)
+                .iter()
+                .any(|text| text.contains("9 contact groups"))
+        );
+    }
+
+    #[test]
     fn headless_chart_paint_culls_offscreen_relationship_labels() {
         fn count_relationship_labels(shapes: &[egui::epaint::ClippedShape]) -> usize {
             fn count(shape: &egui::epaint::Shape) -> usize {

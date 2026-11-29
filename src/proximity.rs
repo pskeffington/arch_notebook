@@ -182,6 +182,76 @@ fn reorder_map_column(
     });
 }
 
+#[cfg(test)]
+pub(super) fn clinton_scale_silo_mesh_fixture() -> (
+    Vec<(Uuid, String)>,
+    Vec<(Uuid, Uuid, bool)>,
+    Uuid,
+    Vec<Uuid>,
+    Vec<Vec<Uuid>>,
+) {
+    const ENTITY_COUNT: usize = 2_813;
+    const RECORD_COUNT: usize = 6_173;
+    const SILO_COUNT: usize = 8;
+    const MEMBERS_PER_SILO: usize = 350;
+    let id = |value: u128| Uuid::from_u128(value);
+    let mut entities = Vec::with_capacity(ENTITY_COUNT);
+    let origin = id(1);
+    entities.push((origin, "Synthetic central office".to_owned()));
+    let brokers: Vec<_> = (0..SILO_COUNT)
+        .map(|index| {
+            let broker = id(index as u128 + 2);
+            entities.push((broker, format!("Synthetic broker {index}")));
+            broker
+        })
+        .collect();
+    let silos: Vec<Vec<Uuid>> = (0..SILO_COUNT)
+        .map(|silo| {
+            (0..MEMBERS_PER_SILO)
+                .map(|member| {
+                    let entity_id = id((SILO_COUNT + 2 + silo * MEMBERS_PER_SILO + member) as u128);
+                    entities.push((entity_id, format!("Synthetic silo {silo} member {member}")));
+                    entity_id
+                })
+                .collect()
+        })
+        .collect();
+    for index in entities.len()..ENTITY_COUNT {
+        let entity_id = id(index as u128 + 1);
+        entities.push((entity_id, format!("Synthetic isolate {index}")));
+    }
+
+    let mut links = Vec::with_capacity(RECORD_COUNT);
+    for broker in &brokers {
+        links.push((origin, *broker, true));
+    }
+    for (silo_index, members) in silos.iter().enumerate() {
+        let broker = brokers[silo_index];
+        for member in members {
+            links.push((broker, *member, true));
+        }
+        for pair in members.windows(2) {
+            links.push((pair[0], pair[1], false));
+        }
+        // Sparse inter-silo messages model brokers routing across otherwise
+        // separate communities without merging same-hop groups.
+        for target_silo in 0..SILO_COUNT {
+            if target_silo != silo_index {
+                links.push((broker, silos[target_silo][silo_index], false));
+            }
+        }
+    }
+    let unique_record_count = links.len();
+    while links.len() < RECORD_COUNT {
+        let (from, to, directed) = links[(links.len() - unique_record_count) % unique_record_count];
+        links.push((from, to, !directed));
+    }
+    assert_eq!(entities.len(), ENTITY_COUNT);
+    assert_eq!(unique_record_count, 5_656);
+    assert_eq!(links.len(), RECORD_COUNT);
+    (entities, links, origin, brokers, silos)
+}
+
 /// Build a deterministic, undirected and unweighted contact roll-up from an
 /// origin. Directions and parallel records do not alter hop distance or group
 /// membership; cross-group summaries still preserve direction and every link
@@ -822,63 +892,7 @@ mod tests {
         const RECORD_COUNT: usize = 6_173;
         const SILO_COUNT: usize = 8;
         const MEMBERS_PER_SILO: usize = 350;
-        let mut entities = Vec::with_capacity(ENTITY_COUNT);
-        let origin = id(1);
-        entities.push((origin, "Synthetic central office".to_owned()));
-        let brokers: Vec<_> = (0..SILO_COUNT)
-            .map(|index| {
-                let broker = id(index as u128 + 2);
-                entities.push((broker, format!("Synthetic broker {index}")));
-                broker
-            })
-            .collect();
-        let silos: Vec<Vec<Uuid>> = (0..SILO_COUNT)
-            .map(|silo| {
-                (0..MEMBERS_PER_SILO)
-                    .map(|member| {
-                        let entity_id =
-                            id((SILO_COUNT + 2 + silo * MEMBERS_PER_SILO + member) as u128);
-                        entities
-                            .push((entity_id, format!("Synthetic silo {silo} member {member}")));
-                        entity_id
-                    })
-                    .collect()
-            })
-            .collect();
-        for index in entities.len()..ENTITY_COUNT {
-            let entity_id = id(index as u128 + 1);
-            entities.push((entity_id, format!("Synthetic isolate {index}")));
-        }
-
-        let mut links = Vec::with_capacity(RECORD_COUNT);
-        for broker in &brokers {
-            links.push((origin, *broker, true));
-        }
-        for (silo_index, members) in silos.iter().enumerate() {
-            let broker = brokers[silo_index];
-            for member in members {
-                links.push((broker, *member, true));
-            }
-            for pair in members.windows(2) {
-                links.push((pair[0], pair[1], false));
-            }
-            // Sparse inter-silo messages model brokers routing across otherwise
-            // separate communities without merging same-hop groups.
-            for target_silo in 0..SILO_COUNT {
-                if target_silo != silo_index {
-                    links.push((broker, silos[target_silo][silo_index], false));
-                }
-            }
-        }
-        let unique_record_count = links.len();
-        while links.len() < RECORD_COUNT {
-            let (from, to, directed) =
-                links[(links.len() - unique_record_count) % unique_record_count];
-            links.push((from, to, !directed));
-        }
-        assert_eq!(entities.len(), ENTITY_COUNT);
-        assert_eq!(unique_record_count, 5_656);
-        assert_eq!(links.len(), RECORD_COUNT);
+        let (entities, links, origin, brokers, silos) = super::clinton_scale_silo_mesh_fixture();
 
         let analysis = analyze(
             entities
