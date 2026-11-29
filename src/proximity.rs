@@ -1064,6 +1064,59 @@ mod tests {
     }
 
     #[test]
+    fn analyze_large_deep_chain_keeps_group_summary_and_map_bounded() {
+        const ENTITY_COUNT: usize = 10_000;
+        let entities: Vec<_> = (0..ENTITY_COUNT)
+            .map(|index| {
+                (
+                    id(index as u128 + 1),
+                    format!("Deep-chain entity {index:05}"),
+                )
+            })
+            .collect();
+        let links: Vec<_> = (0..ENTITY_COUNT - 1)
+            .map(|index| (id(index as u128 + 1), id(index as u128 + 2), true))
+            .collect();
+
+        let analysis = analyze(
+            entities
+                .iter()
+                .map(|(entity_id, name)| (*entity_id, name.as_str())),
+            links.iter().copied(),
+            id(1),
+        );
+
+        assert_eq!(analysis.reachable_entity_count, ENTITY_COUNT);
+        assert_eq!(analysis.unreachable_entity_count, 0);
+        assert_eq!(analysis.layers.len(), ENTITY_COUNT - 1);
+        assert_eq!(analysis.groups.len(), ENTITY_COUNT);
+        assert_eq!(analysis.hop_summaries.len(), ENTITY_COUNT);
+        assert!(
+            analysis
+                .hop_summaries
+                .iter()
+                .all(|summary| summary.group_count == 1)
+        );
+        assert_eq!(analysis.hop_summaries[0].contact_count, 1);
+        assert_eq!(analysis.hop_summaries[ENTITY_COUNT / 2].contact_count, 2);
+        assert_eq!(analysis.hop_summaries[ENTITY_COUNT - 1].contact_count, 1);
+        assert_eq!(analysis.map_hops.len(), 40);
+        assert_eq!(analysis.map_group_indices.len(), 40);
+        assert!(
+            analysis
+                .map_groups_by_column
+                .iter()
+                .all(|column| column.len() == 1)
+        );
+        assert_eq!(analysis.interactions.len(), ENTITY_COUNT - 1);
+        assert_eq!(
+            analysis.cross_group_relationship_record_count,
+            ENTITY_COUNT - 1
+        );
+        assert_eq!(analysis.proxies.len(), ENTITY_COUNT - 2);
+    }
+
+    #[test]
     fn sampled_group_rows_follow_contacts_to_reduce_crossings_deterministically() {
         let mut columns = vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]];
         let interactions: Vec<GroupInteraction> = (0..4)

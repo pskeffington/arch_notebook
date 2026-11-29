@@ -1929,6 +1929,34 @@ fn proximity_map_height(row_count: usize) -> f32 {
     50.0 + row_count as f32 * 64.0
 }
 
+fn proximity_hop_summary_ui(
+    ui: &mut egui::Ui,
+    analysis_origin: Uuid,
+    hop_summaries: &[proximity::HopGroupSummary],
+) {
+    egui::ScrollArea::vertical()
+        .id_salt(("proximity_hop_group_overview", analysis_origin))
+        .max_height(190.0)
+        .show_rows(ui, 20.0, hop_summaries.len(), |ui, visible_hops| {
+            egui::Grid::new(("proximity_hop_group_grid", analysis_origin))
+                .striped(true)
+                .show(ui, |ui| {
+                    for hop in visible_hops {
+                        let summary = hop_summaries[hop];
+                        ui.label(format!("Hop {hop}"));
+                        ui.label(count_with_noun(summary.group_count, "group", "groups"));
+                        ui.label(count_with_noun(
+                            summary.contact_count,
+                            "group contact",
+                            "group contacts",
+                        ));
+                        ui.label(count_with_noun(summary.entity_count, "entity", "entities"));
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
 fn count_with_noun(count: usize, singular: &str, plural: &str) -> String {
     format!("{count} {}", if count == 1 { singular } else { plural })
 }
@@ -29239,23 +29267,7 @@ impl eframe::App for App {
                                 "GROUP CONTACT TOPOLOGY · select any group to display its full direct contacts, record counts, distinct endpoint pairs, direction, and source records.",
                             ).small().color(muted));
                             let hop_count = analysis.hop_summaries.len();
-                            egui::ScrollArea::vertical()
-                                .id_salt(("proximity_hop_group_overview", analysis_origin))
-                                .max_height(190.0)
-                                .show_rows(ui, 20.0, hop_count, |ui, visible_hops| {
-                                    egui::Grid::new(("proximity_hop_group_grid", analysis_origin))
-                                        .striped(true)
-                                        .show(ui, |ui| {
-                                            for hop in visible_hops {
-                                                let summary = analysis.hop_summaries[hop];
-                                                ui.label(format!("Hop {hop}"));
-                                                ui.label(count_with_noun(summary.group_count, "group", "groups"));
-                                                ui.label(count_with_noun(summary.contact_count, "group contact", "group contacts"));
-                                                ui.label(count_with_noun(summary.entity_count, "entity", "entities"));
-                                                ui.end_row();
-                                            }
-                                        });
-                                });
+                            proximity_hop_summary_ui(ui, *analysis_origin, &analysis.hop_summaries);
                             ui.label(egui::RichText::new(format!(
                                 "Network summary · {} · {} · {} reachable · {} outside the origin component. Select a group to inspect its complete external contacts.",
                                 count_with_noun(analysis.groups.len(), "contact group", "contact groups"),
@@ -51164,6 +51176,94 @@ mod tests {
             4,
             viewport,
         ));
+    }
+
+    #[test]
+    fn headless_proximity_hop_summary_virtualizes_large_row_sets_and_reaches_tail() {
+        const HOP_COUNT: usize = 10_000;
+        let summaries: Vec<super::proximity::HopGroupSummary> = (0..HOP_COUNT)
+            .map(|hop| super::proximity::HopGroupSummary {
+                group_count: 1,
+                contact_count: usize::from(hop > 0) + usize::from(hop + 1 < HOP_COUNT),
+                entity_count: 1,
+            })
+            .collect();
+        let context = egui::Context::default();
+        let origin = Uuid::from_u128(900_000);
+        let render = |time, events| {
+            context
+                .run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600.0, 260.0),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |context| {
+                        egui::CentralPanel::default().show(context, |ui| {
+                            super::proximity_hop_summary_ui(ui, origin, &summaries);
+                        });
+                    },
+                )
+                .shapes
+        };
+
+        let first_page = render(0.0, Vec::new());
+        let first_page_text = collect_headless_texts(&first_page);
+        assert!(first_page_text.iter().any(|text| text == "Hop 0"));
+        let scroll_pointer = find_headless_text_rect(&first_page, "Hop 0")
+            .expect("first hop row is visible")
+            .center();
+        let visible_first_page_rows = first_page_text
+            .iter()
+            .filter(|text| text.starts_with("Hop "))
+            .count();
+        assert!(
+            (1..=11).contains(&visible_first_page_rows),
+            "190 px viewport built {visible_first_page_rows} hop rows"
+        );
+
+        let mut time = 1.0;
+        let mut last_page_text = Vec::new();
+        for _ in 0..200 {
+            let _scrolling_page = render(
+                time,
+                vec![
+                    egui::Event::PointerMoved(scroll_pointer),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -5_000.0),
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+            );
+            time += 1.0 / 60.0;
+            let last_page = render(time, Vec::new());
+            last_page_text = collect_headless_texts(&last_page);
+            if last_page_text.iter().any(|text| text == "Hop 9999") {
+                break;
+            }
+            time += 1.0 / 60.0;
+        }
+        assert!(
+            last_page_text.iter().any(|text| text == "Hop 9999"),
+            "the last summary row must be reachable by scrolling; visible hops: {:?}",
+            last_page_text
+                .iter()
+                .filter(|text| text.starts_with("Hop "))
+                .collect::<Vec<_>>()
+        );
+        let visible_last_page_rows = last_page_text
+            .iter()
+            .filter(|text| text.starts_with("Hop "))
+            .count();
+        assert!(
+            (1..=11).contains(&visible_last_page_rows),
+            "190 px viewport built {visible_last_page_rows} hop rows at the tail"
+        );
     }
 
     #[test]
