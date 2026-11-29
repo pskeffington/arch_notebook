@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "source_commit": "51573272e9ab4c03a288b15fe205b04960f51cfe",
+  "binary_sha256": "ac106a6e90a3668ae6a5be3e490dcdb3e5c8e8987e3cb03696ef4bef86a3f7c5",
+  "result": "PASS",
+  "automation": {
+    "result": "PASS",
+    "comparison_snapshot_connection_counts": [4, 4],
+    "comparison_rows": 3,
+    "expected_delta_kinds": [
+      "added",
+      "confidence_declined",
+      "removed",
+      "source_notes_changed"
+    ],
+    "schema_drift_preflight_rejected_without_case_mutation": true,
+    "failed_run_history_retained": true,
+    "missing_column_diagnosis_and_reviewed_repair": true,
+    "batch_resume_skipped_successful_job": true,
+    "changed_configuration_resume_rejected_without_case_mutation": true,
+    "csv_tsv_roundtrip_values_match": true,
+    "sqlite_source_unchanged_during_captures_preflight_and_chart_exchange": true
+  },
+  "scale": {
+    "result": "PASS",
+    "snapshots": 2,
+    "source_rows_per_snapshot": 7121,
+    "distinct_composite_record_ids": 7121,
+    "endpoint_entities": 1500,
+    "repeated_endpoint_pairs": 4121,
+    "nullable_attributes_handled": true,
+    "confidence_decline_compared": true,
+    "skipped_rows": 0,
+    "sqlite_source_unchanged_during_each_capture": true
+  },
+  "not_tested": [
+    "IBM Series Import application and schema validation",
+    "live systemd timer dispatch",
+    "live macOS LaunchAgent dispatch",
+    "Qwen or human corpus content review"
+  ]
+}

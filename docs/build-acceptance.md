@@ -1335,3 +1335,7 @@ The silo-mesh follow-up adds eight separate 350-member communities with eight br
 ## Current topology-label candidate installation — 2026-11-28
 
 The optimized candidate built from source `b25f5ae` is installed to the current user's launcher. Its binary hash matches the release build; the Desktop/menu entries, scalable/high-resolution icons, automation helper, and case MIME definition pass isolated Linux user-install acceptance. Native launch remains blocked: X11 cannot open `:0`, and the Wayland launch exits in Winit with `Connection(NoCompositor)`. See [LOCAL-INSTALL-18](evidence/deployment/LOCAL-INSTALL-18-current-topology-labels-20261128.md).
+
+## Current-branch SQL automation and joined-header scale — 2026-11-28
+
+Source `51573272e9ab4c03a288b15fe205b04960f51cfe` builds successfully in locked offline debug mode. The disposable SQL automation harness passes query-only preflight, schema-drift rejection, failure retention, structured schema diagnosis, reviewed query repair, partial-batch recovery, configuration-mismatch rejection, and CSV/TSV round trips. The joined-header scale harness captures and compares two 7,121-row snapshots with composite record IDs, 4,121 repeated endpoint pairs, nullable attributes, zero skipped rows, and source-read-only queries. IBM Series Import and live platform schedule dispatch are not tested. See [SQL-AUTO-12](evidence/sql-automation/SQL-AUTO-12-current-branch-20261128.md) and its [sanitized aggregate reports](evidence/sql-automation/artifacts/SQL-AUTO-12-20261128.json).
