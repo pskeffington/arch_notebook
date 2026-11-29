@@ -1,6 +1,6 @@
 # Vector chart implementation roadmap
 
-Updated: 2026-11-25. Planning baseline: [`a1cca830de5324080e15aa06ec8f2dc710eba3c0`](https://github.com/pskeffington/arch_notebook/commit/a1cca830de5324080e15aa06ec8f2dc710eba3c0).
+Updated: 2026-11-29. Planning baseline: [`a1cca830de5324080e15aa06ec8f2dc710eba3c0`](https://github.com/pskeffington/arch_notebook/commit/a1cca830de5324080e15aa06ec8f2dc710eba3c0).
 
 ## Objective and next action
 
@@ -9,6 +9,10 @@ Make the relationship chart easier to navigate, select and read as cases grow, w
 **Next implementation pass: `UI-00` — establish reproducible chart measurements and regression checks. Linux Operations owns shared chart implementation; Foundation / Mac Operations owns Mac validation and independent review.** Start with [CODEX_NEXT.md](CODEX_NEXT.md); record results using the [acceptance protocol](docs/vector-ui-acceptance.md).
 
 This commit defines work. Runtime implementation and measurements remain **NOT STARTED**. The [literature matrix](docs/research/vector-ui-literature-matrix.md) supplies candidate methods and records unresolved source checks; its performance numbers are proposed targets.
+
+## P0 large-graph readability defect — 2026-11-29
+
+The user reports that a 10,000-node sample displays only a giant square. This is a reported visual acceptance failure; exact fixture/build/host details and cause remain pending. The [hierarchical graph reduction specification](docs/hierarchical-graph-reduction.md) adds mandatory COARSE-00–04 gates. UI-00 captures the reproduction; COARSE-01 may proceed after the source/fixture baseline; COARSE-02 integrates with UI-01/UI-02; COARSE-03 is required before UI-05. Coarsen before layout and paint, preserve original entities/links and evidence, and enforce budgets on the chart and navigator. Readability, count conservation and record retrieval are mandatory even when timing passes.
 
 ## Current implementation and evidence
 
@@ -39,11 +43,12 @@ One shared-code pass is active at a time. Foundation may validate fixtures, coll
 | P1 / `UI-01` | Consistent camera, visible geometry and record selection; correct loops | Linux Operations | UI-00 source checks and at least one native baseline recorded | NOT STARTED |
 | P1 / `UI-02` | Reduced chart preparation with conservative culling, caching and indexed picking | Linux Operations | UI-01 geometry and selection gates pass | NOT STARTED |
 | P2 / `UI-03` | Readable labels, predictable focus and keyboard access | Linux Operations | UI-02 equivalent-output checks pass | NOT STARTED |
-| P2 / `UI-05` | Integrated Linux and Mac acceptance for the core UI improvements | Linux Operations; Foundation owns the Mac evidence | UI-00–UI-03 complete; include UI-04 only if delivered | NOT STARTED |
+| P0 / `COARSE-00–04` | Bounded quotient overview, reversible drill-down and exact record resolution | Linux Operations; Foundation owns Mac evidence | Baseline UI-00; integrate COARSE-02 with UI-01/UI-02; COARSE-03 before UI-05; COARSE-04 in UI-05 | READY (specification); implementation NOT STARTED |
+| P2 / `UI-05` | Integrated Linux and Mac acceptance for the core UI improvements | Linux Operations; Foundation owns the Mac evidence | UI-00–UI-03 and COARSE-00–03 complete; include COARSE-04; include UI-04 only if delivered | NOT STARTED |
 | P3 / `UI-04` | Evidence-based decision on an optional force layout | Linux Operations | UI-03 accepted on available host; R1 source gate for the selected method | NOT STARTED |
 | Parallel / `R1` | Version-specific API and method evidence sufficient for implementation | Foundation / Mac Operations | Existing literature matrix and pinned lockfile | READY |
 
-Critical path: UI-00 → UI-01 → UI-02 → UI-03 → UI-05. UI-04 is optional and must not delay acceptance of the core improvements. Missing Mac hardware blocks Mac acceptance only; it does not block pure tests or Linux implementation. Preserve the existing native ingestion/scheduler acceptance queue and record its results alongside UI evidence. External IBM i2 acceptance remains a separate work item.
+Critical path: UI-00/COARSE-00 → COARSE-01 → UI-01 → UI-02/COARSE-02 → UI-03/COARSE-03 → UI-05/COARSE-04. UI-04 is optional and must not delay acceptance of the core improvements. Missing Mac hardware blocks Mac acceptance only; it does not block pure tests or Linux implementation. Preserve the existing native ingestion/scheduler acceptance queue and record its results alongside UI evidence. External IBM i2 acceptance remains a separate work item.
 
 ## Pass execution cards
 
