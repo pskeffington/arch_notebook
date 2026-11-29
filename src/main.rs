@@ -30269,9 +30269,10 @@ impl eframe::App for App {
                         ui.label(egui::RichText::new("SHORTEST PATH").size(9.0).strong().color(cyan));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.path_entity_filter)
-                                .hint_text("Find path endpoints by name, ID, type, alias, or attribute")
-                                .desired_width(220.0),
-                        );
+                                .hint_text("Find a path endpoint")
+                                .desired_width(content_width),
+                        )
+                        .on_hover_text("Search endpoints by name, ID, type, alias, or attribute.");
                         let path_candidates: Vec<(Uuid, String)> = self
                             .case
                             .entities
@@ -51982,6 +51983,8 @@ mod tests {
 
         let package_label = find_headless_text_rect(&shapes, "Package file")
             .expect("package path label remains visible");
+        let endpoint_search = find_headless_text_rect(&shapes, "Find a path endpoint")
+            .expect("path endpoint search hint remains visible");
         let package_path = find_headless_text_rect(&shapes, "Path to JSON package")
             .expect("package path input hint remains visible");
         let imported_name = find_headless_text_rect(&shapes, "Imported name (optional)")
@@ -51990,6 +51993,7 @@ mod tests {
             find_headless_text_rect(&shapes, "Import path").expect("import button remains visible");
 
         for label in [
+            "Find a path endpoint",
             "Package file",
             "Path to JSON package",
             "Imported name (optional)",
@@ -52000,6 +52004,7 @@ mod tests {
                 "clipped control: {label}"
             );
         }
+        assert!(endpoint_search.min.y < package_label.min.y);
         assert!(package_path.min.y >= package_label.max.y);
         assert!(imported_name.min.y > package_path.max.y);
         assert!(import_button.min.y > imported_name.max.y);
