@@ -12,6 +12,7 @@ use uuid::Uuid;
 pub(super) struct Analysis {
     pub layers: Vec<Vec<Uuid>>,
     pub groups: Vec<ContactGroup>,
+    pub hop_summaries: Vec<HopGroupSummary>,
     pub interactions: Vec<GroupInteraction>,
     pub proxies: Vec<GroupProxy>,
     pub cross_group_relationship_record_count: usize,
@@ -50,6 +51,41 @@ pub(super) struct GroupProxy {
     pub distinct_group_contacts: usize,
     pub distinct_counterpart_entities: usize,
     pub relationship_record_count: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct HopGroupSummary {
+    pub group_count: usize,
+    pub contact_count: usize,
+    pub entity_count: usize,
+}
+
+/// Summarize each hop in one pass so the topology pane stays linear in the
+/// number of groups, even when an origin has a very deep contact chain.
+pub(super) fn summarize_hop_groups(
+    groups: &[ContactGroup],
+    expanded_contacts: &[Vec<usize>],
+    layers: &[Vec<Uuid>],
+) -> Vec<HopGroupSummary> {
+    let hop_count = groups
+        .iter()
+        .map(|group| group.hop_distance)
+        .max()
+        .map_or(0, |distance| distance + 1);
+    let mut summaries = vec![HopGroupSummary::default(); hop_count];
+    for (group_index, group) in groups.iter().enumerate() {
+        let summary = &mut summaries[group.hop_distance];
+        summary.group_count += 1;
+        summary.contact_count += expanded_contacts.get(group_index).map_or(0, Vec::len);
+    }
+    for (hop, summary) in summaries.iter_mut().enumerate() {
+        summary.entity_count = if hop == 0 {
+            usize::from(summary.group_count > 0)
+        } else {
+            layers.get(hop - 1).map_or(0, Vec::len)
+        };
+    }
+    summaries
 }
 
 fn sample_group_map(
@@ -495,10 +531,12 @@ where
         .iter()
         .map(|interaction| interaction.relationship_record_count)
         .sum();
+    let hop_summaries = summarize_hop_groups(&groups, &expanded_map_interaction_indices, &layers);
 
     Analysis {
         layers,
         groups,
+        hop_summaries,
         interactions,
         proxies,
         cross_group_relationship_record_count,
@@ -519,6 +557,7 @@ mod tests {
     use super::analyze;
     use super::{
         ContactGroup, GroupInteraction, reorder_map_groups_by_connections, sample_group_map,
+        summarize_hop_groups,
     };
     use uuid::Uuid;
 
@@ -994,6 +1033,34 @@ mod tests {
         assert_eq!(one_column, vec![vec![0, 1, 2]]);
         assert!(sample_group_map(&groups, 0, 3).1.is_empty());
         assert!(sample_group_map(&groups, 3, 0).0.is_empty());
+    }
+
+    #[test]
+    fn hop_group_summary_handles_deep_large_topologies_in_linear_space() {
+        const HOP_COUNT: usize = 50_000;
+        let groups: Vec<ContactGroup> = (0..HOP_COUNT)
+            .map(|hop_distance| ContactGroup {
+                hop_distance,
+                members: vec![id(hop_distance as u128 + 1)],
+                ..Default::default()
+            })
+            .collect();
+        let expanded_contacts: Vec<Vec<usize>> = (0..HOP_COUNT).map(|hop| vec![hop]).collect();
+        let layers: Vec<Vec<Uuid>> = (0..HOP_COUNT - 1)
+            .map(|hop| vec![id(hop as u128 + 2)])
+            .collect();
+
+        let summaries = summarize_hop_groups(&groups, &expanded_contacts, &layers);
+
+        assert_eq!(summaries.len(), HOP_COUNT);
+        assert!(summaries.iter().all(|summary| summary.group_count == 1));
+        assert!(summaries.iter().all(|summary| summary.contact_count == 1));
+        assert_eq!(summaries[0].entity_count, 1);
+        assert!(
+            summaries[1..]
+                .iter()
+                .all(|summary| summary.entity_count == 1)
+        );
     }
 
     #[test]

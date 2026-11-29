@@ -1,5 +1,7 @@
 # Arch Notebook
 
+**Topology scale follow-up (2026-11-29):** Fixed the deep-hop summary pane’s repeated `groups × hops` repaint scan. Hop totals now compute once with the cached topology analysis, and the 190 px summary virtualizes visible rows. A 50,000-hop synthetic helper regression and the full Rust suite pass (126 passed, 0 failed, 3 ignored). Native scroll/input review remains open. See [topology summary scale QA](docs/evidence/vector-ui/PROXIMITY-HOP-SUMMARY-SCALE-01-20261129.md).
+
 [![Build](https://github.com/pskeffington/arch_notebook/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/pskeffington/arch_notebook/actions/workflows/build.yml)
 
 [![Linux local build: passing](https://img.shields.io/badge/Linux%20local%20build-passing-brightgreen)](docs/build-acceptance.md)

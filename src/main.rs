@@ -29238,41 +29238,21 @@ impl eframe::App for App {
                             ui.label(egui::RichText::new(
                                 "GROUP CONTACT TOPOLOGY · select any group to display its full direct contacts, record counts, distinct endpoint pairs, direction, and source records.",
                             ).small().color(muted));
-                            let hop_count = analysis
-                                .groups
-                                .last()
-                                .map_or(0, |group| group.hop_distance + 1);
+                            let hop_count = analysis.hop_summaries.len();
                             egui::ScrollArea::vertical()
                                 .id_salt(("proximity_hop_group_overview", analysis_origin))
                                 .max_height(190.0)
-                                .show(ui, |ui| {
+                                .show_rows(ui, 20.0, hop_count, |ui, visible_hops| {
                                     egui::Grid::new(("proximity_hop_group_grid", analysis_origin))
                                         .striped(true)
                                         .show(ui, |ui| {
-                                            for hop in 0..hop_count {
-                                                let group_indices: Vec<usize> = analysis
-                                                    .groups
-                                                    .iter()
-                                                    .enumerate()
-                                                    .filter_map(|(index, group)| {
-                                                        (group.hop_distance == hop).then_some(index)
-                                                    })
-                                                    .collect();
-                                                let contact_count: usize = group_indices
-                                                    .iter()
-                                                    .map(|group_index| analysis.expanded_map_interaction_indices[*group_index].len())
-                                                    .sum();
+                                            for hop in visible_hops {
+                                                let summary = analysis.hop_summaries[hop];
                                                 ui.label(format!("Hop {hop}"));
-                                                ui.label(count_with_noun(group_indices.len(), "group", "groups"));
-                                                ui.label(count_with_noun(contact_count, "group contact", "group contacts"));
-                                                let hop_entity_count = if hop == 0 {
-                                                    1
-                                                } else {
-                                                    analysis.layers.get(hop - 1).map_or(0, Vec::len)
-                                                };
-                                                ui.label(count_with_noun(hop_entity_count, "entity", "entities"));
+                                                ui.label(count_with_noun(summary.group_count, "group", "groups"));
+                                                ui.label(count_with_noun(summary.contact_count, "group contact", "group contacts"));
+                                                ui.label(count_with_noun(summary.entity_count, "entity", "entities"));
                                                 ui.end_row();
-
                                             }
                                         });
                                 });
