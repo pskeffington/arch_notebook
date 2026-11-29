@@ -6,6 +6,8 @@ Task: implement the vector chart improvement queue in [ROADMAP.md](ROADMAP.md), 
 
 The user reports a 10,000-node sample rendered as a giant square. Read [the hierarchical graph reduction specification](docs/hierarchical-graph-reduction.md). Add COARSE-00 reproduction to UI-00, then implement COARSE-01 sparse graph hierarchy and exact record conservation. Integrate bounded supernode rendering in COARSE-02 with UI-01/UI-02, then drill-down and focus in COARSE-03 with UI-03. The UI-05 native gate must include COARSE-04. Do not consider a faster flat square accepted. Do not change ingestion, model identity, persistence, original path computation or evidence records to simplify display. Coordinate with any active implementation branch before editing shared code.
 
+Algorithm source gate: read [GRAPH-LIT-002](docs/research/graph-optimization-equation-crosswalk.md#6-graph-lit-002--operator-contraction-and-layout-crosswalk). Compare raw HEM, normalized HEM and bounded adjacent-neighborhood MGC distance (E16); retain original graph records and hard membership. Distinguish raw quotient, mass-normalized Ritz and degree-normalized operators. Add the two-node trace/lift and four-node path regression fixtures before adopting spectral metrics. Full FGC and spectral eigensolves remain offline/optional; the first bounded overview must not depend on them.
+
 ## Start here
 
 1. Read `AGENTS.md`, `README.md`, `ROADMAP.md`, `docs/vector-ui-acceptance.md`, `docs/notebook-workflows.md` and `docs/research/vector-ui-literature-matrix.md`.
