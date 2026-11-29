@@ -8944,7 +8944,7 @@ impl App {
                     self.sql_schema_objects.len()
                 ));
                 if let Some((kind, reference)) = repair_reference {
-                    let (qualified_object, column_reference) = if kind == "missing_column" {
+                    let (qualified_object, _) = if kind == "missing_column" {
                         reference
                             .rsplit_once('.')
                             .map(|(object, column)| {
@@ -8957,86 +8957,13 @@ impl App {
                     } else {
                         (None, reference.trim_matches(['"', '`', '[', ']']))
                     };
-                    let normalized_reference = normalized_name(column_reference);
-                    let maximum_distance = (normalized_reference.chars().count() / 3).max(1);
-                    let mut candidates: Vec<(usize, String, String)> = match kind {
-                        "missing_table" => self
-                            .sql_schema_objects
-                            .iter()
-                            .filter_map(|object| {
-                                let object_name = object["name"].as_str()?;
-                                let normalized_name = normalized_name(object_name);
-                                if normalized_reference.is_empty()
-                                    || object_name.eq_ignore_ascii_case(reference)
-                                {
-                                    return None;
-                                }
-                                let distance =
-                                    edit_distance(&normalized_reference, &normalized_name);
-                                (distance <= maximum_distance)
-                                    .then(|| (distance, object_name.to_owned(), String::new()))
-                            })
-                            .collect(),
-                        "missing_column" | "ambiguous_column" => self
-                            .sql_schema_objects
-                            .iter()
-                            .filter(|object| object["inspection_error"].is_null())
-                            .flat_map(|object| {
-                                let object_name = object["name"].as_str().unwrap_or("");
-                                let object_is_qualified_match = qualified_object
-                                    .is_some_and(|qualified| object_name.eq_ignore_ascii_case(qualified));
-                                let normalized_reference = &normalized_reference;
-                                object["columns"]
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .filter_map(move |column| {
-                                        let column_name = column["name"].as_str()?;
-                                        let normalized_column = normalized_name(column_name);
-                                        if normalized_column.is_empty()
-                                            || normalized_reference.is_empty()
-                                        {
-                                            return None;
-                                        }
-                                        let distance =
-                                            edit_distance(normalized_reference, &normalized_column);
-                                        let include = if kind == "ambiguous_column" {
-                                            normalized_column == *normalized_reference
-                                        } else {
-                                            !column_name.eq_ignore_ascii_case(column_reference)
-                                                && distance <= maximum_distance
-                                        };
-                                        include.then(|| {
-                                            (
-                                                distance + if qualified_object.is_some() && !object_is_qualified_match { 1000 } else { 0 },
-                                                object_name.to_owned(),
-                                                column_name.to_owned(),
-                                            )
-                                        })
-                                    })
-                            })
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    candidates.sort_by(|left, right| {
-                        left.0
-                            .cmp(&right.0)
-                            .then_with(|| {
-                                left.2
-                                    .to_ascii_lowercase()
-                                    .cmp(&right.2.to_ascii_lowercase())
-                            })
-                            .then_with(|| {
-                                left.1
-                                    .to_ascii_lowercase()
-                                    .cmp(&right.1.to_ascii_lowercase())
-                            })
-                    });
-                    candidates.dedup_by(|left, right| {
-                        left.1.eq_ignore_ascii_case(&right.1)
-                            && left.2.eq_ignore_ascii_case(&right.2)
-                    });
-                    candidates.truncate(5);
+                    let candidates = sql_schema_repair_candidates(
+                        &self.sql_schema_objects,
+                        kind,
+                        reference,
+                        qualified_object,
+                        5,
+                    );
                     if !candidates.is_empty() {
                         ui.separator();
                         let label = match kind {
@@ -15130,6 +15057,93 @@ fn normalized_name(name: &str) -> String {
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+fn sql_schema_repair_candidates(
+    schema_objects: &[serde_json::Value],
+    kind: &str,
+    reference: &str,
+    qualified_object: Option<&str>,
+    limit: usize,
+) -> Vec<(usize, String, String)> {
+    let reference_name = reference.rsplit('.').next().unwrap_or(reference);
+    let normalized_reference = normalized_name(reference_name);
+    let maximum_distance = (normalized_reference.chars().count() / 3).max(1);
+    let mut candidates: Vec<(usize, String, String)> = match kind {
+        "missing_table" => schema_objects
+            .iter()
+            .filter_map(|object| {
+                let object_name = object["name"].as_str()?;
+                let normalized_object = normalized_name(object_name);
+                if normalized_reference.is_empty() || object_name.eq_ignore_ascii_case(reference) {
+                    return None;
+                }
+                let distance = edit_distance(&normalized_reference, &normalized_object);
+                (distance <= maximum_distance)
+                    .then(|| (distance, object_name.to_owned(), String::new()))
+            })
+            .collect(),
+        "missing_column" | "ambiguous_column" => schema_objects
+            .iter()
+            .filter(|object| object["inspection_error"].is_null())
+            .flat_map(|object| {
+                let object_name = object["name"].as_str().unwrap_or("");
+                let object_is_qualified_match = qualified_object
+                    .is_some_and(|qualified| object_name.eq_ignore_ascii_case(qualified));
+                let normalized_reference = normalized_reference.as_str();
+                object["columns"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(move |column| {
+                        let column_name = column["name"].as_str()?;
+                        let normalized_column = normalized_name(column_name);
+                        if normalized_column.is_empty() || normalized_reference.is_empty() {
+                            return None;
+                        }
+                        let distance = edit_distance(&normalized_reference, &normalized_column);
+                        let include = if kind == "ambiguous_column" {
+                            normalized_column == normalized_reference
+                        } else {
+                            !column_name.eq_ignore_ascii_case(reference_name)
+                                && distance <= maximum_distance
+                        };
+                        include.then(|| {
+                            (
+                                distance
+                                    + if qualified_object.is_some() && !object_is_qualified_match {
+                                        1000
+                                    } else {
+                                        0
+                                    },
+                                object_name.to_owned(),
+                                column_name.to_owned(),
+                            )
+                        })
+                    })
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    candidates.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| {
+                left.2
+                    .to_ascii_lowercase()
+                    .cmp(&right.2.to_ascii_lowercase())
+            })
+            .then_with(|| {
+                left.1
+                    .to_ascii_lowercase()
+                    .cmp(&right.1.to_ascii_lowercase())
+            })
+    });
+    candidates.dedup_by(|left, right| {
+        left.1.eq_ignore_ascii_case(&right.1) && left.2.eq_ignore_ascii_case(&right.2)
+    });
+    candidates.truncate(limit);
+    candidates
 }
 
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -54640,6 +54654,80 @@ mod tests {
             Some(
                 "the source schema may have changed; inspect the SQLite schema, rebuild or edit the query, then validate it before saving"
             )
+        );
+    }
+
+    #[test]
+    fn sql_schema_repair_suggestions_rank_qualified_matches_and_stay_bounded() {
+        let schema = serde_json::json!([
+            {"name":"messages","columns":[{"name":"event_date"},{"name":"sender"}]},
+            {"name":"archive","columns":[{"name":"event_date"},{"name":"event_day"}]},
+            {"name":"broken_view","inspection_error":"unavailable","columns":[{"name":"event_date"}]}
+        ]);
+        let candidates = super::sql_schema_repair_candidates(
+            schema.as_array().unwrap(),
+            "missing_column",
+            "messages.event_dat",
+            Some("messages"),
+            5,
+        );
+        assert_eq!(
+            candidates.first().map(|candidate| candidate.1.as_str()),
+            Some("messages")
+        );
+        assert_eq!(
+            candidates.first().map(|candidate| candidate.2.as_str()),
+            Some("event_date")
+        );
+        assert!(
+            !candidates
+                .iter()
+                .any(|candidate| candidate.1 == "broken_view")
+        );
+        assert!(candidates.len() <= 5);
+        let bounded = super::sql_schema_repair_candidates(
+            schema.as_array().unwrap(),
+            "missing_column",
+            "messages.event_dat",
+            Some("messages"),
+            1,
+        );
+        assert_eq!(bounded.len(), 1);
+    }
+
+    #[test]
+    fn sql_schema_repair_ambiguous_column_lists_exact_usable_objects() {
+        let schema = serde_json::json!([
+            {"name":"messages","columns":[{"name":"sender"},{"name":"senders"}]},
+            {"name":"contacts","columns":[{"name":"sender"}]}
+        ]);
+        let candidates = super::sql_schema_repair_candidates(
+            schema.as_array().unwrap(),
+            "ambiguous_column",
+            "sender",
+            None,
+            5,
+        );
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.iter().all(|candidate| candidate.2 == "sender"));
+    }
+
+    #[test]
+    fn sql_schema_repair_missing_table_matches_nearby_names() {
+        let schema = serde_json::json!([
+            {"name":"connection_observations"},
+            {"name":"unrelated_long_table"}
+        ]);
+        let candidates = super::sql_schema_repair_candidates(
+            schema.as_array().unwrap(),
+            "missing_table",
+            "connection_observation",
+            None,
+            5,
+        );
+        assert_eq!(
+            candidates.first().map(|candidate| candidate.1.as_str()),
+            Some("connection_observations")
         );
     }
 
