@@ -2,7 +2,7 @@
 
 ## Large import and topology QA — 2026-11-29
 
-Source `dd7c8956a1b2866377942fde351418379e01dc77` passed local synthetic scale and SQL acceptance. The 10,000-entity/100,000-link dense chart completed the production CPU geometry and community-layout benchmarks, and the 7,121-row joined-header capture/replay preserved every row with zero skips. Full detail, fixture hashes, timings, and open real-corpus/native-UI gates are recorded in [LARGE-IMPORT-TOPOLOGY-QA-01](evidence/vector-ui/LARGE-IMPORT-TOPOLOGY-QA-01-20261129.md). The retained Clinton case was unavailable for a fresh run; this evidence does not claim current-source Clinton acceptance or interactive desktop acceptance.
+The current candidate fixes clipped long entity names, introduces a dense-chart overview with 24 sampled routes, virtualizes the chart entity list, and reduces route-lane preparation work. The full suite passes (120 passed, 0 failed, 3 ignored); both retained Clinton topology tests pass, including production-pane rendering at 2,813 entities and 6,173 records. The fictional 10k/100k chart renders in an optimized native window. Its debug-profile frame-build median remains about 1.55 seconds, so responsiveness is not accepted. Native input/keyboard review, exact-head CI, and IBM application validation remain open. See [large-scale QA evidence](evidence/vector-ui/LARGE-IMPORT-TOPOLOGY-QA-01-20261129.md) and its before/after [24-route screenshot](evidence/vector-ui/artifacts/LARGE-IMPORT-10K-overview-24routes-20261129.png).
 
 ## First-release documentation preparation — 2026-11-29
 

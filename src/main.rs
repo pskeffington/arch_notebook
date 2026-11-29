@@ -16058,16 +16058,40 @@ fn chart_entity_card_bounds(center: egui::Pos2, zoom: f32) -> egui::Rect {
     egui::Rect::from_center_size(center, egui::vec2(142.0, 56.0) * clamp_chart_zoom(zoom))
 }
 
+#[cfg(test)]
 fn chart_entity_at_position(
     entities: &[Entity],
     positions: &HashMap<Uuid, egui::Pos2>,
     pointer: egui::Pos2,
     zoom: f32,
 ) -> Option<Uuid> {
+    chart_entity_at_position_with_mode(entities, positions, pointer, zoom, false)
+}
+
+fn chart_entity_at_position_with_mode(
+    entities: &[Entity],
+    positions: &HashMap<Uuid, egui::Pos2>,
+    pointer: egui::Pos2,
+    zoom: f32,
+    compact_nodes: bool,
+) -> Option<Uuid> {
     entities.iter().rev().find_map(|entity| {
         positions
             .get(&entity.id)
-            .filter(|center| chart_entity_card_bounds(**center, zoom).contains(pointer))
+            .filter(|center| {
+                let hit_bounds = if compact_nodes {
+                    egui::Rect::from_center_size(
+                        **center,
+                        egui::vec2(
+                            (16.0 * zoom).clamp(10.0, 28.0),
+                            (16.0 * zoom).clamp(10.0, 28.0),
+                        ),
+                    )
+                } else {
+                    chart_entity_card_bounds(**center, zoom)
+                };
+                hit_bounds.contains(pointer)
+            })
             .map(|_| entity.id)
     })
 }
@@ -21208,7 +21232,12 @@ impl eframe::App for App {
             }
         }
 
-        let connected_counts = connected_entity_counts(&self.case);
+        let connected_counts =
+            if self.page == WorkspacePage::Chart && self.entity_sort != EntitySort::Connections {
+                HashMap::new()
+            } else {
+                connected_entity_counts(&self.case)
+            };
         let network_groups = self.network_groups.clone();
         let community_analysis = self.community_analysis.clone();
         let network_bridges = self.network_bridges.clone();
@@ -22459,7 +22488,7 @@ impl eframe::App for App {
                                 .map(|entity| (entity.id, entity.name.clone()))
                                 .collect()
                         };
-                        let mut sorted: Vec<(usize, &Entity)> = self.case.entities.iter()
+                        let mut sorted: Vec<(usize, &Entity, String, String)> = self.case.entities.iter()
                             .filter(|_| search_entities)
                             .filter_map(|entity| {
                                 let rank = if query_terms.is_empty() {
@@ -22471,10 +22500,10 @@ impl eframe::App for App {
                                     }
                                     chart_search_rank(&entity.name.to_lowercase(), searchable, &query_lower, &query_terms)
                                 };
-                                Some((rank, entity))
+                                Some((rank, entity, entity.name.to_lowercase(), entity.kind.to_lowercase()))
                             })
                             .collect();
-                        sorted.sort_by(|(rank_a,a),(rank_b,b)| {
+                        sorted.sort_by(|(rank_a,a,name_a,kind_a),(rank_b,b,name_b,kind_b)| {
                             if !query_terms.is_empty() {
                                 let rank_order = rank_b.cmp(rank_a);
                                 if rank_order != std::cmp::Ordering::Equal {
@@ -22482,8 +22511,8 @@ impl eframe::App for App {
                                 }
                             }
                             match self.entity_sort {
-                                EntitySort::Name=>a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                                EntitySort::Type=>a.kind.to_lowercase().cmp(&b.kind.to_lowercase()).then_with(||a.name.cmp(&b.name)),
+                                EntitySort::Name=>name_a.cmp(name_b),
+                                EntitySort::Type=>kind_a.cmp(kind_b).then_with(||a.name.cmp(&b.name)),
                                 EntitySort::Connections=>connected_counts.get(&b.id).copied().unwrap_or_default().cmp(&connected_counts.get(&a.id).copied().unwrap_or_default()),
                             }
                         });
@@ -22499,12 +22528,17 @@ impl eframe::App for App {
                                 ui.label(egui::RichText::new(format!("MATCHING ENTITIES · {entity_matches}"))
                                     .small().strong().color(cyan));
                             }
-                            for (_, ent) in sorted {
-                                let chosen=self.selected_entities.contains(&ent.id);
-                                if ui.selectable_label(chosen,format!("● {}",ent.name)).clicked(){
-                                    entity_to_focus = Some((self.case.active_chart_id, ent.id));
-                                }
-                            }
+                            egui::ScrollArea::vertical()
+                                .id_salt("chart_entity_search_results")
+                                .show_rows(ui, 20.0, sorted.len(), |ui, visible_rows| {
+                                    for row_index in visible_rows {
+                                        let ent = sorted[row_index].1;
+                                        let chosen=self.selected_entities.contains(&ent.id);
+                                        if ui.selectable_label(chosen,format!("● {}",ent.name)).clicked(){
+                                            entity_to_focus = Some((self.case.active_chart_id, ent.id));
+                                        }
+                                    }
+                                });
                             if !self.query.trim().is_empty() {
                                 let mut link_match_count = 0;
                                 if search_relationships {
@@ -26366,7 +26400,7 @@ impl eframe::App for App {
                             });
                             return;
                         }
-                        let (rect,response)=ui.allocate_exact_size(egui::vec2(canvas_w,avail.y),egui::Sense::click_and_drag());
+                        let (rect, mut response)=ui.allocate_exact_size(egui::vec2(canvas_w,avail.y),egui::Sense::click_and_drag());
                         let p=ui.painter_at(rect);
                         let mut coordinates = ChartCoordinateMap::for_case(&self.case);
                         if response.hovered() {
@@ -26436,6 +26470,10 @@ impl eframe::App for App {
                         }
                         let chart_zoom = self.chart_zoom;
                         let chart_pan = self.chart_pan;
+                        let dense_chart_mode =
+                            chart_should_simplify_relationship_routes(self.case.links.len());
+                        let dense_chart_detail_mode =
+                            chart_zoom >= 1.8 || self.show_all_relationship_labels;
                         let chart_transform=ChartTransform::with_coordinates(rect,chart_zoom,chart_pan,coordinates);
                         let center=|e:&Entity|chart_transform.normalized_to_screen(e.x,e.y);
                         let chart_prepare_started = Instant::now();
@@ -26450,6 +26488,24 @@ impl eframe::App for App {
                             chart_pan,
                             coordinates,
                         );
+                        let hovered_entity_id = response.hover_pos().and_then(|pointer| {
+                            chart_entity_at_position_with_mode(
+                                &self.case.entities,
+                                &entity_positions,
+                                pointer,
+                                chart_zoom,
+                                dense_chart_mode && !dense_chart_detail_mode,
+                            )
+                        });
+                        if let Some(entity_id) = hovered_entity_id
+                            && let Some(entity) = self
+                                .case
+                                .entities
+                                .iter()
+                                .find(|entity| entity.id == entity_id)
+                        {
+                            response = response.on_hover_text(&entity.name);
+                        }
                         let entity_indices = chart_entity_indices(&self.case);
                         let path_link_indices: HashSet<usize> = if self.path_result.is_empty() {
                             HashSet::new()
@@ -26457,6 +26513,11 @@ impl eframe::App for App {
                             self.path_link_result.iter().copied().collect()
                         };
                         let path_entities: HashSet<Uuid> = self.path_result.iter().copied().collect();
+                        let selected_link_entities: HashSet<Uuid> = self
+                            .selected_link
+                            .and_then(|index| self.case.links.get(index))
+                            .map(|link| HashSet::from([link.from, link.to]))
+                            .unwrap_or_default();
                         let focused_source_entities = self
                             .sql_source_focus
                             .as_deref()
@@ -26585,6 +26646,15 @@ impl eframe::App for App {
                             );
                         }
                         let mut visible_relationship_count = 0;
+                        if dense_chart_mode && !dense_chart_detail_mode {
+                            p.text(
+                                rect.left_top() + egui::vec2(16.0, 30.0),
+                                egui::Align2::LEFT_TOP,
+                                "DENSE CHART · route sample shown; select or zoom for detail · all records remain in Connections",
+                                egui::FontId::proportional(9.0),
+                                egui::Color32::from_rgb(183, 137, 63),
+                            );
+                        }
                         let mut link_label_geometry = Vec::with_capacity(if self
                             .show_all_relationship_labels
                         {
@@ -26605,6 +26675,19 @@ impl eframe::App for App {
                                     &link.attributes,
                                     &self.case.labels,
                                 );
+                                if dense_chart_mode
+                                    && !dense_chart_detail_mode
+                                    && !chart_dense_relationship_is_sampled(
+                                        link_index,
+                                        self.case.links.len(),
+                                    )
+                                    && self.selected_link != Some(link_index)
+                                    && !in_path
+                                    && !in_source
+                                    && !in_group
+                                {
+                                    continue;
+                                }
                                 let points = connection_curve_points(
                                     ca,
                                     cb,
@@ -26647,7 +26730,45 @@ impl eframe::App for App {
                                     continue;
                                 }
                                 visible_relationship_count += 1;
-                                if link.confidence.clamp(1, 3) == 3
+                                let simplified_dense_route = chart_simplifies_relationship_route(
+                                    self.case.links.len(),
+                                    self.selected_link == Some(link_index),
+                                    in_path || in_source || in_group,
+                                ) && !dense_chart_detail_mode
+                                    && ca.distance_sq(cb) > f32::EPSILON;
+                                let confidence = link.confidence.clamp(1, 3);
+                                let stroke_color = if simplified_dense_route {
+                                    let alpha = match confidence {
+                                        1 => 72,
+                                        2 => 112,
+                                        _ => 160,
+                                    };
+                                    egui::Color32::from_rgba_unmultiplied(
+                                        col.r(),
+                                        col.g(),
+                                        col.b(),
+                                        alpha,
+                                    )
+                                } else {
+                                    col
+                                };
+                                let stroke_width = if simplified_dense_route {
+                                    conditional_line_width.unwrap_or(match confidence {
+                                        1 => 0.65,
+                                        2 => 0.9,
+                                        _ => 1.2,
+                                    })
+                                } else {
+                                    conditional_line_width.unwrap_or(2.0)
+                                };
+                                if simplified_dense_route
+                                    && route_lanes[link_index].abs() <= f32::EPSILON
+                                {
+                                    p.line_segment(
+                                        [ca, cb],
+                                        (stroke_width * self.chart_zoom, stroke_color),
+                                    );
+                                } else if (confidence == 3 || simplified_dense_route)
                                     && ca.distance_sq(cb) > f32::EPSILON
                                 {
                                     // The ordinary route is quadratic. Recover its control
@@ -26663,9 +26784,8 @@ impl eframe::App for App {
                                             false,
                                             egui::Color32::TRANSPARENT,
                                             (
-                                                conditional_line_width.unwrap_or(2.0)
-                                                    * self.chart_zoom,
-                                                col,
+                                                stroke_width * self.chart_zoom,
+                                                stroke_color,
                                             ),
                                         ),
                                     ));
@@ -26876,12 +26996,27 @@ impl eframe::App for App {
                         for e in &self.case.entities {
                             let c=center(e); let entity_color=chart_conditional_attribute_color(&e.attributes, &self.case.labels).unwrap_or(e.color);let fill=egui::Color32::from_rgb(entity_color[0],entity_color[1],entity_color[2]);
                             let r=egui::Rect::from_center_size(c,egui::vec2(142.0,56.0)*self.chart_zoom);
-                            let picked=self.selected_entities.contains(&e.id);
+                            let picked=self.selected_entities.contains(&e.id)
+                                || self.selected == Some(e.id);
                             let drawing_source = self.link_creation_from == Some(e.id);
                             let on_path=path_entities.contains(&e.id);let in_source=focused_source_entities.contains(&e.id);let in_group=self.chart_focus_group.as_ref().is_some_and(|group|group.contains(&e.id));let in_time=timeline_range.is_none_or(|_|active_time_entities.contains(&e.id));let dimmed=(has_source_focus&&!in_source)||(has_group_focus&&!in_group)||!in_time;
                             let card_fill=if on_path{egui::Color32::from_rgb(55,48,38)}else if in_group{egui::Color32::from_rgb(48,38,61)}else if in_source{egui::Color32::from_rgb(34,53,60)}else if dimmed{egui::Color32::from_rgb(17,27,35)}else{egui::Color32::from_rgb(25,39,51)};
                             let item_border=if dimmed{egui::Color32::from_rgb(35,48,56)}else{fill};
                             let border=if drawing_source{egui::Color32::from_rgb(236,174,83)}else if picked{cyan}else if on_path{egui::Color32::from_rgb(236,174,83)}else if in_group{egui::Color32::from_rgb(161,132,218)}else if in_source{egui::Color32::from_rgb(91,190,178)}else if dimmed{egui::Color32::from_rgb(35,48,56)}else{fill};
+                            let compact_node = dense_chart_mode
+                                && !dense_chart_detail_mode
+                                && !picked
+                                && !drawing_source
+                                && !on_path
+                                && !in_group
+                                && !in_source
+                                && !selected_link_entities.contains(&e.id)
+                                && hovered_entity_id != Some(e.id);
+                            if compact_node {
+                                let radius = (1.35 * self.chart_zoom).clamp(1.0, 2.2);
+                                p.circle_filled(c, radius, border);
+                                continue;
+                            }
                             match e.representation {
                                 EntityRepresentation::Icon => {
                                     p.rect_filled(r,7.0,card_fill);
@@ -26931,7 +27066,27 @@ impl eframe::App for App {
                             );
                             let text_left=if e.representation==EntityRepresentation::Circle{-12.0}else{-44.0};
                             let (name_y, kind_y) = if e.representation == EntityRepresentation::ThemeLine { (-7.0, -22.0) } else { (-8.0, 11.0) };
-                            p.text(c+egui::vec2(text_left,name_y)*self.chart_zoom,egui::Align2::LEFT_CENTER,&e.name,egui::FontId::proportional(12.0*self.chart_zoom),if dimmed{egui::Color32::from_rgb(81,95,103)}else{egui::Color32::WHITE});
+                            let name_font = egui::FontId::proportional(12.0 * self.chart_zoom);
+                            let name_origin = c + egui::vec2(text_left, name_y) * self.chart_zoom;
+                            let name_max_width = (r.right() - 7.0 * self.chart_zoom - name_origin.x)
+                                .max(0.0);
+                            let display_name = truncate_chart_text_to_width(
+                                ctx,
+                                &e.name,
+                                name_max_width,
+                                name_font.clone(),
+                            );
+                            p.text(
+                                name_origin,
+                                egui::Align2::LEFT_CENTER,
+                                display_name,
+                                name_font,
+                                if dimmed {
+                                    egui::Color32::from_rgb(81, 95, 103)
+                                } else {
+                                    egui::Color32::WHITE
+                                },
+                            );
                             p.text(c+egui::vec2(text_left,kind_y)*self.chart_zoom,egui::Align2::LEFT_CENTER,&e.kind,egui::FontId::proportional(8.0*self.chart_zoom),if dimmed{egui::Color32::from_rgb(68,82,90)}else{muted});
                             let displayed_attributes: Vec<_> = e
                                 .attributes
@@ -27146,7 +27301,15 @@ impl eframe::App for App {
                         );
                         let navigator_started = Instant::now();
                         let map_point = |entity: &Entity| chart_navigator_map_point(entity, navigator_map, coordinates);
-                        for link in &self.case.links {
+                        for (link_index, link) in self.case.links.iter().enumerate() {
+                            if dense_chart_mode
+                                && !chart_dense_relationship_is_sampled(
+                                    link_index,
+                                    self.case.links.len(),
+                                )
+                            {
+                                continue;
+                            }
                             if let (Some(from), Some(to)) = (
                                 entity_indices
                                     .get(&link.from)
@@ -27250,11 +27413,12 @@ impl eframe::App for App {
                                 self.clear_chart_entity_selection();
                             } else {
                                 let positions = &entity_positions;
-                                let entity = chart_entity_at_position(
+                                let entity = chart_entity_at_position_with_mode(
                                     &self.case.entities,
                                     &entity_positions,
                                     pos,
                                     self.chart_zoom,
+                                    dense_chart_mode && !dense_chart_detail_mode,
                                 );
                                 let chart_label = entity.is_none().then(|| self.case.labels.iter().rev().find(|label| {
                                     let label_center = chart_transform.normalized_to_screen(label.x,label.y);
@@ -27411,11 +27575,12 @@ impl eframe::App for App {
                         }
                         if response.secondary_clicked() && !self.link_creation_armed {
                             if let Some(pos) = response.interact_pointer_pos() {
-                                if let Some(entity_id) = chart_entity_at_position(
+                                if let Some(entity_id) = chart_entity_at_position_with_mode(
                                     &self.case.entities,
                                     &entity_positions,
                                     pos,
                                     self.chart_zoom,
+                                    dense_chart_mode && !dense_chart_detail_mode,
                                 ) {
                                     self.select_chart_entity(entity_id, false);
                                 } else if let Some(label_id) = self.case.labels.iter().rev().find(|label| {
@@ -27473,11 +27638,12 @@ impl eframe::App for App {
                                         self.selected_link = None;
                                     }
                                 } else if !self.link_creation_armed && !self.chart_navigator_dragging {
-                                    let entity_hit = chart_entity_at_position(
+                                    let entity_hit = chart_entity_at_position_with_mode(
                                         &self.case.entities,
                                         &entity_positions,
                                         pos,
                                         self.chart_zoom,
+                                        dense_chart_mode && !dense_chart_detail_mode,
                                     );
                                     let label_id = entity_hit
                                         .is_none()
@@ -32302,6 +32468,32 @@ fn chart_link_cycle_candidates(
 }
 
 const AUTO_RELATIONSHIP_LABEL_LIMIT: usize = 36;
+const DENSE_CHART_RELATIONSHIP_LIMIT: usize = 2_000;
+const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
+
+fn chart_should_simplify_relationship_routes(link_count: usize) -> bool {
+    link_count > DENSE_CHART_RELATIONSHIP_LIMIT
+}
+
+fn chart_dense_relationship_is_sampled(link_index: usize, link_count: usize) -> bool {
+    if link_count <= DENSE_CHART_ROUTE_SAMPLE_LIMIT {
+        return true;
+    }
+    let stride = link_count.div_ceil(DENSE_CHART_ROUTE_SAMPLE_LIMIT) as u64;
+    let mut hash = (link_index as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    hash ^= hash >> 31;
+    hash % stride == 0
+}
+
+fn chart_simplifies_relationship_route(
+    link_count: usize,
+    is_selected: bool,
+    is_focused: bool,
+) -> bool {
+    chart_should_simplify_relationship_routes(link_count) && !is_selected && !is_focused
+}
 
 fn link_matches_source_focus(source_focus: Option<&str>, ingest_source: Option<&str>) -> bool {
     source_focus.is_some_and(|source| ingest_source == Some(source))
@@ -32628,50 +32820,35 @@ fn benchmark_community_layout(
 }
 
 fn link_lane_offsets(case: &CaseFile) -> Vec<f32> {
-    let mut entity_keys: HashMap<Uuid, String> = HashMap::new();
-    for entity in &case.entities {
-        let mut external_ids = entity.external_ids.clone();
-        external_ids.sort_by(|left, right| {
-            left.0
-                .to_ascii_lowercase()
-                .cmp(&right.0.to_ascii_lowercase())
-                .then_with(|| left.1.cmp(&right.1))
-        });
-        let external_id = external_ids
-            .first()
-            .map(|(source, value)| format!("{}:{value}", source.to_ascii_lowercase()))
-            .unwrap_or_default();
-        entity_keys.insert(
-            entity.id,
-            format!(
-                "{}\u{1f}{}\u{1f}{}\u{1f}{}",
-                entity.name.trim().to_ascii_lowercase(),
-                entity.kind.trim().to_ascii_lowercase(),
-                external_id,
-                entity.id
-            ),
-        );
-    }
-
     let links = &case.links;
-    let mut groups: HashMap<(Uuid, Uuid), Vec<usize>> = HashMap::new();
+    // Keep the common unique-edge case allocation-light: only allocate a
+    // per-pair vector after a second record actually uses that pair. UUIDs
+    // give parallel routes a stable canonical endpoint order without sorting
+    // entity names and external IDs on every chart frame.
+    let mut first_record_by_pair: HashMap<(Uuid, Uuid), usize> = HashMap::new();
+    let mut duplicate_groups: HashMap<(Uuid, Uuid), Vec<usize>> = HashMap::new();
     for (index, link) in links.iter().enumerate() {
-        let key = |id: Uuid| {
-            entity_keys
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| id.to_string())
-        };
-        let pair = if (key(link.from), link.from) <= (key(link.to), link.to) {
+        let pair = if link.from <= link.to {
             (link.from, link.to)
         } else {
             (link.to, link.from)
         };
-        groups.entry(pair).or_default().push(index);
+        if link.from == link.to {
+            duplicate_groups.entry(pair).or_default().push(index);
+            continue;
+        }
+        if let Some(first_index) = first_record_by_pair.get(&pair).copied() {
+            duplicate_groups
+                .entry(pair)
+                .or_insert_with(|| vec![first_index])
+                .push(index);
+        } else {
+            first_record_by_pair.insert(pair, index);
+        }
     }
 
     let mut offsets = vec![0.0; links.len()];
-    for ((first, second), mut indices) in groups {
+    for ((first, second), mut indices) in duplicate_groups {
         indices.sort_by(|left, right| {
             let left = &links[*left];
             let right = &links[*right];
@@ -32719,6 +32896,23 @@ fn geometric_link_lane_offsets(
 ) -> Vec<f32> {
     let coordinate_key = |value: f32| if value == 0.0 { 0 } else { value.to_bits() };
     let point_key = |point: egui::Pos2| (coordinate_key(point.x), coordinate_key(point.y));
+    let mut first_entity_at_point: HashMap<(u32, u32), Uuid> = HashMap::new();
+    let mut duplicate_points = HashSet::new();
+    for (entity_id, point) in entity_positions {
+        let key = point_key(*point);
+        if first_entity_at_point
+            .insert(key, *entity_id)
+            .is_some_and(|first_id| first_id != *entity_id)
+        {
+            duplicate_points.insert(key);
+        }
+    }
+
+    let mut offsets = ordinary_lanes.to_vec();
+    if duplicate_points.is_empty() {
+        return offsets;
+    }
+
     let mut groups: HashMap<((u32, u32), (u32, u32)), Vec<usize>> = HashMap::new();
     for (index, link) in case.links.iter().enumerate() {
         let (Some(start), Some(end)) = (
@@ -32734,10 +32928,11 @@ fn geometric_link_lane_offsets(
         } else {
             (end_key, start_key)
         };
+        if !duplicate_points.contains(&start_key) && !duplicate_points.contains(&end_key) {
+            continue;
+        }
         groups.entry(pair_key).or_default().push(index);
     }
-
-    let mut offsets = ordinary_lanes.to_vec();
     for ((first_point, second_point), indices) in &mut groups {
         if indices.len() < 2 {
             continue;
@@ -32789,6 +32984,62 @@ fn truncate_chart_label(label: &str, maximum_characters: usize) -> String {
     } else {
         visible
     }
+}
+
+fn truncate_chart_text_to_width(
+    context: &egui::Context,
+    label: &str,
+    maximum_width: f32,
+    font: egui::FontId,
+) -> String {
+    if label.is_empty() || !maximum_width.is_finite() || maximum_width <= 0.0 {
+        return String::new();
+    }
+    let characters: Vec<char> = label.chars().collect();
+    let estimated_ascii_limit = (maximum_width / (font.size * 0.6)).floor() as usize;
+    if label.is_ascii() && characters.len() <= estimated_ascii_limit {
+        return label.to_owned();
+    }
+
+    let measures_within_width = |text: &str| {
+        context.fonts(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+                <= maximum_width
+        })
+    };
+    if measures_within_width(label) {
+        return label.to_owned();
+    }
+
+    // Bound work for pathological imported names while allowing a generous
+    // search window for narrow glyphs such as `i`.
+    let search_limit = (maximum_width / font.size * 2.0).ceil() as usize;
+    let mut low = 0;
+    let mut high = characters.len().min(search_limit);
+    while low < high {
+        let middle = low + (high - low).div_ceil(2);
+        let mut candidate: String = characters.iter().take(middle).collect();
+        candidate.push('…');
+        if measures_within_width(&candidate) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+
+    if low == 0 {
+        return if measures_within_width("…") {
+            "…".to_owned()
+        } else {
+            String::new()
+        };
+    }
+    let mut truncated: String = characters.iter().take(low).collect();
+    truncated.push('…');
+    truncated
 }
 
 fn connection_curve_points(
@@ -50873,6 +51124,93 @@ mod tests {
     }
 
     #[test]
+    fn chart_entity_names_fit_card_and_keep_full_name_on_hover() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let full_name = "这是一段非常长的分析实体名称 · Fictional Entity · Long imported name";
+        let long_entity = case
+            .entities
+            .iter_mut()
+            .find(|entity| entity.x > 0.95)
+            .expect("fixture has an entity near the right chart boundary");
+        long_entity.name = full_name.to_owned();
+        let long_entity_id = long_entity.id;
+        let mut app = App::automation_context(case, "/tmp/headless-long-entity-name.case.json");
+        app.chart_zoom = 1.0;
+        app.chart_pan = egui::Vec2::ZERO;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            0.0,
+            Vec::new(),
+            egui::vec2(1_440.0, 900.0),
+        );
+        let displayed_name = super::truncate_chart_text_to_width(
+            &context,
+            full_name,
+            71.0 * app.chart_zoom - 7.0 * app.chart_zoom + 44.0 * app.chart_zoom,
+            egui::FontId::proportional(12.0 * app.chart_zoom),
+        );
+        assert_ne!(displayed_name, full_name);
+        let chart_name_bounds = headless_text_clip_bounds(&shapes, &displayed_name)
+            .first()
+            .copied()
+            .expect("truncated name is painted in the chart canvas");
+        let (text_bounds, chart_clip) = chart_name_bounds;
+        let entity = app
+            .case
+            .entities
+            .iter()
+            .find(|entity| entity.id == long_entity_id)
+            .expect("long entity remains in chart");
+        let coordinates = super::ChartCoordinateMap::for_case(&app.case);
+        let center = super::ChartTransform::with_coordinates(
+            chart_clip,
+            app.chart_zoom,
+            app.chart_pan,
+            coordinates,
+        )
+        .normalized_to_screen(entity.x, entity.y);
+        let card = super::chart_entity_card_bounds(center, app.chart_zoom);
+        assert!(text_bounds.left() >= card.left() - 0.5);
+        assert!(text_bounds.right() <= card.right() - 7.0 * app.chart_zoom + 0.5);
+
+        let pointer = card.intersect(chart_clip).center();
+        let mut hover_time = 1.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            hover_time,
+            vec![egui::Event::PointerMoved(pointer)],
+            egui::vec2(1_440.0, 900.0),
+        );
+        hover_time += 1.0;
+        let hovered = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            hover_time,
+            Vec::new(),
+            egui::vec2(1_440.0, 900.0),
+        );
+        assert!(
+            collect_headless_texts(&hovered)
+                .iter()
+                .any(|text| text == full_name),
+            "full entity-name tooltip not emitted at {pointer:?} within {chart_clip:?}: {:?}",
+            collect_headless_texts(&hovered)
+                .into_iter()
+                .filter(|text| text.contains("这是一段"))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn analysis_filter_label_truncation_is_unicode_safe_and_stable() {
         assert_eq!(analysis_filter_visible_chars(240.0), 10);
         assert_eq!(analysis_filter_visible_chars(320.0), 16);
@@ -52390,6 +52728,32 @@ mod tests {
         ));
         assert!(super::chart_relationship_label_is_visible(
             40, 0, None, false, true
+        ));
+        assert!(!super::chart_should_simplify_relationship_routes(2_000));
+        assert!(super::chart_should_simplify_relationship_routes(2_001));
+        let sampled_records: Vec<_> = (0..100_000)
+            .filter(|index| super::chart_dense_relationship_is_sampled(*index, 100_000))
+            .collect();
+        assert!(
+            (10..=40).contains(&sampled_records.len()),
+            "sampled count {}",
+            sampled_records.len()
+        );
+        assert_eq!(
+            sampled_records,
+            (0..100_000)
+                .filter(|index| super::chart_dense_relationship_is_sampled(*index, 100_000))
+                .collect::<Vec<_>>()
+        );
+        assert!(super::chart_dense_relationship_is_sampled(37, 24));
+        assert!(super::chart_simplifies_relationship_route(
+            6_173, false, false
+        ));
+        assert!(!super::chart_simplifies_relationship_route(
+            6_173, true, false
+        ));
+        assert!(!super::chart_simplifies_relationship_route(
+            6_173, false, true
         ));
         assert!(!super::link_matches_source_focus(None, None));
         assert!(super::link_matches_source_focus(
@@ -56390,6 +56754,28 @@ mod tests {
             ),
             None,
             "points outside the visible card do not use a larger radial hit target"
+        );
+        assert_eq!(
+            super::chart_entity_at_position_with_mode(
+                &entities,
+                &positions,
+                center + egui::vec2(7.0, 0.0),
+                1.0,
+                true,
+            ),
+            Some(second_id),
+            "compact nodes retain a small visible-sized hit target"
+        );
+        assert_eq!(
+            super::chart_entity_at_position_with_mode(
+                &entities,
+                &positions,
+                center + egui::vec2(9.0, 0.0),
+                1.0,
+                true,
+            ),
+            None,
+            "compact nodes do not retain the oversized hidden card hit area"
         );
     }
 
