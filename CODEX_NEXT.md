@@ -8,6 +8,9 @@ The user reports a 10,000-node sample rendered as a giant square. Read [the hier
 
 Algorithm source gate: read [GRAPH-LIT-002](docs/research/graph-optimization-equation-crosswalk.md#6-graph-lit-002--operator-contraction-and-layout-crosswalk). Compare raw HEM, normalized HEM and bounded adjacent-neighborhood MGC distance (E16); retain original graph records and hard membership. Distinguish raw quotient, mass-normalized Ritz and degree-normalized operators. Add the two-node trace/lift and four-node path regression fixtures before adopting spectral metrics. Full FGC and spectral eigensolves remain offline/optional; the first bounded overview must not depend on them.
 
+
+COARSE-R003 executed research baseline: [compression probe results](docs/research/compression-probe-results.md) and [reproducible script](scripts/research/compression_probe.py). Fifteen 10k-node synthetic configurations passed exact membership/record conservation and deterministic replay. Begin with raw HEM; compare normalized and vector-aware scores without assuming superiority. Render one geometry per block pair with typed/directional buckets beneath it, explicit omitted-record counts, and a bounded navigation-container fallback. Next test maximum spanning forest plus priority edge selection, component/role-aware fallback, and paging. Python results do not satisfy native Rust, layout or performance acceptance.
+
 ## Start here
 
 1. Read `AGENTS.md`, `README.md`, `ROADMAP.md`, `docs/vector-ui-acceptance.md`, `docs/notebook-workflows.md` and `docs/research/vector-ui-literature-matrix.md`.
