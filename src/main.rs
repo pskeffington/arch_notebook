@@ -32724,6 +32724,20 @@ fn chart_all_labels_use_full_routes(link_count: usize, show_all_labels: bool) ->
     show_all_labels && link_count <= DENSE_CHART_RELATIONSHIP_LIMIT
 }
 
+fn chart_dense_sample_hash(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    value ^ (value >> 31)
+}
+
+fn chart_dense_sample_gcd(mut left: usize, mut right: usize) -> usize {
+    while right != 0 {
+        (left, right) = (right, left % right);
+    }
+    left
+}
+
 fn chart_dense_relationship_sample_indices(link_count: usize, zoom: f32) -> Vec<usize> {
     let zoom = if zoom.is_finite() {
         zoom.clamp(1.0, 5.0)
@@ -32736,9 +32750,34 @@ fn chart_dense_relationship_sample_indices(link_count: usize, zoom: f32) -> Vec<
     if count == 0 {
         return Vec::new();
     }
-    (0..count)
-        .map(|sample| sample.saturating_mul(link_count) / count)
-        .collect()
+    let link_count_u64 = link_count as u64;
+    let start =
+        (chart_dense_sample_hash(link_count_u64 ^ 0x243F_6A88_85A3_08D3) % link_count_u64) as usize;
+    let mut stride =
+        (chart_dense_sample_hash(link_count_u64 ^ 0x1319_8A2E_0370_7344) % link_count_u64) as usize;
+    if stride == 0 {
+        stride = 1;
+    }
+    while chart_dense_sample_gcd(stride, link_count) != 1 {
+        stride += 1;
+        if stride == link_count {
+            stride = 1;
+        }
+    }
+
+    let stride_after = link_count - stride;
+    let mut index = start;
+    let mut indices = Vec::with_capacity(count);
+    for _ in 0..count {
+        indices.push(index);
+        index = if index >= stride_after {
+            index - stride_after
+        } else {
+            index + stride
+        };
+    }
+    indices.sort_unstable();
+    indices
 }
 
 fn chart_sample_indices_from_candidates(candidates: &[usize], limit: usize) -> Vec<usize> {
@@ -53280,8 +53319,24 @@ mod tests {
             super::chart_dense_relationship_sample_indices(100_000, 1.0)
         );
         assert_eq!(
+            sampled_records
+                .iter()
+                .map(|index| index % 25)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            24,
+            "the dense sample must not alias a periodic endpoint-pair ordering"
+        );
+        assert_eq!(
             super::chart_dense_relationship_sample_indices(100_000, 2.0).len(),
             96
+        );
+        let zoom_two_sample = super::chart_dense_relationship_sample_indices(100_000, 2.0);
+        assert!(
+            sampled_records
+                .iter()
+                .all(|index| zoom_two_sample.binary_search(index).is_ok()),
+            "zooming in should extend the deterministic sample without replacing its routes"
         );
         assert_eq!(
             super::chart_dense_relationship_sample_indices(100_000, 5.0).len(),
