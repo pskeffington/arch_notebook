@@ -13,9 +13,9 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map::DefaultHasher},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     env, fs,
-    hash::{Hash, Hasher},
+    hash::Hash,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -976,7 +976,7 @@ struct MostConnectedRankingEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MostConnectedCacheKey {
     chart_id: Uuid,
-    graph_fingerprint: u64,
+    graph_revision: u64,
     measure: MostConnectedMeasure,
     relationship_filter: Option<String>,
 }
@@ -3076,6 +3076,7 @@ struct App {
     entity_sort: EntitySort,
     chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Vec<usize>)>,
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
+    most_connected_graph_revision: u64,
     most_connected_measure: MostConnectedMeasure,
     most_connected_relationship: Option<String>,
     linked_search_depth: u8,
@@ -3801,6 +3802,7 @@ impl Default for App {
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
             most_connected_analysis_cache: None,
+            most_connected_graph_revision: 0,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -5577,6 +5579,7 @@ impl App {
     }
 
     fn invalidate_network_groups(&mut self) {
+        self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
         self.network_groups = None;
         self.community_analysis = None;
         self.selected_community_interaction = None;
@@ -5590,7 +5593,6 @@ impl App {
     }
 
     fn most_connected_analysis(&mut self) -> MostConnectedAnalysisCache {
-        let graph_fingerprint = most_connected_graph_fingerprint(&self.case);
         let relationship_filter_is_valid = |labels: &[String], filter: &str| {
             labels
                 .iter()
@@ -5600,7 +5602,7 @@ impl App {
         if let Some(filter) = self.most_connected_relationship.as_deref()
             && let Some(cache) = self.most_connected_analysis_cache.as_ref()
             && cache.key.chart_id == self.case.active_chart_id
-            && cache.key.graph_fingerprint == graph_fingerprint
+            && cache.key.graph_revision == self.most_connected_graph_revision
             && !relationship_filter_is_valid(&cache.relationship_types, filter)
         {
             self.most_connected_relationship = None;
@@ -5608,7 +5610,7 @@ impl App {
 
         let key = MostConnectedCacheKey {
             chart_id: self.case.active_chart_id,
-            graph_fingerprint,
+            graph_revision: self.most_connected_graph_revision,
             measure: self.most_connected_measure,
             relationship_filter: self.most_connected_relationship.clone(),
         };
@@ -5638,7 +5640,7 @@ impl App {
 
         let key = MostConnectedCacheKey {
             chart_id: self.case.active_chart_id,
-            graph_fingerprint,
+            graph_revision: self.most_connected_graph_revision,
             measure: self.most_connected_measure,
             relationship_filter: self.most_connected_relationship.clone(),
         };
@@ -5776,6 +5778,7 @@ impl App {
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
             most_connected_analysis_cache: None,
+            most_connected_graph_revision: 0,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -6303,6 +6306,7 @@ impl App {
                 self.chart_zoom = clamp_chart_zoom(c.active_chart_zoom);
                 self.chart_pan = chart_pan_from_saved(c.active_chart_pan);
                 self.case = c;
+                self.invalidate_network_groups();
                 self.sql_saved_search_id = None;
                 self.sql_loaded_saved_search_id = None;
                 self.sql_saved_search_name.clear();
@@ -14866,6 +14870,7 @@ impl App {
             selection_sets: Vec::new(),
             saved_sql_searches: Vec::new(),
         };
+        self.invalidate_network_groups();
         self.sql_saved_search_id = None;
         self.sql_loaded_saved_search_id = None;
         self.sql_saved_search_name.clear();
@@ -16760,24 +16765,6 @@ fn most_connected_counts(
         }
     }
     counts
-}
-
-fn most_connected_graph_fingerprint(case: &CaseFile) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    case.active_chart_id.hash(&mut hasher);
-    case.entities.len().hash(&mut hasher);
-    for entity in &case.entities {
-        entity.id.hash(&mut hasher);
-        entity.name.hash(&mut hasher);
-    }
-    case.links.len().hash(&mut hasher);
-    for link in &case.links {
-        link.from.hash(&mut hasher);
-        link.to.hash(&mut hasher);
-        link.label.hash(&mut hasher);
-        link.directed.hash(&mut hasher);
-    }
-    hasher.finish()
 }
 
 fn analysis_filter_visible_chars(pane_width: f32) -> usize {
@@ -30951,6 +30938,7 @@ impl eframe::App for App {
                         let mut lookup_sql_entity: Option<(usize, Uuid, String)> = None;
                         let mut automation_job_to_open = None;
                         let mut path_criteria_changed = false;
+                        let mut most_connected_graph_changed = false;
                         if let Some(id) = self.selected {
                             let linked_entities = linked_entities_for(&self.case, id);
                             let sql_identity_snapshots = self
@@ -31055,10 +31043,12 @@ impl eframe::App for App {
                                         }
                                     });
                                 ui.label(egui::RichText::new("LABEL").size(9.0).color(muted));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut entity.name)
-                                        .desired_width(230.0),
-                                );
+                                most_connected_graph_changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut entity.name)
+                                            .desired_width(230.0),
+                                    )
+                                    .changed();
                                 ui.horizontal(|ui| {
                                     ui.label(egui::RichText::new("COLOR").size(9.0).color(muted));
                                     ui.color_edit_button_srgb(&mut entity.color);
@@ -31440,7 +31430,9 @@ impl eframe::App for App {
                                         self.chart_focus = Some(to);
                                     }
                                 });
-                                ui.add(egui::TextEdit::singleline(&mut link.label));
+                                most_connected_graph_changed |= ui
+                                    .add(egui::TextEdit::singleline(&mut link.label))
+                                    .changed();
                                 ui.horizontal(|ui| {
                                     ui.label("Date");
                                     path_criteria_changed |= ui.add(
@@ -31452,9 +31444,11 @@ impl eframe::App for App {
                                     egui::Slider::new(&mut link.confidence, 1..=3)
                                         .text("Confidence"),
                                 );
-                                path_criteria_changed |= ui
+                                let directed_changed = ui
                                     .checkbox(&mut link.directed, "Directed relationship")
                                     .changed();
+                                path_criteria_changed |= directed_changed;
+                                most_connected_graph_changed |= directed_changed;
                                 if let Some(source_key) = ingest_source.as_deref() {
                                     if let Some(snapshot) = self
                                         .case
@@ -31574,6 +31568,9 @@ impl eframe::App for App {
                             self.analysis_method_card = None;
                             self.community_analysis = None;
                             self.selected_community_interaction = None;
+                        }
+                        if most_connected_graph_changed {
+                            self.invalidate_network_groups();
                         }
                         if let Some(counterpart_id) = focus_linked_entity {
                             self.select_chart_entity(counterpart_id, false);
@@ -52365,6 +52362,7 @@ mod tests {
             .find(|entity| entity.id == top_entity_id)
             .expect("cached top entity remains in the chart");
         entity.name = "Renamed cached entity".into();
+        app.invalidate_network_groups();
         let renamed = app.most_connected_analysis();
         assert!(!std::sync::Arc::ptr_eq(&first.ranking, &renamed.ranking));
         assert!(renamed.ranking.iter().any(|entry| {
@@ -52372,6 +52370,7 @@ mod tests {
         }));
 
         app.case.links[0].label = "New relationship label".into();
+        app.invalidate_network_groups();
         let relabeled = app.most_connected_analysis();
         assert!(!std::sync::Arc::ptr_eq(
             &renamed.relationship_types,
@@ -52386,13 +52385,11 @@ mod tests {
 
         app.most_connected_measure = super::MostConnectedMeasure::IncomingLinks;
         let incoming = app.most_connected_analysis();
-        let previous_fingerprint = incoming.key.graph_fingerprint;
+        let previous_revision = incoming.key.graph_revision;
         app.case.links[0].directed = !app.case.links[0].directed;
+        app.invalidate_network_groups();
         let direction_changed = app.most_connected_analysis();
-        assert_ne!(
-            previous_fingerprint,
-            direction_changed.key.graph_fingerprint
-        );
+        assert_ne!(previous_revision, direction_changed.key.graph_revision);
         let expected_counts = super::most_connected_counts(
             &app.case,
             super::MostConnectedMeasure::IncomingLinks,

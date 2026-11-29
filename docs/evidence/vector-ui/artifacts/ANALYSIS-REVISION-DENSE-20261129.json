@@ -1,0 +1,24 @@
+{
+  "benchmark": "headless_chart_ui_and_egui_tessellation_cpu",
+  "fixture_path": "/tmp/arch-notebook-dense-a.case.json",
+  "fixture_sha256": "8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8",
+  "entities": 10000,
+  "relationship_records": 100000,
+  "viewport_points": {"width": 1440, "height": 900},
+  "warmup_frames": 5,
+  "measured_frames": 7,
+  "scope": "headless full-app egui frame build and egui CPU tessellation; excludes GPU, compositor, presentation, input-to-display latency, and FPS",
+  "expanded": {
+    "first_frame_update_ns": 68683681,
+    "frame_build_ns": {"median_ns": 18962931, "mean_ns": 18956211, "min_ns": 18815206, "max_ns": 19068548, "samples": 7},
+    "egui_cpu_tessellation_ns": {"median_ns": 1085163, "mean_ns": 1087475, "min_ns": 1082739, "max_ns": 1100967, "samples": 7},
+    "clipped_shapes": 20350
+  },
+  "collapsed": {
+    "first_frame_update_ns": 21692525,
+    "frame_build_ns": {"median_ns": 18388853, "mean_ns": 18571096, "min_ns": 18205178, "max_ns": 19651686, "samples": 7},
+    "egui_cpu_tessellation_ns": {"median_ns": 1080043, "mean_ns": 1082215, "min_ns": 1075495, "max_ns": 1094792, "samples": 7},
+    "clipped_shapes": 20336
+  },
+  "comparison": "expanded median 18.96 ms versus collapsed 18.39 ms; revision cache removes the prior per-frame 100k-record fingerprint scan"
+}
