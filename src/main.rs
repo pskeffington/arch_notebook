@@ -1135,6 +1135,13 @@ struct BridgeIncidentRecordsCache {
     by_entity: HashMap<Uuid, std::sync::Arc<Vec<usize>>>,
 }
 
+#[derive(Clone)]
+struct PathPairRecordsCache {
+    chart_id: Uuid,
+    graph_revision: u64,
+    records: std::sync::Arc<HashMap<(Uuid, Uuid), std::sync::Arc<Vec<usize>>>>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct ConnectionFact {
     key: String,
@@ -3131,6 +3138,7 @@ struct App {
     linked_entity_panel_cache: Option<LinkedEntityPanelCache>,
     proximity_entity_names_cache: Option<ProximityEntityNamesCache>,
     bridge_incident_records_cache: Option<BridgeIncidentRecordsCache>,
+    path_pair_records_cache: Option<PathPairRecordsCache>,
     most_connected_measure: MostConnectedMeasure,
     most_connected_relationship: Option<String>,
     linked_search_depth: u8,
@@ -3863,6 +3871,7 @@ impl Default for App {
             linked_entity_panel_cache: None,
             proximity_entity_names_cache: None,
             bridge_incident_records_cache: None,
+            path_pair_records_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -5647,6 +5656,7 @@ impl App {
         self.linked_entity_panel_cache = None;
         self.proximity_entity_names_cache = None;
         self.bridge_incident_records_cache = None;
+        self.path_pair_records_cache = None;
         self.network_groups = None;
         self.community_analysis = None;
         self.selected_community_interaction = None;
@@ -5800,6 +5810,36 @@ impl App {
             .and_then(|cache| cache.by_entity.get(&entity_id))
             .cloned()
             .unwrap_or_else(|| std::sync::Arc::new(Vec::new()))
+    }
+
+    fn path_pair_record_indices(
+        &mut self,
+    ) -> std::sync::Arc<HashMap<(Uuid, Uuid), std::sync::Arc<Vec<usize>>>> {
+        let cached = self.path_pair_records_cache.as_ref().filter(|cache| {
+            cache.chart_id == self.case.active_chart_id
+                && cache.graph_revision == self.most_connected_graph_revision
+        });
+        if let Some(cache) = cached {
+            return cache.records.clone();
+        }
+        let mut records: HashMap<(Uuid, Uuid), Vec<usize>> = HashMap::new();
+        for (index, link) in self.case.links.iter().enumerate() {
+            let key = ordered_entity_pair(link.from, link.to);
+            records.entry(key).or_default().push(index);
+        }
+        let records: std::sync::Arc<HashMap<(Uuid, Uuid), std::sync::Arc<Vec<usize>>>> =
+            std::sync::Arc::new(
+                records
+                    .into_iter()
+                    .map(|(key, indices)| (key, std::sync::Arc::new(indices)))
+                    .collect(),
+            );
+        self.path_pair_records_cache = Some(PathPairRecordsCache {
+            chart_id: self.case.active_chart_id,
+            graph_revision: self.most_connected_graph_revision,
+            records: records.clone(),
+        });
+        records
     }
 
     fn connection_table_cache_key(&self, scoped_entity: Option<Uuid>) -> ConnectionTableCacheKey {
@@ -6122,6 +6162,7 @@ impl App {
             linked_entity_panel_cache: None,
             proximity_entity_names_cache: None,
             bridge_incident_records_cache: None,
+            path_pair_records_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -16459,6 +16500,14 @@ fn linked_entity_page_range(
     let page_count = total_entities.div_ceil(page_size);
     let start = page.min(page_count - 1) * page_size;
     start..(start + page_size).min(total_entities)
+}
+
+fn ordered_entity_pair(first: Uuid, second: Uuid) -> (Uuid, Uuid) {
+    if first <= second {
+        (first, second)
+    } else {
+        (second, first)
+    }
 }
 
 fn entity_type_layout_positions(
@@ -31539,17 +31588,31 @@ impl eframe::App for App {
                         }
                         let mut path_record_to_focus = None;
                         if !self.path_result.is_empty() {
-                            let labels: Vec<_> = self
-                                .path_result
-                                .iter()
-                                .filter_map(|id| {
-                                    self.case
-                                        .entities
+                            let entity_names = self.proximity_entity_names();
+                            let mut path_labels = Vec::new();
+                            if self.path_result.len() <= 6 {
+                                path_labels.extend(self.path_result.iter().copied());
+                            } else {
+                                path_labels.extend(self.path_result.iter().take(3).copied());
+                                path_labels.extend(
+                                    self.path_result
                                         .iter()
-                                        .find(|entity| entity.id == *id)
-                                        .map(|entity| format!("{} · {}", entity.name, entity.kind))
-                                })
-                                .collect();
+                                        .skip(self.path_result.len() - 3)
+                                        .copied(),
+                                );
+                            }
+                            let mut labels: Vec<String> = Vec::with_capacity(path_labels.len() + 1);
+                            for (position, id) in path_labels.iter().copied().enumerate() {
+                                if self.path_result.len() > 6 && position == 3 {
+                                    labels.push(format!("… {} intermediate entities …", self.path_result.len() - 6));
+                                }
+                                labels.push(
+                                    entity_names
+                                        .get(&id)
+                                        .map(|(name, kind)| format!("{name} · {kind}"))
+                                        .unwrap_or_else(|| "(missing entity)".into()),
+                                );
+                            }
                             ui.label(
                                 egui::RichText::new(labels.join(" → "))
                                     .small()
@@ -31581,97 +31644,135 @@ impl eframe::App for App {
                                 ui.label(egui::RichText::new(
                                     "The traversed PATH RECORD is marked for each step. Other parallel records are checked against direction, date range, and time-flow rules, so eligible alternatives are distinguished from excluded evidence. Select any record to focus it on the chart.",
                                 ).small().color(muted));
-                                egui::ScrollArea::vertical()
-                                    .max_height(220.0)
+                                const PATH_STEP_PAGE_SIZE: usize = 10;
+                                const PATH_RECORD_PAGE_SIZE: usize = 10;
+                                let step_count = self.path_result.len().saturating_sub(1);
+                                let step_page_id = egui::Id::new(("path_record_step_page", self.case.active_chart_id));
+                                let mut step_page = ui.ctx().data(|data| {
+                                    data.get_temp::<usize>(step_page_id).unwrap_or_default()
+                                });
+                                let step_page_count = step_count.div_ceil(PATH_STEP_PAGE_SIZE);
+                                step_page = step_page.min(step_page_count.saturating_sub(1));
+                                ui.horizontal(|ui| {
+                                    if ui.add_enabled(step_page > 0, egui::Button::new("First")).clicked() {
+                                        step_page = 0;
+                                    }
+                                    if ui.add_enabled(step_page > 0, egui::Button::new("Previous")).clicked() {
+                                        step_page = step_page.saturating_sub(1);
+                                    }
+                                    let visible_steps = linked_entity_page_range(step_count, step_page, PATH_STEP_PAGE_SIZE);
+                                    let first = visible_steps.start + usize::from(!visible_steps.is_empty());
+                                    ui.label(format!("Steps {first}–{} of {step_count}", visible_steps.end));
+                                    if ui.add_enabled(step_page + 1 < step_page_count, egui::Button::new("Next")).clicked() {
+                                        step_page += 1;
+                                    }
+                                    if ui.add_enabled(step_page + 1 < step_page_count, egui::Button::new("Last")).clicked() {
+                                        step_page = step_page_count.saturating_sub(1);
+                                    }
+                                });
+                                step_page = step_page.min(step_page_count.saturating_sub(1));
+                                let visible_steps = linked_entity_page_range(step_count, step_page, PATH_STEP_PAGE_SIZE);
+                                let pair_records = self.path_pair_record_indices();
+                                for step in visible_steps {
+                                    let from = self.path_result[step];
+                                    let to = self.path_result[step + 1];
+                                    let pair_key = ordered_entity_pair(from, to);
+                                    let record_indices = pair_records.get(&pair_key).cloned().unwrap_or_else(|| std::sync::Arc::new(Vec::new()));
+                                    let from_label = entity_names.get(&from).map(|(name, kind)| format!("{name} · {kind}")).unwrap_or_else(|| "(missing entity)".into());
+                                    let to_label = entity_names.get(&to).map(|(name, kind)| format!("{name} · {kind}")).unwrap_or_else(|| "(missing entity)".into());
+                                    egui::CollapsingHeader::new(format!(
+                                        "STEP {} · {} → {} · {} parallel records",
+                                        step + 1,
+                                        from_label,
+                                        to_label,
+                                        record_indices.len(),
+                                    ))
+                                    .id_salt(("path_record_step", self.case.active_chart_id, step))
+                                    .default_open(false)
                                     .show(ui, |ui| {
-                                        for (step, pair) in self.path_result.windows(2).enumerate() {
-                                            let (from, to) = (pair[0], pair[1]);
-                                            let path_step_date = |step: usize| {
-                                                self.path_link_result
-                                                    .get(step)
-                                                    .and_then(|index| self.case.links.get(*index))
-                                                    .and_then(|link| parse_iso_date_ordinal(&link.date))
-                                            };
-                                            let previous_date =
-                                                step.checked_sub(1).and_then(path_step_date);
-                                            let next_date = path_step_date(step + 1);
-                                            let entity_label = |id| {
-                                                self.case.entities.iter()
-                                                    .find(|entity| entity.id == id)
-                                                    .map(|entity| format!("{} · {}", entity.name, entity.kind))
-                                                    .unwrap_or_else(|| "(missing entity)".into())
-                                            };
-                                            let records: Vec<_> = self.case.links.iter()
-                                                .enumerate()
-                                                .filter(|(_, link)| {
-                                                    let endpoints_match =
-                                                        (link.from == from && link.to == to)
-                                                        || (link.from == to && link.to == from);
-                                                    endpoints_match
-                                                })
-                                                .collect();
-                                            ui.label(egui::RichText::new(format!(
-                                                "STEP {} · {} → {} · {} parallel records",
-                                                step + 1,
-                                                entity_label(from),
-                                                entity_label(to),
-                                                records.len(),
-                                            )).strong());
-                                            for (index, link) in records {
-                                                let is_path_record = self
-                                                    .path_link_result
-                                                    .get(step)
-                                                    .is_some_and(|path_index| *path_index == index);
-                                                let exclusion = path_record_exclusion_reason(
-                                                    link,
-                                                    from,
-                                                    to,
-                                                    self.path_follow_directions,
-                                                    self.path_time_flow,
-                                                    self.path_timeline_range,
-                                                    previous_date,
-                                                    next_date,
-                                                );
-                                                let record_label = if is_path_record {
-                                                    "PATH RECORD"
-                                                } else if exclusion.is_some() {
-                                                    "EXCLUDED"
-                                                } else {
-                                                    "ELIGIBLE ALTERNATE"
-                                                };
-                                                let identifier = if link.connection_id.is_empty() {
-                                                    "(no connection ID)"
-                                                } else {
-                                                    &link.connection_id
-                                                };
-                                                let selected = self.selected_link == Some(index);
-                                                let label = format!(
-                                                    "{} · {} · {} · {} · confidence {} · {}",
-                                                    record_label,
-                                                    identifier,
-                                                    link.label,
-                                                    if link.directed { "Directed →" } else { "Undirected ↔" },
-                                                    link.confidence,
-                                                    if link.date.is_empty() { "(no date)" } else { &link.date },
-                                                );
-                                                if ui.selectable_label(selected, label).clicked() {
-                                                    path_record_to_focus = Some(index);
-                                                }
-                                                if let Some(reason) = exclusion {
-                                                    ui.label(egui::RichText::new(format!(
-                                                        "Excluded by path criteria · {reason}"
-                                                    )).small().color(egui::Color32::from_rgb(236, 174, 83)));
-                                                }
-                                                ui.label(egui::RichText::new(format!(
-                                                    "Evidence: {} · Source notes: {} · Analyst notes: {} · Source: {}",
-                                                    if link.source_reference.is_empty() { "(none)" } else { &link.source_reference },
-                                                    if link.source_notes.is_empty() { "(none)" } else { &link.source_notes },
-                                                    if link.notes.is_empty() { "(none)" } else { &link.notes },
-                                                    link.ingest_source.as_deref().unwrap_or("Manual"),
-                                                )).small().color(muted));
+                                        let record_page_id = egui::Id::new(("path_record_page", self.case.active_chart_id, step));
+                                        let mut record_page = ui.ctx().data(|data| {
+                                            data.get_temp::<usize>(record_page_id).unwrap_or_default()
+                                        });
+                                        let record_page_count = record_indices.len().div_ceil(PATH_RECORD_PAGE_SIZE);
+                                        record_page = record_page.min(record_page_count.saturating_sub(1));
+                                        ui.horizontal(|ui| {
+                                            if ui.add_enabled(record_page > 0, egui::Button::new("First")).clicked() {
+                                                record_page = 0;
                                             }
+                                            if ui.add_enabled(record_page > 0, egui::Button::new("Previous")).clicked() {
+                                                record_page = record_page.saturating_sub(1);
+                                            }
+                                            let visible_records = linked_entity_page_range(record_indices.len(), record_page, PATH_RECORD_PAGE_SIZE);
+                                            let first = visible_records.start + usize::from(!visible_records.is_empty());
+                                            ui.label(format!("Records {first}–{} of {}", visible_records.end, record_indices.len()));
+                                            if ui.add_enabled(record_page + 1 < record_page_count, egui::Button::new("Next")).clicked() {
+                                                record_page += 1;
+                                            }
+                                            if ui.add_enabled(record_page + 1 < record_page_count, egui::Button::new("Last")).clicked() {
+                                                record_page = record_page_count.saturating_sub(1);
+                                            }
+                                        });
+                                        record_page = record_page.min(record_page_count.saturating_sub(1));
+                                        let visible_records = linked_entity_page_range(record_indices.len(), record_page, PATH_RECORD_PAGE_SIZE);
+                                        let path_step_date = |path_step: usize| {
+                                            self.path_link_result
+                                                .get(path_step)
+                                                .and_then(|index| self.case.links.get(*index))
+                                                .and_then(|link| parse_iso_date_ordinal(&link.date))
+                                        };
+                                        let previous_date = step.checked_sub(1).and_then(path_step_date);
+                                        let next_date = path_step_date(step + 1);
+                                        for record_row in visible_records {
+                                            let Some(index) = record_indices.get(record_row).copied() else { continue };
+                                            let Some(link) = self.case.links.get(index) else { continue };
+                                            let is_path_record = self.path_link_result.get(step).is_some_and(|path_index| *path_index == index);
+                                            let exclusion = path_record_exclusion_reason(
+                                                link,
+                                                from,
+                                                to,
+                                                self.path_follow_directions,
+                                                self.path_time_flow,
+                                                self.path_timeline_range,
+                                                previous_date,
+                                                next_date,
+                                            );
+                                            let record_label = if is_path_record {
+                                                "PATH RECORD"
+                                            } else if exclusion.is_some() {
+                                                "EXCLUDED"
+                                            } else {
+                                                "ELIGIBLE ALTERNATE"
+                                            };
+                                            let identifier = if link.connection_id.is_empty() { "(no connection ID)" } else { &link.connection_id };
+                                            let label = format!(
+                                                "{} · {} · {} · {} · confidence {} · {}",
+                                                record_label,
+                                                identifier,
+                                                link.label,
+                                                if link.directed { "Directed →" } else { "Undirected ↔" },
+                                                link.confidence,
+                                                if link.date.is_empty() { "(no date)" } else { &link.date },
+                                            );
+                                            if ui.selectable_label(self.selected_link == Some(index), label).clicked() {
+                                                path_record_to_focus = Some(index);
+                                            }
+                                            if let Some(reason) = exclusion {
+                                                ui.label(egui::RichText::new(format!("Excluded by path criteria · {reason}"))
+                                                    .small().color(egui::Color32::from_rgb(236, 174, 83)));
+                                            }
+                                            ui.label(egui::RichText::new(format!(
+                                                "Evidence: {} · Source notes: {} · Analyst notes: {} · Source: {}",
+                                                if link.source_reference.is_empty() { "(none)" } else { &link.source_reference },
+                                                if link.source_notes.is_empty() { "(none)" } else { &link.source_notes },
+                                                if link.notes.is_empty() { "(none)" } else { &link.notes },
+                                                link.ingest_source.as_deref().unwrap_or("Manual"),
+                                            )).small().color(muted));
                                         }
+                                        ui.ctx().data_mut(|data| data.insert_temp(record_page_id, record_page));
                                     });
+                                }
+                                ui.ctx().data_mut(|data| data.insert_temp(step_page_id, step_page));
                             });
                         }
                         if let Some(index) = path_record_to_focus {
@@ -57674,6 +57775,170 @@ mod tests {
         let rebuilt = app.bridge_incident_record_indices(hub);
         assert_eq!(rebuilt.len(), 99_999);
         assert!(!std::sync::Arc::ptr_eq(&first, &rebuilt));
+    }
+
+    #[test]
+    fn path_pair_record_index_handles_hundred_thousand_parallel_links_and_invalidates() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture parses");
+        let entity_template = case.entities[0].clone();
+        let link_template = case.links[0].clone();
+        case.entities = (0..10_000)
+            .map(|index| Entity {
+                id: Uuid::from_u128(1_080_000 + index as u128),
+                name: format!("Path Endpoint {index:05}"),
+                ..entity_template.clone()
+            })
+            .collect();
+        let from = case.entities[0].id;
+        let to = case.entities[1].id;
+        case.links = (0..100_000)
+            .map(|index| super::Link {
+                from: if index % 2 == 0 { from } else { to },
+                to: if index % 2 == 0 { to } else { from },
+                connection_id: format!("PATH-RECORD-{index:06}"),
+                ..link_template.clone()
+            })
+            .collect();
+        let mut app = App::automation_context(case, "/tmp/path-pair-index.case.json");
+
+        let first = app.path_pair_record_indices();
+        let second = app.path_pair_record_indices();
+        let pair = super::ordered_entity_pair(from, to);
+        let indices = first.get(&pair).expect("parallel endpoint pair indexed");
+        assert_eq!(indices.len(), 100_000);
+        assert_eq!(indices[0], 0);
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+
+        app.case.links.pop();
+        app.invalidate_network_groups();
+        let rebuilt = app.path_pair_record_indices();
+        assert_eq!(
+            rebuilt.get(&pair).expect("pair remains indexed").len(),
+            99_999
+        );
+        assert!(!std::sync::Arc::ptr_eq(&first, &rebuilt));
+    }
+
+    #[test]
+    fn path_record_inspector_bounds_hundred_thousand_parallel_rows() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture parses");
+        let entity_template = case.entities[0].clone();
+        let link_template = case.links[0].clone();
+        case.entities = (0..10_000)
+            .map(|index| Entity {
+                id: Uuid::from_u128(1_180_000 + index as u128),
+                name: format!("Path UI Endpoint {index:05}"),
+                ..entity_template.clone()
+            })
+            .collect();
+        let from = case.entities[0].id;
+        let to = case.entities[1].id;
+        case.links = (0..100_000)
+            .map(|index| super::Link {
+                from: if index % 2 == 0 { from } else { to },
+                to: if index % 2 == 0 { to } else { from },
+                connection_id: format!("PATH-UI-RECORD-{index:06}"),
+                ..link_template.clone()
+            })
+            .collect();
+        let mut app = App::automation_context(case, "/tmp/path-record-ui.case.json");
+        app.page = super::WorkspacePage::Chart;
+        app.path_result = vec![from, to];
+        app.path_link_result = vec![0];
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1_440.0, 4_000.0);
+        let initial =
+            render_headless_app_frame_at(&context, &mut app, &mut frame, 0.0, Vec::new(), viewport);
+        let section = find_headless_text_point(&initial, "Connection records for 1 path steps")
+            .expect("path records section is visible");
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            1.0 / 60.0,
+            vec![
+                egui::Event::PointerMoved(section),
+                egui::Event::PointerButton {
+                    pos: section,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            viewport,
+        );
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            2.0 / 60.0,
+            vec![egui::Event::PointerButton {
+                pos: section,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            viewport,
+        );
+        let mut time = 2.0 / 60.0;
+        let expanded = scroll_headless_until_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            "STEP 1 · Path UI Endpoint 00000",
+            egui::pos2(1_320.0, 800.0),
+        );
+        let step_header = find_headless_text_point(&expanded, "STEP 1 · Path UI Endpoint 00000")
+            .expect("visible path step has a click target");
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time + 1.0 / 60.0,
+            vec![
+                egui::Event::PointerMoved(step_header),
+                egui::Event::PointerButton {
+                    pos: step_header,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            viewport,
+        );
+        let opened = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time + 2.0 / 60.0,
+            vec![egui::Event::PointerButton {
+                pos: step_header,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            viewport,
+        );
+        let texts = collect_headless_texts(&opened);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("Records 1–10 of 100000"))
+        );
+        let visible_record_details = texts
+            .iter()
+            .filter(|text| text.contains("ID PATH-UI-RECORD-"))
+            .count();
+        assert!(
+            visible_record_details <= 10,
+            "the path inspector should emit no more than one record page; got {visible_record_details}"
+        );
     }
 
     #[test]
