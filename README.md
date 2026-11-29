@@ -306,6 +306,7 @@ See [Build and deployment](docs/build-and-deploy.md) for installation, schedulin
 - [Analyst's Notebook compatibility map](docs/analyst-notebook-parity.md)
 - [Local build acceptance record](docs/build-acceptance.md)
 - [Build and deployment](docs/build-and-deploy.md)
+- [First release validation walkthrough](docs/first-release-walkthrough.md)
 - [Project maintenance](docs/project-reference.md)
 - [Release process](RELEASING.md)
 - [Archived research fixtures](archive/research.databases/README.md)

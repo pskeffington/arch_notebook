@@ -1,5 +1,20 @@
 # Local build acceptance record
 
+## First-release documentation preparation — 2026-11-29
+
+Prepared the first-release walkthrough and unapproved release-notes draft on the synchronized feature branch, starting from `f3a0b43e9a41b3d5a4e027d7f2eccce43650a3c4`.
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Manifest and lockfile version | PASS | `cargo metadata --locked --no-deps --format-version 1` confirmed `arch-notebook` version `0.1.0`; the checked-in `Cargo.lock` package record matches. |
+| Linux/macOS packaging script syntax | PASS | `bash -n scripts/install-linux-user.sh scripts/install-linux-automation.sh scripts/install-macos-automation.sh scripts/run-macos-automation.sh scripts/package-macos.sh`: exit 0. |
+| Arch package metadata | PASS | `(cd packaging/arch && makepkg --printsrcinfo)`: exit 0; package base `arch-notebook-git`, supported architecture metadata present. |
+| Documentation links, anchors and whitespace | PASS | Local Markdown link/anchor checker and `git diff --check`: exit 0. |
+| Release notes and first-release status | PREPARED · NOT APPROVED | `RELEASE_NOTES_0.1.0.md` is explicitly marked draft; remote version/tag/release lookup failed because GitHub DNS was unavailable. |
+| Product Rust tests and hosted exact-candidate CI | NOT RERUN / BLOCKED | This documentation-only update does not change product sources. The previous source-bound test/build results are recorded above; current exact-candidate CI still requires the PR/main/tag path in the [first-release walkthrough](first-release-walkthrough.md). |
+
+No tag, draft release, publication, installation, or deployment was performed. Current release disposition remains **BLOCKED** until remote state, exact-candidate CI, independent reviews, and signed owner approval are recorded.
+
 ## Current-branch launch readiness — 2026-11-29
 
 The product candidate is source `e27133d0df34e426ebbc91d12052c3a8b5ab9386`; the latest branch commit at this checkpoint is documentation-only `5d8d9582142f0562c9a4edc5228e2906f4a156b6`. Version remains `0.1.0`. Local build and repository hygiene gates pass, while exact-candidate hosted CI and release gates remain open.

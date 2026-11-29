@@ -74,7 +74,7 @@ The profile is created with `xcrun notarytool store-credentials`; the signing id
 
 ### Continuous builds
 
-GitHub Actions checks formatting and builds Linux x86_64 and ARM64 archives, macOS Apple Silicon and Intel apps, and an Arch Linux x86_64 package. Pull requests and pushes build without publishing a release; a newer push to `main` supersedes an older `main` build so CI prioritizes the latest commit. Generated workflow artifacts are available for 14 days. Publishing a GitHub Release triggers the workflow to attach the Linux archives, Arch package, macOS zips, and a `SHA256SUMS` file. macOS zip names state whether they are `unsigned`, `developer-id-signed`, or `notarized`; CI artifacts are unsigned because signing credentials are not stored in the repository.
+GitHub Actions checks formatting and builds Linux x86_64 and ARM64 archives, macOS Apple Silicon and Intel apps, and an Arch Linux x86_64 package. Pull requests and pushes build without publishing a release; a newer push to `main` supersedes an older `main` build so CI prioritizes the latest commit. Generated workflow artifacts are available for 14 days. The current workflow attaches Linux archives, the Arch package, macOS zips, and `SHA256SUMS` only after a GitHub Release is published; the release is public while that workflow builds and uploads. macOS zip names state whether they are `unsigned`, `developer-id-signed`, or `notarized`; CI artifacts are unsigned because signing credentials are not stored in the repository. See the [first-release walkthrough](first-release-walkthrough.md) for exact-candidate checks and approval gates.
 
 To attach a locally signed and notarized macOS archive to a published release, build it with the credentials described above and upload it with:
 

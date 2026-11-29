@@ -2,6 +2,8 @@
 
 The build workflow creates Linux x86_64 and ARM64 archives, an Arch Linux x86_64 package, and macOS Apple Silicon and Intel packages. It does not create a public release from a branch push.
 
+For the first public release, use the step-by-step [0.1.0 first-release walkthrough](docs/first-release-walkthrough.md). It records current blockers, agent handoffs, exact candidate validation, signed dossier requirements, and the published-event asset timing in the repository's workflow.
+
 ## Release readiness — 2026-11-25
 
 - Current Cargo version: 0.1.0.
@@ -34,23 +36,27 @@ Launch readiness is **BLOCKED** pending exact-candidate cross-platform CI/packag
 
 ## Publish a version
 
-1. Set the new semantic version in `Cargo.toml` and update user-facing release notes.
-2. Run the formatting, locked offline check/build, release build, Arch metadata, and macOS packaging-script syntax checks from `AGENTS.md`.
-3. Commit and push the version change to `main`. Confirm the branch workflow passes and local `main` matches `origin/main`.
-4. Create and push an annotated version tag, for example:
+1. Verify the selected source commit, manifest/lockfile/package versions, local and remote tags, and existing release list. For the first release, `Cargo.toml` already specifies `0.1.0`; after confirming that version is unused and approved, retain it and use tag `v0.1.0`. Do not infer an unused version from local Git state alone.
+2. Update release notes and operator docs, then run the validations in the [first-release walkthrough](docs/first-release-walkthrough.md) on the exact candidate.
+3. Integrate through the repository's PR path. Require PR checks and the `main` workflow for the exact merged commit. Record independent verifier, code-review, security-review, and documentation evidence.
+4. Prepare and evaluate the G0–G6 dossier against the exact artifact digest. Require the detached approval signature to verify against the operator-managed allowlist. Missing trust-store, signature, provenance or rollback evidence means BLOCKED.
+5. After admission and explicit owner authorization, create and push the annotated first-release tag:
 
    ```sh
-   git tag -a v0.1.1 -m "Arch Notebook v0.1.1"
-   git push origin v0.1.1
+   git tag -a v0.1.0 -m "Arch Notebook v0.1.0"
+   git push origin v0.1.0
    ```
 
-5. Wait for the tag build to pass. Create a draft GitHub Release for that tag and review the generated notes. Publishing the draft triggers a fresh build that attaches both Linux archives, the Arch package, macOS zips, and `SHA256SUMS` to the release.
-6. Check the release page and verify its asset names, checksums, and workflow run before sharing it.
+6. Require the tag workflow to pass every Linux test/package, Linux x86_64/ARM64, macOS Intel/Apple Silicon, and Arch package job. Then create a draft with `--verify-tag` and review notes, visibility, target commit and known limits.
+7. The current workflow attaches assets only after the release is published. Publishing makes the release public before the attachment workflow completes. Get explicit owner authorization for that publication and its timing; if unacceptable, stop and obtain an approved workflow change before release.
+8. After publication, verify the attachment workflow, all expected assets and `SHA256SUMS`; download and validate checksums, then record release URL, run IDs, artifact hashes, smoke-install output and support/rollback actions. Do not direct users to downloads until that validation passes.
+
+Later releases must follow the repository's semantic-versioning policy and update every version source consistently. Never replace or reuse a version tag.
 
 The macOS bundles produced by CI are explicitly labeled `unsigned`. For direct distribution, sign and notarize a bundle on a Mac with the required Apple credentials, as described in [Build and deploy](docs/build-and-deploy.md), then attach the additional archive and its checksum to the release:
 
 ```sh
-gh release upload v0.1.1 \
+gh release upload v0.1.0 \
   "dist/Arch-Notebook-macos-$(uname -m)-notarized.zip" \
   --clobber
 (
@@ -58,7 +64,7 @@ gh release upload v0.1.1 \
   shasum -a 256 "Arch-Notebook-macos-$(uname -m)-notarized.zip" \
     > SHA256SUMS-macos-notarized
 )
-gh release upload v0.1.1 dist/SHA256SUMS-macos-notarized --clobber
+gh release upload v0.1.0 dist/SHA256SUMS-macos-notarized --clobber
 ```
 
 Keep the unsigned artifact available when adding the signed archive so users can distinguish the two builds. Do not commit certificates, API keys, or notarization credentials.
