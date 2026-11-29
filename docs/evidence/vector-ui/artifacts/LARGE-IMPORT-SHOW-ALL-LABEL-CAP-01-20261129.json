@@ -568,5 +568,85 @@
     "desktop_file_validators": "PASS",
     "menu_and_desktop_shortcut_identical": true,
     "svg_and_png_assets_match_repository": true
+  },
+  "current_source_path_pane_release_ui_probe": {
+    "source_commit": "6d26b116f3dd6841512fd0e765bc2cc73f37df84",
+    "synthetic_10k_100k": {
+      "fixture_sha256": "8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8",
+      "entities": 10000,
+      "relationships": 100000,
+      "warmups": 2,
+      "samples_per_variant": 5,
+      "variants": [
+        {
+          "culling_enabled": true,
+          "clipped_shapes": 20350,
+          "mesh_vertices": 94350,
+          "mesh_indices": 152895,
+          "frame_median_ns": 79592815,
+          "tessellation_median_ns": 1433238
+        },
+        {
+          "culling_enabled": false,
+          "clipped_shapes": 20350,
+          "mesh_vertices": 94350,
+          "mesh_indices": 152895,
+          "frame_median_ns": 80800087,
+          "tessellation_median_ns": 1150920
+        }
+      ],
+      "pick_median_ns": 3566,
+      "result": "PASS"
+    },
+    "clinton_2813_6173": {
+      "case_sha256": "6143c16d3f66964991f80184d6e2a4d165553bf9443ac3cb6bfbeea930fa255b",
+      "entities": 2813,
+      "relationships": 6173,
+      "warmups": 2,
+      "samples_per_variant": 5,
+      "show_all_relationship_labels": true,
+      "variants": [
+        {
+          "culling_enabled": true,
+          "clipped_shapes": 5982,
+          "mesh_vertices": 36216,
+          "mesh_indices": 65097,
+          "frame_median_ns": 17202954,
+          "tessellation_median_ns": 894383
+        },
+        {
+          "culling_enabled": false,
+          "clipped_shapes": 5982,
+          "mesh_vertices": 36216,
+          "mesh_indices": 65097,
+          "frame_median_ns": 16856188,
+          "tessellation_median_ns": 945475
+        }
+      ],
+      "pick_median_ns": 4714,
+      "result": "PASS"
+    },
+    "clinton_topology": {
+      "tests_passed": 2,
+      "tests_failed": 0,
+      "groups": 48,
+      "contact_pairs": 47,
+      "represented_records": 1315,
+      "crossing_counts": [
+        23,
+        3
+      ],
+      "topology_frame_median_ns": 17535122,
+      "hidden_topology_frame_median_ns": 17408316,
+      "topology_tessellation_median_ns": 455131,
+      "hidden_topology_tessellation_median_ns": 384860
+    },
+    "release_binary_sha256": "60db1a53975476d53c27669374af870f2e8d381d45b3a29ef13fddfe235d593d",
+    "isolated_installer_acceptance": "PASS",
+    "installer_acceptance_report_sha256": "1155de22a47fa26b557b40bf61a058b594e871c931f51f3b4da5e487ba186a77",
+    "limitations": [
+      "headless UI and CPU tessellation; excludes GPU, compositor, native input latency, and FPS",
+      "Clinton evidence contains aggregate values and fixture hash only"
+    ]
   }
 }
