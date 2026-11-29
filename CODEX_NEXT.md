@@ -2,6 +2,10 @@
 
 Task: implement the vector chart improvement queue in [ROADMAP.md](ROADMAP.md), beginning with **UI-00**. The current request authorizes the roadmap and Git handoff; this document supplies instructions for the next implementation session. Implementation results are not claimed here.
 
+## P0 update — 2026-11-29
+
+The user reports a 10,000-node sample rendered as a giant square. Read [the hierarchical graph reduction specification](docs/hierarchical-graph-reduction.md). Add COARSE-00 reproduction to UI-00, then implement COARSE-01 sparse graph hierarchy and exact record conservation. Integrate bounded supernode rendering in COARSE-02 with UI-01/UI-02, then drill-down and focus in COARSE-03 with UI-03. The UI-05 native gate must include COARSE-04. Do not consider a faster flat square accepted. Do not change ingestion, model identity, persistence, original path computation or evidence records to simplify display. Coordinate with any active implementation branch before editing shared code.
+
 ## Start here
 
 1. Read `AGENTS.md`, `README.md`, `ROADMAP.md`, `docs/vector-ui-acceptance.md`, `docs/notebook-workflows.md` and `docs/research/vector-ui-literature-matrix.md`.
@@ -19,7 +23,7 @@ Implement this bounded result first: a repeatable fictional chart workload, opt-
 - Add and execute `cargo test` in CI after dependencies are fetched, preserving the five supported build/package targets.
 - Record an unoptimized release baseline before changing drawing, hit behavior or layout. If a native host is unavailable, complete the source work and record the exact host handoff; do not fabricate timings.
 
-Once UI-00's source and available-host gates pass, continue UI-01 → UI-02 → UI-03 in separate reviewable passes. Keep the Mac-specific acceptance open until actual Mac evidence arrives. UI-04 is conditional; UI-05 accepts the integrated core workflow. R1 can proceed in parallel.
+Once UI-00's source and available-host gates pass, continue COARSE-01 → UI-01 → UI-02/COARSE-02 → UI-03/COARSE-03 in separate reviewable passes, then UI-05/COARSE-04. Keep the Mac-specific acceptance open until actual Mac evidence arrives. UI-04 is conditional; UI-05 accepts the integrated core workflow. R1 can proceed in parallel.
 
 ## Source map for implementation
 
