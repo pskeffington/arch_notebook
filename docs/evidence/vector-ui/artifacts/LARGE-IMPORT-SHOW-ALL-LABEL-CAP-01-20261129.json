@@ -406,5 +406,167 @@
       "aggregate topology metrics only; no email content is included",
       "headless production chart frames exclude GPU, compositor, physical input and FPS"
     ]
+  },
+  "dense_sampler_aliasing_assessment": {
+    "source_commit": "ce4d469cf6b34c7d44d410526706332db3bad8ba",
+    "baseline_commit": "c052fc0e1c157e3eacb35373c85d2f41df439608",
+    "baseline_algorithm": "24 evenly spaced relationship indices: floor(sample * link_count / 24)",
+    "candidate_algorithm": "12 evenly spaced anchors plus deterministic SplitMix64-seeded coprime-stride traversal to fill each zoom budget; sorted for stable paint order; zoom budgets are nested",
+    "synthetic_10k_100k": {
+      "fixture_sha256": "8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8",
+      "sample_size": 24,
+      "baseline": {
+        "distinct_unordered_endpoint_pairs": 12,
+        "distinct_endpoint_entities": 24,
+        "top_10_degree_entities_in_sample": 2,
+        "periodic_classes_mod_25": 3
+      },
+      "candidate": {
+        "distinct_unordered_endpoint_pairs": 18,
+        "distinct_endpoint_entities": 36,
+        "top_10_degree_entities_in_sample": 2,
+        "periodic_classes_mod_25": 12
+      }
+    },
+    "clinton_case_2813_6173": {
+      "case_sha256": "6143c16d3f66964991f80184d6e2a4d165553bf9443ac3cb6bfbeea930fa255b",
+      "sample_size": 24,
+      "baseline": {
+        "distinct_unordered_endpoint_pairs": 24,
+        "distinct_endpoint_entities": 40,
+        "top_10_degree_entities_in_sample": 7,
+        "periodic_classes_mod_25": 13
+      },
+      "candidate": {
+        "distinct_unordered_endpoint_pairs": 23,
+        "distinct_endpoint_entities": 42,
+        "top_10_degree_entities_in_sample": 6,
+        "periodic_classes_mod_25": 15
+      }
+    },
+    "periodic_order_regression": {
+      "periodic_endpoint_pair_classes": 25,
+      "required_sample_coverage": 12,
+      "baseline_failure_actual_coverage": 3,
+      "baseline_repro_exit_code": 101,
+      "candidate_unit_test": "dense_chart_auto_relationship_labels_preserve_routes_and_picking",
+      "candidate_result": "PASS; 12 of 25 periodic classes covered; 1x route sample is a subset of the 2x sample"
+    },
+    "analysis_method": "Process case files locally and emit only aggregate set/count metrics; no entity names, identifiers, messages, or relationship rows emitted."
+  },
+  "clinton_current_sampler_topology_regression": {
+    "source_commit": "ce4d469cf6b34c7d44d410526706332db3bad8ba",
+    "result": "PASS",
+    "tests_passed": 2,
+    "tests_failed": 0,
+    "case_sha256": "6143c16d3f66964991f80184d6e2a4d165553bf9443ac3cb6bfbeea930fa255b",
+    "entities": 2813,
+    "relationships": 6173,
+    "groups": 48,
+    "contact_pairs": 47,
+    "represented_records": 1315,
+    "crossing_counts": [
+      23,
+      3
+    ],
+    "displayed_topology_frame_median_ns": 16122582,
+    "hidden_topology_frame_median_ns": 15721786,
+    "command": "ARCH_NOTEBOOK_CLINTON_CASE_PATH=/home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-target cargo test --release --locked --offline clinton_case_topology -- --ignored --nocapture",
+    "exit_code": 0,
+    "limitations": [
+      "aggregate-only case evidence; no email text retained"
+    ],
+    "displayed_topology_tessellation_median_ns": 439681,
+    "hidden_topology_tessellation_median_ns": 325979
+  },
+  "current_source_hybrid_sample_release_overview_probe": {
+    "source_commit": "ce4d469cf6b34c7d44d410526706332db3bad8ba",
+    "dataset_label": "synthetic 10k/100k balanced sample release QA",
+    "fixture": {
+      "sha256": "8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8",
+      "entities": 10000,
+      "relationships": 100000
+    },
+    "profile": "release",
+    "warmup_samples": 2,
+    "samples_per_variant": 5,
+    "variants": [
+      {
+        "culling_enabled": true,
+        "clipped_shapes": 20350,
+        "mesh_vertices": 94350,
+        "mesh_indices": 152895,
+        "frame_median_ns": 71320148,
+        "tessellation_median_ns": 1119658
+      },
+      {
+        "culling_enabled": false,
+        "clipped_shapes": 20350,
+        "mesh_vertices": 94350,
+        "mesh_indices": 152895,
+        "frame_median_ns": 71052099,
+        "tessellation_median_ns": 1113374
+      }
+    ],
+    "picking_probe": {
+      "visible_routes": 24,
+      "nearby_routes": 2,
+      "samples": 30,
+      "scan_median_ns": 3444
+    },
+    "command": "ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE=/tmp/arch-notebook-dense-10k.case.json ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL=synthetic 10k/100k balanced sample release QA ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS=5 ARCH_NOTEBOOK_CHART_RENDER_BENCH_WARMUPS=2 CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-target cargo test --release --locked --offline benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture",
+    "exit_code": 0,
+    "limitations": [
+      "headless UI and CPU tessellation only",
+      "excludes GPU, compositor, native input, input-to-display latency, and FPS"
+    ]
+  },
+  "clinton_current_source_hybrid_sample_release_probe": {
+    "source_commit": "ce4d469cf6b34c7d44d410526706332db3bad8ba",
+    "case_sha256": "6143c16d3f66964991f80184d6e2a4d165553bf9443ac3cb6bfbeea930fa255b",
+    "entities": 2813,
+    "relationships": 6173,
+    "profile": "release",
+    "show_all_relationship_labels": true,
+    "warmup_samples": 2,
+    "samples_per_variant": 5,
+    "variants": [
+      {
+        "culling_enabled": true,
+        "clipped_shapes": 5982,
+        "mesh_vertices": 36216,
+        "mesh_indices": 65097,
+        "frame_median_ns": 16960985,
+        "tessellation_median_ns": 873011
+      },
+      {
+        "culling_enabled": false,
+        "clipped_shapes": 5982,
+        "mesh_vertices": 36216,
+        "mesh_indices": 65097,
+        "frame_median_ns": 17145968,
+        "tessellation_median_ns": 873684
+      }
+    ],
+    "picking_probe": {
+      "visible_routes": 24,
+      "nearby_routes": 1,
+      "samples": 30,
+      "scan_median_ns": 2831
+    },
+    "command": "ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE=/home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL=Clinton corpus-derived local case; balanced sample release QA ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS=5 ARCH_NOTEBOOK_CHART_RENDER_BENCH_WARMUPS=2 ARCH_NOTEBOOK_CHART_RENDER_BENCH_SHOW_ALL_LABELS=1 CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-target cargo test --release --locked --offline benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture",
+    "exit_code": 0,
+    "limitations": [
+      "aggregate metrics and case hash only; no email content retained",
+      "CPU-only; excludes native UI presentation and physical input latency"
+    ]
+  },
+  "hybrid_sampler_installed_release": {
+    "binary_sha256": "4df439b1ddcdd68ab4c392626f7ce6acdc0839e70cfe87d9d825dee928376f61",
+    "matches_release_build": true,
+    "linux_user_install_acceptance": "PASS",
+    "desktop_file_validators": "PASS",
+    "menu_and_desktop_shortcut_identical": true,
+    "svg_and_png_assets_match_repository": true
   }
 }
