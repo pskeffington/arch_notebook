@@ -30730,8 +30730,8 @@ impl eframe::App for App {
                                                     for record_row in rows {
                                                         let Some(link_index) = interaction.link_indices.get(record_row).copied() else { continue };
                                                         let Some(link) = self.case.links.get(link_index) else { continue };
-                                                        let from = self.case.entities.iter().find(|entity| entity.id == link.from).map(|entity| entity.name.as_str()).unwrap_or("(missing)");
-                                                        let to = self.case.entities.iter().find(|entity| entity.id == link.to).map(|entity| entity.name.as_str()).unwrap_or("(missing)");
+                                                        let from = entity_names.get(&link.from).map(String::as_str).unwrap_or("(missing)");
+                                                        let to = entity_names.get(&link.to).map(String::as_str).unwrap_or("(missing)");
                                                         if ui.selectable_label(false, format!("{} {} {}", from, if link.directed { "→" } else { "↔" }, to)).clicked() {
                                                             self.selected = Some(link.from);
                                                             self.selected_link = Some(link_index);

@@ -11,7 +11,7 @@
 
 ## Change
 
-The group-name helper previously searched the complete entity vector for each of the first two members of every displayed or hovered contact group. That repeated work across up to 48 sampled map nodes, visible full-index rows, interaction tooltips, and previews on each repaint. The UI now uses a cached UUID-to-name index keyed by active chart ID and graph revision. It reuses that index for the geodesic layer labels and resolves only the member names needed by visible topology labels. `invalidate_network_groups` clears it with graph edits. A regression verifies that unchanged access reuses the same `Arc` and graph invalidation rebuilds the index with changed entity text.
+The group-name helper previously searched the complete entity vector for each of the first two members of every displayed or hovered contact group. That repeated work across up to 48 sampled map nodes, visible full-index rows, interaction tooltips, and previews on each repaint. The exact-record drilldown also searched all entities separately for both endpoints of each visible record. The UI now uses a cached UUID-to-name index keyed by active chart ID and graph revision. It reuses that index for geodesic layer labels, topology group labels, and exact-record endpoints; group labels resolve only the names needed by visible topology elements. `invalidate_network_groups` clears it with graph edits. A regression verifies that unchanged access reuses the same `Arc` and graph invalidation rebuilds the index with changed entity text.
 
 ## Evidence
 
@@ -22,7 +22,7 @@ The group-name helper previously searched the complete entity vector for each of
   - Matched full-frame observation at 1440×1600: topology visible median frame build 56.64 ms and tessellation 3.08 ms; topology hidden 50.99 ms and 2.52 ms. This is one noisy headless CPU observation, not evidence of a speedup or native/GPU responsiveness.
 - **Full Rust suite:** `CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target cargo test --locked --offline` — exit 0; 140 passed, 0 failed, 3 ignored.
 - **Workspace check:** `cargo check --workspace --locked --offline` — exit 0.
-- **Optimized release build:** `cargo build --release --locked --offline` with `CARGO_BUILD_JOBS=2` — completed successfully; version `0.1.0`; binary SHA-256 `916912a8e884380a77ee3e0e23cc0c2ff626845ebd559b842354d59e0dfb672d`.
+- **Optimized release build:** `cargo build --release --locked --offline` with `CARGO_BUILD_JOBS=2` — exit 0; version `0.1.0`; binary SHA-256 `62a2f718196e965e80991e12fbb000b1b7dd2fa530bf7bbd40d78eac34d4726f`.
 - **Formatting / whitespace:** `cargo fmt --all -- --check` and `git diff --check` — exit 0.
 
 ## Boundaries and next action
