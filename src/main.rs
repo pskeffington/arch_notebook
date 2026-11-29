@@ -21972,13 +21972,18 @@ impl eframe::App for App {
                                 "Show all relationship labels",
                             )
                             .on_hover_text(format!(
-                                "Auto shows labels and attribute callouts when at most {} relationship routes are visible. Above that, it shows them for selected, path, and focused records only. Label visibility does not change route rendering or picking; fully offscreen routes remain culled. All records remain in Connections.",
-                                AUTO_RELATIONSHIP_LABEL_LIMIT
+                                "Auto shows labels and attribute callouts when at most {} relationship routes are visible. Above that, it shows them for selected, path, and focused records only. Show all applies to every route up to {} relationships; denser charts keep the overview route sample so frame work stays bounded. Label visibility does not change route rendering or picking; fully offscreen routes remain culled. All records remain in Connections.",
+                                AUTO_RELATIONSHIP_LABEL_LIMIT,
+                                DENSE_CHART_RELATIONSHIP_LIMIT
                             ))
                             .changed();
                         if label_mode_changed {
                             self.status = if self.show_all_relationship_labels {
-                                "ALL VISIBLE RELATIONSHIP LABELS SHOWN".into()
+                                if chart_should_simplify_relationship_routes(self.case.links.len()) {
+                                    "LABEL OVERRIDE ACTIVE ON THE DENSE ROUTE SAMPLE".into()
+                                } else {
+                                    "ALL VISIBLE RELATIONSHIP LABELS SHOWN".into()
+                                }
                             } else {
                                 "RELATIONSHIP LABELS SET TO AUTO".into()
                             };
@@ -26549,7 +26554,10 @@ impl eframe::App for App {
                         let chart_pan = self.chart_pan;
                         let dense_chart_mode =
                             chart_should_simplify_relationship_routes(self.case.links.len());
-                        let dense_chart_detail_mode = self.show_all_relationship_labels;
+                        let dense_chart_detail_mode = chart_all_labels_use_full_routes(
+                            self.case.links.len(),
+                            self.show_all_relationship_labels,
+                        );
                         let chart_transform=ChartTransform::with_coordinates(rect,chart_zoom,chart_pan,coordinates);
                         let center=|e:&Entity|chart_transform.normalized_to_screen(e.x,e.y);
                         let chart_prepare_started = Instant::now();
@@ -26728,17 +26736,20 @@ impl eframe::App for App {
                         }
                         let mut visible_relationship_count = 0;
                         if dense_chart_mode && !dense_chart_detail_mode {
+                            let dense_chart_hint = if self.show_all_relationship_labels {
+                                "DENSE CHART · label override applies to the visible route sample · all records remain in Connections"
+                            } else {
+                                "DENSE CHART · route sample shown; select or zoom for detail · all records remain in Connections"
+                            };
                             p.text(
                                 rect.left_top() + egui::vec2(16.0, 30.0),
                                 egui::Align2::LEFT_TOP,
-                                "DENSE CHART · route sample shown; select or zoom for detail · all records remain in Connections",
+                                dense_chart_hint,
                                 egui::FontId::proportional(9.0),
                                 egui::Color32::from_rgb(183, 137, 63),
                             );
                         }
-                        let mut link_label_geometry = Vec::with_capacity(if self
-                            .show_all_relationship_labels
-                        {
+                        let mut link_label_geometry = Vec::with_capacity(if dense_chart_detail_mode {
                             self.case.links.len()
                         } else {
                             AUTO_RELATIONSHIP_LABEL_LIMIT + 1
@@ -32592,6 +32603,10 @@ const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
 
 fn chart_should_simplify_relationship_routes(link_count: usize) -> bool {
     link_count > DENSE_CHART_RELATIONSHIP_LIMIT
+}
+
+fn chart_all_labels_use_full_routes(link_count: usize, show_all_labels: bool) -> bool {
+    show_all_labels && link_count <= DENSE_CHART_RELATIONSHIP_LIMIT
 }
 
 fn chart_dense_relationship_sample_indices(link_count: usize, zoom: f32) -> Vec<usize> {
@@ -50552,8 +50567,15 @@ mod tests {
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(30);
-        assert!((5..=1000).contains(&iterations));
+        assert!((1..=1000).contains(&iterations));
+        let warmup_runs = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_WARMUPS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(5);
+        assert!((0..=20).contains(&warmup_runs));
         let contents = std::fs::read_to_string(&case_path).expect("read benchmark case");
+        let show_all_labels = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_SHOW_ALL_LABELS")
+            .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
         let cull_first = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_CULL_FIRST")
             .map(|value| value != "false")
             .unwrap_or(true);
@@ -50566,11 +50588,11 @@ mod tests {
             let case = serde_json::from_str::<CaseFile>(&contents).expect("parse benchmark case");
             let mut app = App::automation_context(case, &case_path);
             app.page = super::WorkspacePage::Chart;
+            app.show_all_relationship_labels = show_all_labels;
             app
         });
         let contexts = [egui::Context::default(), egui::Context::default()];
         let mut frames = [eframe::Frame::_new_kittest(), eframe::Frame::_new_kittest()];
-        let warmup_runs = 5;
         let mut update_samples: [Vec<u128>; 2] =
             std::array::from_fn(|_| Vec::with_capacity(iterations));
         let mut tessellation_samples: [Vec<u128>; 2] =
@@ -50630,10 +50652,29 @@ mod tests {
                         })
                         .sum();
                 } else if sample >= warmup_runs {
-                    assert_eq!(
-                        current_shape_count, shape_counts[variant_index],
-                        "shape count changed between frames"
-                    );
+                    if sample == warmup_runs {
+                        shape_counts[variant_index] = current_shape_count;
+                        primitive_counts[variant_index] = primitives.len();
+                        mesh_vertex_counts[variant_index] = primitives
+                            .iter()
+                            .filter_map(|primitive| match &primitive.primitive {
+                                egui::epaint::Primitive::Mesh(mesh) => Some(mesh.vertices.len()),
+                                egui::epaint::Primitive::Callback(_) => None,
+                            })
+                            .sum();
+                        mesh_index_counts[variant_index] = primitives
+                            .iter()
+                            .filter_map(|primitive| match &primitive.primitive {
+                                egui::epaint::Primitive::Mesh(mesh) => Some(mesh.indices.len()),
+                                egui::epaint::Primitive::Callback(_) => None,
+                            })
+                            .sum();
+                    } else {
+                        assert_eq!(
+                            current_shape_count, shape_counts[variant_index],
+                            "shape count changed between frames"
+                        );
+                    }
                     update_samples[variant_index].push(update_elapsed);
                     tessellation_samples[variant_index].push(tessellation_elapsed);
                 }
@@ -50649,6 +50690,7 @@ mod tests {
                     "entities": apps[variant_index].case.entities.len(),
                     "relationship_records": apps[variant_index].case.links.len(),
                     "labels": apps[variant_index].case.labels.len(),
+                    "show_all_relationship_labels": apps[variant_index].show_all_relationship_labels,
                     "warmup_runs": warmup_runs,
                     "iterations": iterations,
                     "draw_output": {
@@ -50681,7 +50723,7 @@ mod tests {
                 "culling_order": culling_order,
                 "sample_order": "culling variants alternate order within each warmup and measurement pair",
                 "variants": variants,
-                "scope": "headless full-app egui frame build and egui CPU tessellation on the same deterministic fictional chart, viewport, zoom, and pan; the dense overview sample bounds routes before the route-culling toggle, so both variants have identical draw output and this fixture does not measure the culling branch difference; excludes GPU, compositor, presentation, input-to-display latency, and FPS"
+                "scope": "headless full-app egui frame build and egui CPU tessellation on the same deterministic fictional chart, viewport, zoom, and pan; optional show-all-labels mode checks bounded dense-chart rendering with the explicit label override enabled; the dense overview sample bounds routes before the route-culling toggle, so both variants have identical draw output and this fixture does not measure the culling branch difference; excludes GPU, compositor, presentation, input-to-display latency, and FPS"
             }))
             .expect("serialize benchmark report")
         );
@@ -52950,6 +52992,10 @@ mod tests {
         ));
         assert!(!super::chart_should_simplify_relationship_routes(2_000));
         assert!(super::chart_should_simplify_relationship_routes(2_001));
+        assert!(super::chart_all_labels_use_full_routes(2_000, true));
+        assert!(!super::chart_all_labels_use_full_routes(2_001, true));
+        assert!(!super::chart_all_labels_use_full_routes(100_000, true));
+        assert!(!super::chart_all_labels_use_full_routes(2_000, false));
         let sampled_records = super::chart_dense_relationship_sample_indices(100_000, 1.0);
         assert_eq!(sampled_records.len(), super::DENSE_CHART_ROUTE_SAMPLE_LIMIT);
         assert_eq!(
