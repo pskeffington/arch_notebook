@@ -73,6 +73,9 @@ def sanitize_report(report: dict) -> dict:
     source_commit = report.get("source_commit")
     if isinstance(source_commit, str) and re.fullmatch(r"[0-9a-fA-F]{40,64}", source_commit):
         sanitized["source_commit"] = source_commit
+    fixture_kind = report.get("fixture_kind")
+    if isinstance(fixture_kind, str) and fixture_kind in {"correctness", "community-review"}:
+        sanitized["fixture_kind"] = fixture_kind
     app = report.get("application")
     if isinstance(app, dict):
         safe_app = {key: app[key] for key in ("name", "version") if isinstance(app.get(key), str) and len(app[key]) <= 64}
@@ -125,6 +128,9 @@ MANUAL_CHECKS = {
     "exact_relationship_selection",
     "method_card_refresh",
     "copy_scope",
+    "community_partition_caveat",
+    "cross_community_drilldown",
+    "analyst_packet_redaction_and_counts",
     "quick_open_fit_chart",
     "resize_zoom_pan_fit_all",
     "crash_or_unexpected_write",
@@ -178,9 +184,11 @@ def main() -> int:
             raise SystemExit("report sanitizer self-test failed")
         for status in ("PASS", "FAIL", "BLOCKED", "PENDING"):
             sanitize_manual_review({"schema": "arch-notebook-gui-qa-manual-review/v1", "checks": {"window_responsive": status}, "note": "omit me"})
-        manual_sanitized = sanitize_manual_review({"schema": "arch-notebook-gui-qa-manual-review/v1", "checks": {"window_responsive": "PASS"}, "private_note": "secret"})
+        manual_sanitized = sanitize_manual_review({"schema": "arch-notebook-gui-qa-manual-review/v1", "checks": {"window_responsive": "PASS", "community_partition_caveat": "PASS", "cross_community_drilldown": "BLOCKED", "analyst_packet_redaction_and_counts": "PASS"}, "private_note": "secret"})
         if "private_note" in manual_sanitized or "private_note" in manual_sanitized["checks"]:
             raise SystemExit("manual-review sanitizer self-test failed")
+        if manual_sanitized["checks"]["cross_community_drilldown"] != "BLOCKED":
+            raise SystemExit("manual-review sanitizer dropped a graph interaction status")
         if NoRedirectHandler().redirect_request(None, None, 302, "found", {}, "https://example.invalid/") is not None:
             raise SystemExit("redirect policy self-test failed")
         from unittest.mock import patch

@@ -13,6 +13,17 @@
       "parallel_record_groups": 2,
       "parallel_records_in_groups": 4,
       "self_loop_records": 1
+    },
+    "community-review.case.json": {
+      "sha256": "ca5970321189695721a2a83f81b4c49a24c163f368780294ecdcf2dd2e29ec30",
+      "entities": 12,
+      "relationship_records": 22,
+      "weak_components": 1,
+      "directed_records": 3,
+      "undirected_records": 19,
+      "parallel_record_groups": 0,
+      "parallel_records_in_groups": 0,
+      "self_loop_records": 0
     }
   },
   "workload_matrix": {

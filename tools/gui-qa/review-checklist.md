@@ -1,6 +1,6 @@
 # Arch Notebook GUI QA review checklist
 
-Use the bundled fictional correctness chart only. The package launches with isolated XDG data/config/cache directories and, by default, a bubblewrap network namespace. `--allow-app-network` uses host networking and does not provide network isolation. The run report records package checks separately from native UI review.
+Use the bundled fictional correctness chart for canvas, route, and method-card checks. Then launch `./run.sh --fixture community-review` for community exploration and findings delivery. Both cases are fictional. The package launches with isolated XDG data/config/cache directories and, by default, a bubblewrap network namespace. `--allow-app-network` uses host networking and does not provide network isolation. The run report records package checks separately from native UI review.
 
 ## Native review
 
@@ -14,7 +14,17 @@ Use the bundled fictional correctness chart only. The package launches with isol
 - [ ] Resize, zoom, pan, and Fit all remain usable; no critical controls are obscured.
 - [ ] No crash, unresponsive window, or unexpected data write occurred.
 
-Record each result in `manual-review.json` (copy `manual-review.template.json`) using only `PASS`, `FAIL`, `BLOCKED`, or `PENDING`; include no real case content or free-form notes. Attach screenshots only after checking that the image contains no personal or sensitive data.
+## Community exploration and results delivery
+
+Run the community workflow against `community-review.case.json` (12 entities, 22 relationship records):
+
+- [ ] **Detect communities** shows an explicitly exploratory partition and does not label it as a verified real-world group.
+- [ ] The review case shows three detected communities. Cross-community summaries show two community-pair rows totaling four records and three distinct endpoint pairs; direction totals reconcile to three directed and one undirected record.
+- [ ] Select each displayed community pair and inspect its exact records. The visible records, endpoint entities, and direction match the summary; **Show both groups** focuses the corresponding members.
+- [ ] Save the reviewed fixture copy, then export an analyst packet from that saved copy with default options. `finding.md` reports 12 entities and 22 relationship records, includes community and cross-community summaries, and keeps entity names/IDs redacted. `network.svg` parses and shows the same 12 entities and 22 records.
+- [ ] Confirm the saved case copy and the committed fixture remain unchanged by packet export; record the packet source-case SHA-256 from the JSON response.
+
+Record each result in `manual-review.json` (copy `manual-review.template.json`) using only `PASS`, `FAIL`, `BLOCKED`, or `PENDING`; include no real case content or free-form notes. The community and packet statuses apply to the `community-review` launch. Attach screenshots only after checking that the image contains no personal or sensitive data.
 
 ## Interpretation
 

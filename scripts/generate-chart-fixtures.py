@@ -141,6 +141,57 @@ def correctness_case() -> dict:
     }
 
 
+def community_review_case() -> dict:
+    """Small fictional modular graph with three groups and cross-group bridges."""
+    case = correctness_case()
+    names = [f"Sector {group} Entity {member}" for group in "ABC" for member in range(1, 5)]
+    entities = [entity(index) for index in range(12)]
+    for group_index in range(3):
+        for member_index in range(4):
+            index = group_index * 4 + member_index
+            entities[index]["name"] = names[index]
+            entities[index]["x"] = round(0.12 + group_index * 0.35 + (member_index % 2) * 0.10, 6)
+            entities[index]["y"] = round(0.25 + (member_index // 2) * 0.48, 6)
+
+    links = []
+    record_index = 0
+    for start in (0, 4, 8):
+        for source in range(start, start + 4):
+            for target in range(source + 1, start + 4):
+                links.append(link(
+                    record_index,
+                    source,
+                    target,
+                    connection_id=f"community-internal-{record_index:02d}",
+                    label="INTERNAL CONTACT",
+                    directed=False,
+                ))
+                record_index += 1
+    for source, target, directed in ((2, 5, True), (3, 4, False), (5, 2, True), (2, 9, True)):
+        links.append(link(
+            record_index,
+            source,
+            target,
+            connection_id=f"community-bridge-{record_index:02d}",
+            label="CROSS-GROUP CONTACT",
+            directed=directed,
+        ))
+        record_index += 1
+
+    case.update(
+        title="VECTOR UI COMMUNITY REVIEW FIXTURE",
+        description="Three strongly connected fictional groups with cross-group records; no operational or personal data.",
+        entities=entities,
+        links=links,
+        labels=[],
+        active_chart_id=stable_id("chart", "community-review"),
+        active_chart_title="Community Review",
+        active_chart_zoom=1.0,
+        active_chart_pan=[0.0, 0.0],
+    )
+    return case
+
+
 def minimal_case(entity_count: int) -> dict:
     if entity_count not in (0, 1, 2):
         raise ValueError("minimal fixtures support exactly 0, 1, or 2 entities")
@@ -304,13 +355,15 @@ def summarize(case: dict, output: Path) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--family", choices=("correctness", "minimal", "sparse", "hub", "disconnected", "dense"), required=True)
+    parser.add_argument("--family", choices=("correctness", "community-review", "minimal", "sparse", "hub", "disconnected", "dense"), required=True)
     parser.add_argument("--nodes", type=int, default=1_000)
     parser.add_argument("--minimal-count", type=int, choices=(0, 1, 2), default=0)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.family == "correctness":
         case = correctness_case()
+    elif args.family == "community-review":
+        case = community_review_case()
     elif args.family == "minimal":
         case = minimal_case(args.minimal_count)
     else:

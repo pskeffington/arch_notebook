@@ -7,6 +7,9 @@
     "exact_relationship_selection": "PENDING",
     "method_card_refresh": "PENDING",
     "copy_scope": "PENDING",
+    "community_partition_caveat": "PENDING",
+    "cross_community_drilldown": "PENDING",
+    "analyst_packet_redaction_and_counts": "PENDING",
     "quick_open_fit_chart": "PENDING",
     "resize_zoom_pan_fit_all": "PENDING",
     "crash_or_unexpected_write": "PENDING"

@@ -25,12 +25,28 @@ def sha256(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
-def valid_fixture(path: pathlib.Path) -> dict:
+def valid_fixture(path: pathlib.Path, entity_count: int = 8, relationship_count: int = 8) -> dict:
     fixture = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(fixture.get("entities"), list) or not isinstance(fixture.get("links"), list):
         raise ValueError("fixture must contain entities and links arrays")
-    if len(fixture["entities"]) != 8 or len(fixture["links"]) != 8:
-        raise ValueError("fixture does not match the expected 8-entity/8-link synthetic chart")
+    if len(fixture["entities"]) != entity_count or len(fixture["links"]) != relationship_count:
+        raise ValueError(f"fixture does not match the expected {entity_count}-entity/{relationship_count}-link synthetic chart")
+    return fixture
+
+
+def valid_community_fixture(path: pathlib.Path) -> dict:
+    fixture = valid_fixture(path, 12, 22)
+    if any(not isinstance(item, dict) for item in fixture["entities"] + fixture["links"]):
+        raise ValueError("community fixture entities and links must be objects")
+    entity_ids = {item.get("id") for item in fixture["entities"]}
+    if len(entity_ids) != 12 or any(not isinstance(item, str) for item in entity_ids):
+        raise ValueError("community fixture entity IDs must be unique strings")
+    if any(link.get("from") not in entity_ids or link.get("to") not in entity_ids for link in fixture["links"]):
+        raise ValueError("community fixture contains an unresolved endpoint")
+    internal = [link for link in fixture["links"] if link.get("label") == "INTERNAL CONTACT"]
+    bridges = [link for link in fixture["links"] if link.get("label") == "CROSS-GROUP CONTACT"]
+    if len(internal) != 18 or len(bridges) != 4 or sum(bool(link.get("directed")) for link in bridges) != 3:
+        raise ValueError("community fixture does not match the three-group bridge design")
     return fixture
 
 
@@ -177,6 +193,7 @@ def main() -> int:
     parser.add_argument("--launch", action="store_true", help="launch the fixture UI inside bubblewrap")
     parser.add_argument("--allow-app-network", action="store_true", help="allow host networking when isolated networking is unavailable")
     parser.add_argument("--display-backend", choices=("auto", "wayland", "x11"), default="auto", help="select a local display socket when both display protocols are present")
+    parser.add_argument("--fixture", choices=("correctness", "community-review"), default="correctness", help="fictional chart to open for manual review")
     parser.add_argument("--startup-seconds", type=int, default=5)
     parser.add_argument("--output", type=pathlib.Path, help="new report path for preflight, or new run directory for launch")
     args = parser.parse_args()
@@ -189,6 +206,8 @@ def main() -> int:
     manifest_path = bundle / "manifest.json"
     binary = bundle / "bin" / "arch-notebook"
     fixture_path = bundle / "fixtures" / "correctness.case.json"
+    community_fixture_path = bundle / "fixtures" / "community-review.case.json"
+    selected_fixture_path = fixture_path if args.fixture == "correctness" else community_fixture_path
     checks: dict[str, dict] = {}
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("schema") != "arch-notebook-gui-qa-package/v1":
@@ -198,11 +217,37 @@ def main() -> int:
         "status": "PASS" if sha256(binary) == manifest["binary"]["sha256"] else "FAIL",
         "sha256": sha256(binary),
     }
-    checks["fixture_digest"] = {
-        "status": "PASS" if sha256(fixture_path) == manifest["fixture"]["sha256"] else "FAIL",
-        "sha256": sha256(fixture_path),
+    correctness_digest = sha256(fixture_path)
+    community_digest = sha256(community_fixture_path)
+    community_manifest = manifest.get("community_review_fixture", {})
+    if not isinstance(community_manifest, dict):
+        community_manifest = {}
+    community_manifest_valid = (
+        isinstance(community_manifest, dict)
+        and community_manifest.get("path") == "fixtures/community-review.case.json"
+        and community_manifest.get("sha256") == community_digest
+        and community_manifest.get("entity_count") == 12
+        and community_manifest.get("relationship_count") == 22
+    )
+    checks["correctness_fixture_integrity"] = {
+        "status": "PASS" if correctness_digest == manifest["fixture"]["sha256"] else "FAIL",
+        "sha256": correctness_digest,
     }
-    fixture = valid_fixture(fixture_path)
+    checks["community_fixture_integrity"] = {
+        "status": "PASS" if community_manifest_valid else "FAIL",
+        "entity_count": 12,
+        "relationship_count": 22,
+        "sha256": community_digest,
+    }
+    valid_fixture(fixture_path)
+    community_fixture = valid_community_fixture(community_fixture_path)
+    fixture = valid_fixture(selected_fixture_path) if args.fixture == "correctness" else community_fixture
+    selected_digest = correctness_digest if args.fixture == "correctness" else community_digest
+    selected_expected = manifest["fixture"]["sha256"] if args.fixture == "correctness" else community_manifest.get("sha256")
+    checks["fixture_digest"] = {
+        "status": "PASS" if selected_digest == selected_expected else "FAIL",
+        "sha256": selected_digest,
+    }
     checks["fixture_structure"] = {
         "status": "PASS",
         "entity_count": len(fixture["entities"]),
@@ -264,6 +309,7 @@ def main() -> int:
         "schema": "arch-notebook-gui-qa-run/v1",
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "source_commit": manifest.get("source_commit"),
+        "fixture_kind": args.fixture,
         "application": version_data,
         "package_sha256": None,
         "checks": checks,
@@ -294,8 +340,8 @@ def main() -> int:
     run_dir.mkdir(mode=0o700, parents=True)
     for name in ("home", "tmp", "xdg-data", "xdg-config", "xdg-cache"):
         (run_dir / name).mkdir(mode=0o700)
-    run_fixture = run_dir / "correctness.case.json"
-    shutil.copyfile(fixture_path, run_fixture)
+    run_fixture = run_dir / "selected.case.json"
+    shutil.copyfile(selected_fixture_path, run_fixture)
     run_fixture.chmod(0o600)
     template = bundle / "manual-review.template.json"
     if template.is_file():
@@ -363,7 +409,7 @@ def main() -> int:
         command.extend(["--setenv", variable, value])
     if not args.allow_app_network:
         command.append("--unshare-net")
-    command.extend(["--", "/tmp/qa-package/bin/arch-notebook", "--open-case", "/tmp/qa-run/correctness.case.json"])
+    command.extend(["--", "/tmp/qa-package/bin/arch-notebook", "--open-case", "/tmp/qa-run/selected.case.json"])
 
     log_path = run_dir / "app.log"
     process = None

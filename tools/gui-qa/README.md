@@ -1,6 +1,6 @@
 # Arch Notebook GUI QA package
 
-This creates a Linux review bundle containing the release executable, the deterministic fictional chart fixture, an isolated launcher, the manual checklist, and a sanitized Qwen review adapter. It is a QA artifact, not an application release.
+This creates a Linux review bundle containing the release executable, deterministic fictional correctness and community-review chart fixtures, an isolated launcher, the manual checklist, and a sanitized Qwen review adapter. It is a QA artifact, not an application release.
 
 ## Build the bundle
 
@@ -10,7 +10,7 @@ From the repository root:
 tools/gui-qa/package.sh
 ```
 
-The script runs formatting and locked offline Rust tests, builds the release binary, verifies its JSON version, validates the fixture, then creates `/tmp/arch-notebook-gui-qa-<source-sha>.tar.gz` and a SHA-256 sidecar. Build artifacts remain in `/tmp/arch-notebook-target`.
+The script runs formatting and locked offline Rust tests, builds the release binary, verifies its JSON version, validates both fixture digests and structures, then creates `/tmp/arch-notebook-gui-qa-<source-sha>.tar.gz` and a SHA-256 sidecar. Build artifacts remain in `/tmp/arch-notebook-target`.
 
 Extract and run:
 
@@ -19,6 +19,23 @@ tar -xzf /tmp/arch-notebook-gui-qa-<source-sha>.tar.gz -C /tmp
 cd /tmp/arch-notebook-gui-qa-<source-sha>
 ./run.sh
 ```
+
+The default run opens the correctness fixture. To review detected communities and cross-community records, run the second fictional case:
+
+```sh
+./run.sh --fixture community-review \
+  --output /tmp/arch-notebook-community-review-run
+```
+
+After closing the app, the saved-copy path is `/tmp/arch-notebook-community-review-run/selected.case.json`. Export a default-redacted findings packet to a new destination:
+
+```sh
+./bin/arch-notebook --export-analysis-packet \
+  /tmp/arch-notebook-community-review-run/selected.case.json \
+  /tmp/arch-notebook-community-review-packet --json
+```
+
+Review `finding.md` and `network.svg` locally. The JSON response reports the source-case SHA-256, which should match the saved copy. The GUI checklist records community membership, cross-community record/direction totals, exact-record drilldown, and packet redaction/count checks.
 
 The runner uses a new mode-0700 run directory under `/tmp`, copies the fixture there, and gives the application separate XDG data/config/cache directories. Bubblewrap is required. The default sandbox denies app network access, masks common user data locations and the user session bus, clears inherited environment variables, and mounts only the selected local X11 or Wayland socket; the rest of the root filesystem is read-only. X11 also requires a read-only Xauthority cookie mount when the host uses one. The app can interact with the selected display, so use this bundle for the repository's own review build, not arbitrary untrusted binaries. If network namespace creation is unavailable, the default runner fails closed. `--allow-app-network` permits host networking while retaining filesystem and process isolation; it does not create an isolated network sandbox. Use it only for this trusted review build on a controlled host. Qwen review runs separately after the app exits.
 

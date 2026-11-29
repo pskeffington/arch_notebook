@@ -49,6 +49,7 @@ python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["name"] == "arc
 
 install -m 0755 "$binary" "$package_root/bin/arch-notebook"
 install -m 0644 "$fixture" "$package_root/fixtures/correctness.case.json"
+install -m 0644 "$repo_root/fixtures/chart/community-review.case.json" "$package_root/fixtures/community-review.case.json"
 install -m 0644 "$repo_root/fixtures/chart/manifest.json" "$package_root/fixtures/fixture-manifest.json"
 install -m 0755 "$repo_root/tools/gui-qa/run.sh" "$package_root/run.sh"
 install -m 0644 "$repo_root/tools/gui-qa/run_gui_qa.py" "$package_root/tools/gui-qa/run_gui_qa.py"
@@ -61,20 +62,23 @@ install -m 0644 "$repo_root/tools/gui-qa/test_gui_qa.py" "$package_root/tools/gu
 
 binary_sha="$(sha256sum "$package_root/bin/arch-notebook" | cut -d' ' -f1)"
 fixture_sha="$(sha256sum "$package_root/fixtures/correctness.case.json" | cut -d' ' -f1)"
+community_fixture_sha="$(sha256sum "$package_root/fixtures/community-review.case.json" | cut -d' ' -f1)"
 declared_fixture_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["files"]["correctness.case.json"]["sha256"])' "$package_root/fixtures/fixture-manifest.json")"
 [[ "$fixture_sha" == "$declared_fixture_sha" ]] || { echo "Fictional chart fixture does not match its committed manifest." >&2; exit 1; }
+declared_community_fixture_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["files"]["community-review.case.json"]["sha256"])' "$package_root/fixtures/fixture-manifest.json")"
+[[ "$community_fixture_sha" == "$declared_community_fixture_sha" ]] || { echo "Community-review fixture does not match its committed manifest." >&2; exit 1; }
 source_sha="$(sha256sum "$repo_root/src/main.rs" | cut -d' ' -f1)"
 lock_sha="$(sha256sum "$repo_root/Cargo.lock" | cut -d' ' -f1)"
 source_status="$(git -C "$repo_root" status --porcelain=v1 -- src assets Cargo.toml Cargo.lock build.rs .cargo)"
 source_dirty="false"
 [[ -z "$source_status" ]] || source_dirty="true"
-python3 - "$package_root/manifest.json" "$package_root" "$source_commit" "$version_json" "$binary_sha" "$fixture_sha" "$source_sha" "$lock_sha" "$source_dirty" <<'PY'
+python3 - "$package_root/manifest.json" "$package_root" "$source_commit" "$version_json" "$binary_sha" "$fixture_sha" "$community_fixture_sha" "$source_sha" "$lock_sha" "$source_dirty" <<'PY'
 import hashlib
 import json
 import pathlib
 import sys
 
-output, package_root, source_commit, version_json, binary_sha, fixture_sha, source_sha, lock_sha, source_dirty = sys.argv[1:]
+output, package_root, source_commit, version_json, binary_sha, fixture_sha, community_fixture_sha, source_sha, lock_sha, source_dirty = sys.argv[1:]
 package_root = pathlib.Path(package_root)
 version = json.loads(version_json)
 qa_tool_paths = (
@@ -107,6 +111,13 @@ manifest = {
         "path": "fixtures/correctness.case.json",
         "sha256": fixture_sha,
         "source": "Arch Notebook fictional correctness fixture",
+    },
+    "community_review_fixture": {
+        "path": "fixtures/community-review.case.json",
+        "sha256": community_fixture_sha,
+        "entity_count": 12,
+        "relationship_count": 22,
+        "source": "Arch Notebook three-community fictional review fixture",
     },
     "run_isolation": {
         "bubblewrap_required": True,

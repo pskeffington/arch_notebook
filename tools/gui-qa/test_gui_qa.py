@@ -38,12 +38,35 @@ class GuiQaSafetyTests(unittest.TestCase):
         self.assertEqual(len(fixture["entities"]), 8)
         self.assertEqual(len(fixture["links"]), 8)
 
+    def test_community_review_fixture_covers_three_groups_and_cross_group_records(self):
+        path = TOOLS.parents[1] / "fixtures/chart/community-review.case.json"
+        fixture = runner.valid_community_fixture(path)
+        self.assertEqual(len(fixture["entities"]), 12)
+        self.assertEqual(len(fixture["links"]), 22)
+        self.assertEqual(sum(link["label"] == "INTERNAL CONTACT" for link in fixture["links"]), 18)
+        self.assertEqual(sum(link["label"] == "CROSS-GROUP CONTACT" for link in fixture["links"]), 4)
+
+    def test_community_review_fixture_generator_matches_committed_hash(self):
+        root = TOOLS.parents[1]
+        manifest = json.loads((root / "fixtures/chart/manifest.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as temporary:
+            output = pathlib.Path(temporary) / "community-review.case.json"
+            result = subprocess.run(
+                ["python3", str(root / "scripts/generate-chart-fixtures.py"), "--family", "community-review", "--output", str(output)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            generated = json.loads(result.stdout)
+        self.assertEqual(generated["sha256"], manifest["files"]["community-review.case.json"]["sha256"])
+
     def test_report_sanitizer_omits_paths_and_unbounded_text(self):
         sanitized = qwen.sanitize_report(
             {
                 "schema": "arch-notebook-gui-qa-run/v1",
                 "status": "PASS",
                 "source_commit": "a" * 40,
+                "fixture_kind": "community-review",
                 "checks": {
                     "fixture_structure": {"status": "PASS", "entity_count": 8},
                     "private": {"status": "FAIL", "log_tail": "/home/private/secret"},
@@ -55,6 +78,7 @@ class GuiQaSafetyTests(unittest.TestCase):
         self.assertNotIn("/home", encoded)
         self.assertNotIn("log_tail", encoded)
         self.assertIn("entity_count", encoded)
+        self.assertEqual(sanitized["fixture_kind"], "community-review")
 
     def test_qwen_policy_requires_explicit_remote_and_cloud_opt_in(self):
         with self.assertRaises(ValueError):
@@ -160,6 +184,25 @@ class GuiQaSafetyTests(unittest.TestCase):
         self.assertNotIn("status", sanitized)
         self.assertEqual(sanitized["checks"]["fixture_structure"], {})
         self.assertEqual(sanitized["gui"], {})
+
+    def test_manual_review_sanitizer_accepts_graph_delivery_checks_and_drops_notes(self):
+        sanitized = qwen.sanitize_manual_review(
+            {
+                "schema": "arch-notebook-gui-qa-manual-review/v1",
+                "checks": {
+                    "community_partition_caveat": "PASS",
+                    "cross_community_drilldown": "PASS",
+                    "analyst_packet_redaction_and_counts": "BLOCKED",
+                    "private_free_form_note": "local path and source text",
+                },
+                "note": "must not be sent",
+            }
+        )
+        self.assertEqual(sanitized["checks"]["community_partition_caveat"], "PASS")
+        self.assertEqual(sanitized["checks"]["cross_community_drilldown"], "PASS")
+        self.assertEqual(sanitized["checks"]["analyst_packet_redaction_and_counts"], "BLOCKED")
+        self.assertNotIn("private_free_form_note", sanitized["checks"])
+        self.assertNotIn("note", sanitized)
 
     def test_cloud_helper_rejects_symlinked_config_ancestor(self):
         with tempfile.TemporaryDirectory() as temporary:
