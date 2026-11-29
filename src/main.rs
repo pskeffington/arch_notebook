@@ -28835,26 +28835,30 @@ impl eframe::App for App {
                             });
                         }
                         ui.add_space(12.0);
-                        let connected_counts = connected_entity_counts(&self.case);
-                        let singleton_entities: Vec<Uuid> = self
-                            .case
-                            .entities
-                            .iter()
-                            .filter(|entity| {
-                                connected_counts.get(&entity.id).copied().unwrap_or_default() == 0
-                            })
-                            .map(|entity| entity.id)
-                            .collect();
-                        let leaf_entities: Vec<Uuid> = self
-                            .case
-                            .entities
-                            .iter()
-                            .filter(|entity| connected_counts.get(&entity.id) == Some(&1))
-                            .map(|entity| entity.id)
-                            .collect();
                         egui::CollapsingHeader::new("SELECT BY CONNECTIVITY")
                             .default_open(false)
                             .show(ui, |ui| {
+                                let connected_counts = connected_entity_counts(&self.case);
+                                let singleton_entities: Vec<Uuid> = self
+                                    .case
+                                    .entities
+                                    .iter()
+                                    .filter(|entity| {
+                                        connected_counts
+                                            .get(&entity.id)
+                                            .copied()
+                                            .unwrap_or_default()
+                                            == 0
+                                    })
+                                    .map(|entity| entity.id)
+                                    .collect();
+                                let leaf_entities: Vec<Uuid> = self
+                                    .case
+                                    .entities
+                                    .iter()
+                                    .filter(|entity| connected_counts.get(&entity.id) == Some(&1))
+                                    .map(|entity| entity.id)
+                                    .collect();
                                 ui.label(
                                     egui::RichText::new(
                                         "Link direction is ignored; parallel links to one entity count as one connection.",
@@ -28994,22 +28998,6 @@ impl eframe::App for App {
                                 }
                             });
                         ui.add_space(12.0);
-                        let mut relationship_types: Vec<String> = self
-                            .case
-                            .links
-                            .iter()
-                            .map(|link| link.label.clone())
-                            .collect();
-                        relationship_types.sort_by_key(|label| label.to_lowercase());
-                        relationship_types
-                            .dedup_by(|first, second| first.eq_ignore_ascii_case(second));
-                        if self.most_connected_relationship.as_ref().is_some_and(|selected| {
-                            relationship_types
-                                .iter()
-                                .all(|label| !label.eq_ignore_ascii_case(selected))
-                        }) {
-                            self.most_connected_relationship = None;
-                        }
                         egui::CollapsingHeader::new("ANALYSIS METHOD CARD")
                             .id_salt("analysis_method_card")
                             .default_open(false)
@@ -29087,7 +29075,20 @@ impl eframe::App for App {
                                 }
                             });
                         ui.add_space(12.0);
-                        ui.label(egui::RichText::new("MOST CONNECTED").size(9.0).strong().color(cyan));
+                        egui::CollapsingHeader::new("MOST CONNECTED")
+                            .id_salt("most_connected_section")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                        let mut relationship_types: Vec<String> = self.case.links.iter().map(|link| link.label.clone()).collect();
+                        relationship_types.sort_by_key(|label| label.to_lowercase());
+                        relationship_types.dedup_by(|first, second| first.eq_ignore_ascii_case(second));
+                        if self.most_connected_relationship.as_ref().is_some_and(|selected| {
+                            relationship_types
+                                .iter()
+                                .all(|label| !label.eq_ignore_ascii_case(selected))
+                        }) {
+                            self.most_connected_relationship = None;
+                        }
                         ui.label("Rank by");
                         egui::ComboBox::from_id_salt("most_connected_measure")
                             .selected_text(match self.most_connected_measure {
@@ -29096,7 +29097,7 @@ impl eframe::App for App {
                                 MostConnectedMeasure::IncomingLinks => "Incoming links",
                                 MostConnectedMeasure::OutgoingLinks => "Outgoing links",
                             })
-                            .show_ui(ui, |ui| {
+                                        .show_ui(ui, |ui| {
                                 ui.selectable_value(
                                     &mut self.most_connected_measure,
                                     MostConnectedMeasure::ConnectedEntities,
@@ -29298,6 +29299,7 @@ impl eframe::App for App {
                         if let Some(origin) = requested_contact_map {
                             self.start_proximity_analysis(origin);
                         }
+                        });
                         ui.add_space(16.0);
                         ui.label(egui::RichText::new("GEODESIC LAYERS").size(9.0).strong().color(cyan));
                         ui.label(egui::RichText::new(
@@ -50939,6 +50941,9 @@ mod tests {
             .unwrap_or_else(|_| "unspecified chart fixture".into());
         let focus_mode = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_FOCUS_MODE")
             .unwrap_or_else(|_| "none".into());
+        let collapse_analysis_sections =
+            std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_COLLAPSE_ANALYSIS_SECTIONS")
+                .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
         assert!(matches!(focus_mode.as_str(), "none" | "all-entities-group"));
         let cull_first = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_CULL_FIRST")
             .map(|value| value != "false")
@@ -50948,6 +50953,7 @@ mod tests {
         } else {
             [false, true]
         };
+        let benchmark_time_offset = if collapse_analysis_sections { 2 } else { 0 };
         let mut apps: [App; 2] = std::array::from_fn(|_| {
             let case = serde_json::from_str::<CaseFile>(&contents).expect("parse benchmark case");
             let mut app = App::automation_context(case, &case_path);
@@ -50961,6 +50967,18 @@ mod tests {
         });
         let contexts = [egui::Context::default(), egui::Context::default()];
         let mut frames = [eframe::Frame::_new_kittest(), eframe::Frame::_new_kittest()];
+        if collapse_analysis_sections {
+            for variant_index in 0..2 {
+                let mut time = 0.0;
+                click_headless_text(
+                    &contexts[variant_index],
+                    &mut apps[variant_index],
+                    &mut frames[variant_index],
+                    &mut time,
+                    "MOST CONNECTED",
+                );
+            }
+        }
         let mut update_samples: [Vec<u128>; 2] =
             std::array::from_fn(|_| Vec::with_capacity(iterations));
         let mut tessellation_samples: [Vec<u128>; 2] =
@@ -50983,7 +51001,7 @@ mod tests {
                             egui::Pos2::ZERO,
                             egui::vec2(1440.0, 900.0),
                         )),
-                        time: Some(sample as f64 / 60.0),
+                        time: Some((sample + benchmark_time_offset) as f64 / 60.0),
                         ..Default::default()
                     },
                     |context| {
@@ -51059,6 +51077,7 @@ mod tests {
                     "relationship_records": apps[variant_index].case.links.len(),
                     "labels": apps[variant_index].case.labels.len(),
                     "show_all_relationship_labels": apps[variant_index].show_all_relationship_labels,
+                    "analysis_sections_collapsed": collapse_analysis_sections,
                     "focus_mode": focus_mode,
                     "warmup_runs": warmup_runs,
                     "iterations": iterations,
