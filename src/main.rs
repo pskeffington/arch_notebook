@@ -17743,6 +17743,81 @@ fn chart_navigator_map_point(
     )
 }
 
+const CHART_NAVIGATOR_ENTITY_SAMPLE_LIMIT: usize = 1_200;
+
+fn chart_navigator_entity_sample_indices(
+    entities: &[Entity],
+    selected_entities: &HashSet<Uuid>,
+    selected_entity: Option<Uuid>,
+    focus_group: Option<&HashSet<Uuid>>,
+) -> Vec<usize> {
+    let entity_count = entities.len();
+    let sample_limit = entity_count.min(CHART_NAVIGATOR_ENTITY_SAMPLE_LIMIT);
+    if sample_limit == entity_count {
+        return (0..entity_count).collect();
+    }
+
+    let include_focus_group =
+        focus_group.is_some_and(|group| !group.is_empty() && group.len() <= sample_limit / 4);
+    if selected_entities.is_empty() && selected_entity.is_none() && !include_focus_group {
+        return (0..sample_limit)
+            .map(|slot| slot * entity_count / sample_limit)
+            .collect();
+    }
+
+    let priority: Vec<usize> = entities
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entity)| {
+            (selected_entities.contains(&entity.id)
+                || selected_entity == Some(entity.id)
+                || (include_focus_group
+                    && focus_group.is_some_and(|group| group.contains(&entity.id))))
+            .then_some(index)
+        })
+        .collect();
+
+    if priority.len() >= sample_limit {
+        let mut sampled: Vec<usize> = (0..sample_limit)
+            .map(|slot| priority[slot * priority.len() / sample_limit])
+            .collect();
+        if let Some(selected_entity) = selected_entity
+            && let Some(selected_index) = entities
+                .iter()
+                .position(|entity| entity.id == selected_entity)
+            && !sampled.contains(&selected_index)
+        {
+            sampled[0] = selected_index;
+            sampled.sort_unstable();
+        }
+        return sampled;
+    }
+
+    let mut sampled = priority;
+    let mut included: HashSet<usize> = sampled.iter().copied().collect();
+    let remaining = sample_limit - sampled.len();
+    if remaining > 0 {
+        for slot in 0..remaining {
+            let candidate = slot * entity_count / remaining;
+            if included.insert(candidate) {
+                sampled.push(candidate);
+            }
+        }
+    }
+    if sampled.len() < sample_limit {
+        for candidate in 0..entity_count {
+            if included.insert(candidate) {
+                sampled.push(candidate);
+                if sampled.len() == sample_limit {
+                    break;
+                }
+            }
+        }
+    }
+    sampled.sort_unstable();
+    sampled
+}
+
 fn chart_navigator_viewport(
     viewport: egui::Rect,
     canvas: egui::Rect,
@@ -27745,6 +27820,14 @@ impl eframe::App for App {
                             navigator_rect.min + egui::vec2(8.0, 26.0),
                             navigator_rect.max - egui::vec2(8.0, 8.0),
                         );
+                        let navigator_entity_indices = chart_navigator_entity_sample_indices(
+                            &self.case.entities,
+                            &self.selected_entities,
+                            self.selected,
+                            self.chart_focus_group.as_ref(),
+                        );
+                        let navigator_is_sampled =
+                            navigator_entity_indices.len() < self.case.entities.len();
                         p.rect_filled(
                             navigator_rect,
                             6.0,
@@ -27759,7 +27842,11 @@ impl eframe::App for App {
                         p.text(
                             navigator_rect.left_top() + egui::vec2(9.0, 8.0),
                             egui::Align2::LEFT_TOP,
-                            "NAVIGATOR · CLICK OR DRAG",
+                            if navigator_is_sampled {
+                                "NAVIGATOR · SAMPLED · CLICK OR DRAG"
+                            } else {
+                                "NAVIGATOR · CLICK OR DRAG"
+                            },
                             egui::FontId::proportional(8.0),
                             muted,
                         );
@@ -27791,7 +27878,10 @@ impl eframe::App for App {
                                 );
                             }
                         }
-                        for entity in &self.case.entities {
+                        for entity_index in navigator_entity_indices {
+                            let Some(entity) = self.case.entities.get(entity_index) else {
+                                continue;
+                            };
                             let selected = self.selected_entities.contains(&entity.id);
                             let in_group = self
                                 .chart_focus_group
@@ -58607,5 +58697,102 @@ mod tests {
         assert_eq!(projected.left(), map.left());
         assert!(projected.right() <= map.right());
         assert!(projected.top() >= map.top() && projected.bottom() <= map.bottom());
+    }
+
+    #[test]
+    fn navigator_entity_sample_is_bounded_and_prioritizes_selection() {
+        let entities: Vec<_> = (0..5_000)
+            .map(|index| {
+                let mut entity = layout_entity("Navigator fixture", "PERSON", false);
+                entity.id = Uuid::from_u128(index as u128 + 1);
+                entity
+            })
+            .collect();
+        let selected_entities =
+            std::collections::HashSet::from([entities[17].id, entities[4_000].id]);
+        let focus_group = std::collections::HashSet::from([entities[23].id, entities[4_999].id]);
+        let sample = super::chart_navigator_entity_sample_indices(
+            &entities,
+            &selected_entities,
+            Some(entities[4_998].id),
+            Some(&focus_group),
+        );
+
+        assert_eq!(sample.len(), super::CHART_NAVIGATOR_ENTITY_SAMPLE_LIMIT);
+        assert_eq!(
+            sample,
+            super::chart_navigator_entity_sample_indices(
+                &entities,
+                &selected_entities,
+                Some(entities[4_998].id),
+                Some(&focus_group),
+            )
+        );
+        for priority in [17, 23, 4_000, 4_998, 4_999] {
+            assert!(
+                sample.binary_search(&priority).is_ok(),
+                "missing {priority}"
+            );
+        }
+
+        let all_selected: std::collections::HashSet<_> =
+            entities.iter().map(|entity| entity.id).collect();
+        let selected_sample = super::chart_navigator_entity_sample_indices(
+            &entities,
+            &all_selected,
+            Some(entities[4_999].id),
+            None,
+        );
+        assert_eq!(
+            selected_sample.len(),
+            super::CHART_NAVIGATOR_ENTITY_SAMPLE_LIMIT
+        );
+        assert!(selected_sample.binary_search(&4_999).is_ok());
+
+        let small_sample = super::chart_navigator_entity_sample_indices(
+            &entities[..100],
+            &std::collections::HashSet::new(),
+            None,
+            None,
+        );
+        assert_eq!(small_sample, (0..100).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn dense_navigator_discloses_sampling_in_production_chart_ui() {
+        let mut case = super::demo_case();
+        case.entities = (0..1_201)
+            .map(|index| {
+                let mut entity = layout_entity("Navigator UI fixture", "PERSON", false);
+                entity.id = Uuid::from_u128(index as u128 + 20_000);
+                entity.x = 0.05 + (index % 100) as f32 * 0.009;
+                entity.y = 0.05 + (index / 100) as f32 * 0.075;
+                entity
+            })
+            .collect();
+        case.links.clear();
+        let mut app = App::automation_context(case, "/tmp/navigator-sampled-ui.case.json");
+        app.chart_pan = egui::vec2(20_000.0, 20_000.0);
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let visible_text = collect_headless_texts(&shapes);
+
+        assert!(
+            visible_text
+                .iter()
+                .any(|text| { text == "NAVIGATOR · SAMPLED · CLICK OR DRAG" })
+        );
+        assert_eq!(app.case.entities.len(), 1_201);
+        assert_eq!(
+            super::chart_navigator_entity_sample_indices(
+                &app.case.entities,
+                &app.selected_entities,
+                app.selected,
+                app.chart_focus_group.as_ref(),
+            )
+            .len(),
+            super::CHART_NAVIGATOR_ENTITY_SAMPLE_LIMIT
+        );
     }
 }
