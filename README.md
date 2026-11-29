@@ -1,8 +1,8 @@
 # Arch Notebook
 
-**Topology scale follow-up (2026-11-29):** Fixed the deep-hop summary pane’s repeated `groups × hops` repaint scan. Hop totals now compute once with the cached topology analysis, and the 190 px summary virtualizes visible rows. A 50,000-hop synthetic helper regression and the full Rust suite pass (126 passed, 0 failed, 3 ignored). Native scroll/input review remains open. See [topology summary scale QA](docs/evidence/vector-ui/PROXIMITY-HOP-SUMMARY-SCALE-01-20261129.md).
+**Topology scale follow-up (2026-11-29):** Fixed the deep-hop summary pane’s repeated `groups × hops` repaint scan. Hop totals now compute once with cached topology analysis, and the 190 px summary virtualizes visible rows. A 10,000-entity deep-chain analysis and 10,000-row production UI test pass; the UI renders ten rows and reaches the final hop. The full Rust suite passes (128 passed, 0 failed, 3 ignored). Native topology input review remains open. See [topology summary scale QA](docs/evidence/vector-ui/PROXIMITY-HOP-SUMMARY-SCALE-01-20261129.md).
 
-The release build with this fix is installed in the reopen launcher. The installed executable matches the build, and the menu/Desktop entries and icon checks pass; see [launcher acceptance](docs/evidence/deployment/LOCAL-INSTALL-24-hop-summary-refresh-20261129.md).
+The release build with this fix is installed in the reopen launcher. The installed executable matches the build, and the menu/Desktop entries and icon checks pass; see [launcher acceptance](docs/evidence/deployment/LOCAL-INSTALL-25-deep-topology-refresh-20261129.md).
 
 [![Build](https://github.com/pskeffington/arch_notebook/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/pskeffington/arch_notebook/actions/workflows/build.yml)
 

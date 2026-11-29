@@ -1,0 +1,29 @@
+{
+  "acceptance": "PASS",
+  "source_commit": "e1871f6",
+  "version": "0.1.0",
+  "release_binary_sha256": "7f045083881fab493eba1aacb6b96318372dff20cfdfb4d688b51c5fee640a49",
+  "installed_binary_sha256": "7f045083881fab493eba1aacb6b96318372dff20cfdfb4d688b51c5fee640a49",
+  "installer_report_sha256": "d6ee4ed2e732fe826e31d608bd9c8665b18301f82968101c27a8ae1e8a50dd37",
+  "checks": {
+    "installer_exit_code": 0,
+    "desktop_menu_and_shortcut_identical": true,
+    "desktop_shortcut_mode": "0o755",
+    "desktop_file_validation": "PASS",
+    "installed_binary_matches_release": true,
+    "svg_icon_matches_package": true,
+    "png_icon_matches_package": true,
+    "sql_automation_helper_matches_package": true,
+    "case_mime_definition_matches_package": true,
+    "version_json": {
+      "name": "arch-notebook",
+      "schema_version": 1,
+      "version": "0.1.0"
+    },
+    "current_user_install": "PASS",
+    "menu_desktop_file_validation": "PASS",
+    "installed_executable_sha256_matches_release": true
+  },
+  "native_startup_render": "PASS_LIMITED_SCOPE",
+  "native_pointer_review": "NOT_MEASURED"
+}

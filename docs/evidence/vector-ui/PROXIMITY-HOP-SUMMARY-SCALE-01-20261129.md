@@ -3,7 +3,7 @@
 ## Handoff
 
 - **Task / owner:** large-scale topology-pane QA and repair / Codex implementation session.
-- **Baseline:** `codex/ui-00-chart-nested-conditions`, source `05d82b6d0fd31f1d815ec9c7db50a9ee4b85696e`.
+- **Baseline:** `codex/ui-00-chart-nested-conditions`, source `05d82b6d0fd31f1d815ec9c7db50a9ee4b85696e`; expanded production UI checks are on source `e1871f6`.
 - **Scope:** eliminate repeated full-group scans and offscreen hop-row creation in the hop summary above the sampled contact map.
 - **Changed product paths:** `src/proximity.rs`, `src/main.rs`.
 - **Data handling:** fictional in-memory regression fixture only; no retained Clinton case or source records read or changed.
@@ -19,10 +19,12 @@ Hop summaries now compute once with the cached analysis in a single pass across 
 | Gate | Result | Evidence |
 | --- | --- | --- |
 | Deep synthetic summary regression | **PASS** | 50,000 hop groups with contact and entity counts; `hop_group_summary_handles_deep_large_topologies_in_linear_space` passed. Focused test runtime 0.15 s on the first candidate; the test passed again after summaries moved into cached analysis. This exercises the summary helper, not end-to-end 50k-entity graph analysis. |
-| Full Rust suite | **PASS** | `TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target cargo test --locked --offline`: 126 passed, 0 failed, 3 ignored. |
+| Full 10k-entity deep-chain topology analysis | **PASS** | `analyze_large_deep_chain_keeps_group_summary_and_map_bounded`: 10,000 reachable entities and hops, 10,000 groups and summaries, 9,999 group interactions, correct endpoint/interior contact counts, 40 sampled hop columns/groups, and 9,998 proxy entities. Focused test passed in 0.41 s. |
+| Production hop-summary viewport | **PASS** | `headless_proximity_hop_summary_virtualizes_large_row_sets_and_reaches_tail`: renders a 10,000-row summary, shows ten rows in the 190 px viewport, scrolls to `Hop 9999`, and keeps the tail viewport at no more than 11 rendered rows. |
+| Full Rust suite | **PASS** | `TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target cargo test --locked --offline`: 128 passed, 0 failed, 3 ignored. |
 | Formatting and whitespace | **PASS** | `cargo fmt --all` and `git diff --check`, exit 0. |
 | First full-suite attempt | **FAIL — environment capacity** | 109 passed, 17 fixture/database tests failed with `ENOSPC` because `/tmp` was full. Rerunning with `TMPDIR` on the workspace filesystem passed all non-ignored tests. No assertion failure remained. |
-| Native app launch and startup render | **PASS, limited scope** | The installed build opened the fictional `VECTOR UI CORRECTNESS FIXTURE` on the desktop and a fresh capture showed the chart and Analysis pane. The capture also includes unrelated desktop windows, so it was not added to repository evidence. This does not show the topology summary interaction. |
+| Native app launch and startup render | **PASS, limited scope** | The installed `e1871f6` build opened the fictional `VECTOR UI CORRECTNESS FIXTURE` on the desktop and a fresh capture showed the chart and Analysis pane. The capture also includes unrelated desktop windows, so it was not added to repository evidence. This does not show the topology summary interaction. |
 | Native pointer/scroll review and GPU presentation | **BLOCKED / NOT MEASURED** | `xwininfo` could not open X display `:0`, and `xdotool` could not create an input connection. Headless results do not establish topology-pane scrolling feel or GPU/compositor/input latency. |
 | Exact-head hosted CI and IBM interoperability | **OPEN** | Not checked for this candidate. |
 
@@ -38,9 +40,19 @@ CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target \
 
 TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp \
 CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target \
+  cargo test --locked --offline \
+  analyze_large_deep_chain_keeps_group_summary_and_map_bounded
+
+TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp \
+CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target \
+  cargo test --locked --offline \
+  headless_proximity_hop_summary_virtualizes_large_row_sets_and_reaches_tail
+
+TMPDIR=/home/sysadmin/.cache/arch-notebook-test-tmp \
+CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target \
   cargo test --locked --offline
 ```
 
 ## Handoff status
 
-Summary aggregation and visible-row rendering: **PASS**. Native app launch/startup rendering: **PASS, limited scope**. Topology-pane interaction, GPU/compositor latency, exact-head CI, and IBM interoperability remain **OPEN**. Re-run candidate-bound checks after source changes. Do not treat the helper stress case as a full 50,000-entity import benchmark.
+Summary aggregation and visible-row rendering: **PASS**. Native app launch/startup rendering: **PASS, limited scope**. Topology-pane interaction, GPU/compositor latency, exact-head CI, and IBM interoperability remain **OPEN**. Re-run candidate-bound checks after source changes. The 50,000-group helper test is distinct from the 10,000-entity full-analysis test; neither claims a 50,000-entity import benchmark.
