@@ -203,5 +203,79 @@
       "synthetic case; debug-profile headless measurement",
       "no GPU, compositor, physical input, or input-to-display latency measurement"
     ]
+  },
+  "current_source_release_overview_probe": {
+    "source_commit": "7d922efa4c6aa449f6f79a874d8fb4e4987b9558",
+    "dataset_label": "synthetic 10k/100k current release QA",
+    "fixture": {
+      "path": "/tmp/arch-notebook-dense-10k.case.json",
+      "sha256": "8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8",
+      "entities": 10000,
+      "relationships": 100000
+    },
+    "profile": "release",
+    "warmup_samples": 2,
+    "samples_per_variant": 5,
+    "variants": [
+      {
+        "culling_enabled": true,
+        "clipped_shapes": 20354,
+        "mesh_vertices": 94753,
+        "mesh_indices": 154599,
+        "app_update_frame_build_ns": {
+          "min": 81564139,
+          "median": 83205770,
+          "mean": 83398295,
+          "p95": 86299466,
+          "max": 86299466
+        },
+        "egui_cpu_tessellation_ns": {
+          "min": 1092098,
+          "median": 1242153,
+          "mean": 1243108,
+          "p95": 1390768,
+          "max": 1390768
+        }
+      },
+      {
+        "culling_enabled": false,
+        "clipped_shapes": 20354,
+        "mesh_vertices": 94753,
+        "mesh_indices": 154599,
+        "app_update_frame_build_ns": {
+          "min": 82042252,
+          "median": 82781169,
+          "mean": 83271969,
+          "p95": 85410237,
+          "max": 85410237
+        },
+        "egui_cpu_tessellation_ns": {
+          "min": 1177225,
+          "median": 1198539,
+          "mean": 1213451,
+          "p95": 1271368,
+          "max": 1271368
+        }
+      }
+    ],
+    "picking_probe": {
+      "visible_route_candidates": 24,
+      "nearby_routes_for_pointer": 2,
+      "repeated_samples": 30,
+      "scan_ns": {
+        "min": 4737,
+        "median": 4840,
+        "mean": 4920,
+        "p95": 5098,
+        "max": 6926
+      },
+      "outcome": "PASS; selected test route resolves and only rendered route indices are considered"
+    },
+    "command": "ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE=/tmp/arch-notebook-dense-10k.case.json ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL=synthetic 10k/100k current release QA ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS=5 ARCH_NOTEBOOK_CHART_RENDER_BENCH_WARMUPS=2 CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-target cargo test --release --locked --offline benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture",
+    "exit_code": 0,
+    "limitations": [
+      "headless egui frame construction and CPU tessellation only",
+      "does not measure GPU presentation, native input, compositor latency, or FPS"
+    ]
   }
 }

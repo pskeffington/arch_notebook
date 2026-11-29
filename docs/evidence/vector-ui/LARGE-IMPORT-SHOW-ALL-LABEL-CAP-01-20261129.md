@@ -31,6 +31,7 @@ The dense overview also used to scan all 100,000 relationship records for route 
 | 10k/100k whole-chart group focus before repair | **FAIL reproduced** | Both culling variants: 956,919 shapes and 22,235,354 vertices; frame build 4.615 s / 4.351 s and CPU tessellation 4.148 s / 3.102 s. Single sample per variant. |
 | 10k/100k whole-chart group focus after repair | **PASS, focused routes bounded** | Both variants render 20,459 shapes, 94,934 vertices and 154,965 indices; frame build 800.3 ms / 824.0 ms and CPU tessellation 9.2 ms / 6.0 ms. Focused and selected routes are sampled within the 24-route 1× budget. |
 | 10k/100k route click cycling and nearest-route picking | **PASS, sampled routes only** | 24 route candidates; 30 repeated pick probes resolved the test route and returned only rendered routes. Median scan 114.9 μs, p95 129.7 μs. The 2,001-parallel-link selected-route regression passes. |
+| Current-source optimized 10k/100k overview | **PASS, measured** | Release-profile harness, 2 warmups + 5 samples per culling mode: median frame construction 83.2 ms / 82.8 ms; median CPU tessellation 1.24 ms / 1.20 ms. Both produce 20,354 shapes, 94,753 vertices, and 154,599 indices. The 24-route pick probe median is 4.84 μs (30 scans). This headless CPU benchmark excludes presentation and input latency. |
 | Retained Clinton topology regressions | **PASS** | `clinton_case_topology` with the local case path: 2 passed. The production analysis pane represents 1,315 records across 48 groups / 47 contact pairs; sampled crossings fall 23→3. Its 20-sample median frame is 99.4 ms with the topology view shown and 91.8 ms without it. |
 | Full Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`, exit 0: 122 passed, 0 failed, 3 ignored. |
 | Locked offline application check | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline`, exit 0. |
@@ -74,7 +75,19 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target \
   benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture
 ```
 
-Raw before/after, Clinton, large-group focus, and dense-picking measurements: [`LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json`](artifacts/LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json), SHA-256 `09373f1e4c4e95a8cc65decd1c710714160b8c40541456f420419127504cdc22`.
+The current-source optimized overview and route-picking benchmark used 5 measured iterations and 2 warmups:
+
+```sh
+ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE=/tmp/arch-notebook-dense-10k.case.json \
+ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL='synthetic 10k/100k current release QA' \
+ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS=5 \
+ARCH_NOTEBOOK_CHART_RENDER_BENCH_WARMUPS=2 \
+CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-target \
+  cargo test --release --locked --offline \
+  benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture
+```
+
+Raw before/after, Clinton, large-group focus, debug and release dense-picking measurements: [`LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json`](artifacts/LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json), SHA-256 `76a85e363a2d8db0e80d6d4a089df0a35927e437d93118978200d72babac7ce9`.
 
 ## Result and next action
 
