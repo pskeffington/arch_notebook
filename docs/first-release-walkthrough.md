@@ -4,13 +4,13 @@ This runbook defines the review and validation path for the first public release
 
 ## Current checkpoint
 
-As of 2026-11-29, the feature branch is `codex/ui-00-chart-nested-conditions` at documentation commit `f3a0b43e9a41b3d5a4e027d7f2eccce43650a3c4`; product code is unchanged from `e27133d0df34e426ebbc91d12052c3a8b5ab9386`. `Cargo.toml` and `Cargo.lock` identify version `0.1.0`. The latest recorded local run passes formatting, locked offline check/debug/release builds, script syntax checks, the SQL automation acceptance, and 119 Rust tests (3 ignored). The optimized Linux binary SHA-256 is `8d5734c80ae8138c8f948952a48dca52efc70a128fdb0ad5650210d205addd1a`.
+As of 2026-11-29, the candidate branch is `codex/ui-00-chart-nested-conditions` at source commit `4738d08d37de75c5c18f999a7de70c9bd227e319`. `Cargo.toml` and `Cargo.lock` identify version `0.1.0`. The latest recorded large-import QA passes 122 Rust tests (3 ignored), including both retained Clinton topology tests. Its 10k/100k dense chart benchmark reports 84 ms median frame construction at 1x, and the corrected zoom workload stays near 86 ms at 2x and 80 ms at 5x. The corresponding optimized binary SHA-256 is `f4dfdb11d08e9494b881f8cd36b16425b89b5afaf7b1d2f6b6b0aa141249f2d7`; GPU/compositor/input latency is excluded. See [large-scale QA evidence](evidence/vector-ui/LARGE-IMPORT-TOPOLOGY-QA-01-20261129.md). Re-run candidate checks whenever source changes; these results are not evidence for a later commit.
 
 **Release disposition: BLOCKED.** This candidate is not on `main`; exact-candidate hosted CI, independent release reviews, trusted signed dossier approval, native interaction review, and IBM schema/application validation are not recorded. GitHub remote tag/release lookup failed due DNS, so existence of `v0.1.0` has not been established. Recheck every status against the exact release candidate before proceeding; the local build above is not release admission.
 
 ## Agent handoffs
 
-Follow the [`release-orchestration` skill](https://github.com/pskeffington/agent_skills/blob/codex/release-orchestration-skill/.agents/skills/release-orchestration/SKILL.md) together with the [`release-readiness` skill](https://github.com/pskeffington/agent_skills/blob/main/.agents/skills/release-readiness/SKILL.md), when these are available from the operator's configured skill checkout. If the required skill or evaluator is unavailable, use the documented [G0–G6 release gates](../RELEASING.md) and report the missing capability as `BLOCKED`.
+Follow the portable [`release-orchestration` skill](https://github.com/pskeffington/agent_skills/blob/codex/release-orchestration-skill/.agents/skills/release-orchestration/SKILL.md) together with the [`release-readiness` skill](https://github.com/pskeffington/agent_skills/blob/main/.agents/skills/release-readiness/SKILL.md), when these are available from the operator's configured skill checkout. Use the skill's assignment and return templates for every agent handoff. Distinct reviewer identities must be actual launched agents or separate attributable invocations; staged self-review is not independent evidence. If the trusted executor, required skill, or evaluator is unavailable, continue safe preparation and report the dependent gate as `BLOCKED` with an unblock owner/action; do not claim delegated execution.
 
 | Role | Owns | Evidence handed forward |
 | --- | --- | --- |
@@ -25,6 +25,8 @@ Follow the [`release-orchestration` skill](https://github.com/pskeffington/agent
 | Human release owner / allowlisted approver | Sign the complete dossier and separately authorize publication | Detached approval bound to dossier, target, exact commit and artifact digest |
 
 Actual independence requires distinct runtime identities and observed work. If the runtime cannot provide them, do not relabel a self-review as independent; record the review gate `BLOCKED` and arrange a separate reviewer.
+
+For each assignment, include the task and accountable owner, target/version, source and candidate SHA, owned paths, acceptance criteria/dependencies, allowed effects, risks/rollback, stop conditions, and evidence destination. Each return must identify the actual agent/invocation, inspected SHA, changed paths, exact commands and exit codes, evidence and digests, per-item disposition, unresolved risks, and next owner/action. Keep write scopes separate. Start verifier, code review, and security review only against an immutable candidate; route findings to the owning implementer and rerun affected checks after each repair. Limit repairs to three attempts per distinct blocker. The orchestrator records missing runtime capability as `BLOCKED` and continues only independent safe preparation.
 
 ## Validation gates
 
