@@ -32,6 +32,8 @@ The dense overview also used to scan all 100,000 relationship records for route 
 | 10k/100k whole-chart group focus after repair | **PASS, focused routes bounded** | Both variants render 20,459 shapes, 94,934 vertices and 154,965 indices; frame build 800.3 ms / 824.0 ms and CPU tessellation 9.2 ms / 6.0 ms. Focused and selected routes are sampled within the 24-route 1× budget. |
 | 10k/100k route click cycling and nearest-route picking | **PASS, sampled routes only** | 24 route candidates; 30 repeated pick probes resolved the test route and returned only rendered routes. Median scan 114.9 μs, p95 129.7 μs. The 2,001-parallel-link selected-route regression passes. |
 | Current-source optimized 10k/100k overview | **PASS, measured** | Release-profile harness, 2 warmups + 5 samples per culling mode: median frame construction 83.2 ms / 82.8 ms; median CPU tessellation 1.24 ms / 1.20 ms. Both produce 20,354 shapes, 94,753 vertices, and 154,599 indices. The 24-route pick probe median is 4.84 μs (30 scans). This headless CPU benchmark excludes presentation and input latency. |
+| Current-source optimized Clinton case | **PASS, measured; aggregate only** | 2,813 entities / 6,173 records; release-profile harness, 2 warmups + 5 samples: median frame construction 18.2 ms / 18.9 ms and CPU tessellation 0.88 ms / 1.26 ms. Both variants produce 5,982 shapes, 36,162 vertices, and 64,881 indices. 24-route pick probe median 6.13 μs. Only the local case hash and aggregate metrics are retained. |
+| Current-source optimized Clinton topology regressions | **PASS** | 2 tests passed: 48 sampled groups, 47 contact pairs, 1,315 represented records, crossing count 23→3. Production-pane frame medians: 18.3 ms with the topology map displayed and 17.9 ms hidden; CPU tessellation medians 0.46 ms / 0.35 ms. 20 samples per mode. |
 | Retained Clinton topology regressions | **PASS** | `clinton_case_topology` with the local case path: 2 passed. The production analysis pane represents 1,315 records across 48 groups / 47 contact pairs; sampled crossings fall 23→3. Its 20-sample median frame is 99.4 ms with the topology view shown and 91.8 ms without it. |
 | Full Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`, exit 0: 122 passed, 0 failed, 3 ignored. |
 | Locked offline application check | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline`, exit 0. |
@@ -87,7 +89,15 @@ CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-target \
   benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture
 ```
 
-Raw before/after, Clinton, large-group focus, debug and release dense-picking measurements: [`LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json`](artifacts/LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json), SHA-256 `76a85e363a2d8db0e80d6d4a089df0a35927e437d93118978200d72babac7ce9`.
+The retained Clinton case used the same release-profile benchmark, all-label switch, 5 iterations, and 2 warmups. The output excludes email content and records only aggregate counts, timings, and the case SHA-256. Its production topology checks used:
+
+```sh
+ARCH_NOTEBOOK_CLINTON_CASE_PATH=/home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json \
+CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-target \
+  cargo test --release --locked --offline clinton_case_topology -- --ignored --nocapture
+```
+
+Raw before/after, synthetic and Clinton release benchmarks, group-focus and topology results, and debug/release dense-picking measurements: [`LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json`](artifacts/LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json), SHA-256 `0872c9aac9497ba3052413e0ba4f02865695ef4afc5e1da63608056a5924e806`.
 
 ## Result and next action
 

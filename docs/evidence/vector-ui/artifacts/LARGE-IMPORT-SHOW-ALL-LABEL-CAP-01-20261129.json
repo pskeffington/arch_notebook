@@ -277,5 +277,134 @@
       "headless egui frame construction and CPU tessellation only",
       "does not measure GPU presentation, native input, compositor latency, or FPS"
     ]
+  },
+  "clinton_case_current_source_release_probe": {
+    "source_commit": "f63f2f15e9d8b545dd69c6969550d440bf2aca4f",
+    "dataset_label": "Clinton corpus-derived local case; release aggregate metrics only",
+    "case": {
+      "sha256": "6143c16d3f66964991f80184d6e2a4d165553bf9443ac3cb6bfbeea930fa255b",
+      "entities": 2813,
+      "relationships": 6173
+    },
+    "profile": "release",
+    "show_all_relationship_labels": true,
+    "warmup_samples": 2,
+    "samples_per_variant": 5,
+    "variants": [
+      {
+        "culling_enabled": true,
+        "clipped_shapes": 5982,
+        "mesh_vertices": 36162,
+        "mesh_indices": 64881,
+        "app_update_frame_build_ns": {
+          "min": 16321779,
+          "median": 18202768,
+          "mean": 21331499,
+          "p95": 28650293,
+          "max": 28650293
+        },
+        "egui_cpu_tessellation_ns": {
+          "min": 862902,
+          "median": 879588,
+          "mean": 1200251,
+          "p95": 1897803,
+          "max": 1897803
+        }
+      },
+      {
+        "culling_enabled": false,
+        "clipped_shapes": 5982,
+        "mesh_vertices": 36162,
+        "mesh_indices": 64881,
+        "app_update_frame_build_ns": {
+          "min": 16615606,
+          "median": 18942311,
+          "mean": 20659309,
+          "p95": 29163315,
+          "max": 29163315
+        },
+        "egui_cpu_tessellation_ns": {
+          "min": 801362,
+          "median": 1260318,
+          "mean": 1108994,
+          "p95": 1318258,
+          "max": 1318258
+        }
+      }
+    ],
+    "picking_probe": {
+      "visible_route_candidates": 24,
+      "nearby_routes_for_pointer": 2,
+      "repeated_samples": 30,
+      "scan_ns": {
+        "min": 6087,
+        "median": 6134,
+        "mean": 9366,
+        "p95": 19907,
+        "max": 88300
+      },
+      "outcome": "PASS; selected test route resolves; only rendered routes are considered"
+    },
+    "command": "ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE=/home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL=Clinton corpus-derived local case; release aggregate metrics only ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS=5 ARCH_NOTEBOOK_CHART_RENDER_BENCH_WARMUPS=2 ARCH_NOTEBOOK_CHART_RENDER_BENCH_SHOW_ALL_LABELS=1 CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-target cargo test --release --locked --offline benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture",
+    "exit_code": 0,
+    "limitations": [
+      "aggregate metrics and case hash only; no email content is included",
+      "headless CPU timing only; no GPU, compositor, presentation, or physical input latency"
+    ]
+  },
+  "clinton_case_current_source_release_topology_regression": {
+    "source_commit": "f63f2f15e9d8b545dd69c6969550d440bf2aca4f",
+    "result": "PASS",
+    "tests_passed": 2,
+    "tests_failed": 0,
+    "case_sha256": "6143c16d3f66964991f80184d6e2a4d165553bf9443ac3cb6bfbeea930fa255b",
+    "entities": 2813,
+    "relationships": 6173,
+    "sampled_groups": 48,
+    "sampled_contact_pairs": 47,
+    "represented_records": 1315,
+    "sampled_crossings_before_after": [
+      23,
+      3
+    ],
+    "production_chart_frame_topology_displayed": {
+      "samples": 20,
+      "frame_build_ns": {
+        "min": 17754112,
+        "median": 18332016,
+        "mean": 18409080,
+        "p95": 19044438,
+        "max": 19728875
+      },
+      "cpu_tessellation_ns": {
+        "min": 447174,
+        "median": 463673,
+        "mean": 475579,
+        "p95": 518644,
+        "max": 587698
+      }
+    },
+    "production_chart_frame_topology_hidden": {
+      "samples": 20,
+      "frame_build_ns": {
+        "min": 17276793,
+        "median": 17930170,
+        "mean": 18120169,
+        "p95": 19516392,
+        "max": 19995612
+      },
+      "cpu_tessellation_ns": {
+        "min": 325835,
+        "median": 351059,
+        "mean": 369546,
+        "p95": 419729,
+        "max": 421230
+      }
+    },
+    "command": "ARCH_NOTEBOOK_CLINTON_CASE_PATH=/home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-target cargo test --release --locked --offline clinton_case_topology -- --ignored --nocapture",
+    "limitations": [
+      "aggregate topology metrics only; no email content is included",
+      "headless production chart frames exclude GPU, compositor, physical input and FPS"
+    ]
   }
 }
