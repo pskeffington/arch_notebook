@@ -1,0 +1,23 @@
+{
+  "case_persisted_atomically": true,
+  "confidence_decline_comparison": "PASS",
+  "connections_with_non_null_thread": 6105,
+  "distinct_composite_record_ids": 7121,
+  "endpoint_entities": 1500,
+  "entities_with_non_null_department": 1200,
+  "nullable_attributes_handled": true,
+  "product_binary_sha256": "819dd79ea6cc1da1ed5b26066273e6d2a4ff77a007474e09a8b2510710f8add2",
+  "query_only_preflight": "PASS",
+  "repeated_endpoint_pairs": 4121,
+  "result": "PASS",
+  "schema_version": 1,
+  "scope": "the harness intentionally mutates only the fictional source between captures; each capture itself remains read-only; no live scheduler or IBM validation",
+  "skipped_rows": 0,
+  "snapshots": 2,
+  "source_rows_per_capture": 7121,
+  "sqlite_source_sha256_after_intentional_between_capture_mutation": "37fe6a12f6e1d44d692f0fa21b539beb09cff57d51b8c84e9afb9709d7b47fb8",
+  "sqlite_source_sha256_before_intentional_between_capture_mutation": "54f6ec697d50b4340d0b78cfbb48b3c6acab659631cc4d42d1946f66ad3058e6",
+  "sqlite_source_unchanged_during_each_capture": true,
+  "suite": "arch_notebook_sql_scale_acceptance",
+  "workload": "fictional joined email headers; no message bodies"
+}

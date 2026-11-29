@@ -20,6 +20,8 @@ The seeded-search automation-draft follow-up is installed from optimized source;
 
 The current installed product binary (`819dd79e…`, product source `5cbb1a9`) passes the Clinton SQL replay, the fictional SQL automation mess-case, and retained Clinton-scale topology render checks. A new deterministic 2,813-entity/6,173-record synthetic topology regression runs in the normal Rust test suite and verifies bounded 48-group condensation with proxy multiplicity and full omitted-contact indexing. These are branch acceptance results; they do not replace native user interaction, live scheduler dispatch, Qwen GPU execution, IBM schema/application validation, or release-owner approval. See [SQL-AUTO-11](docs/evidence/sql-automation/SQL-AUTO-11-current-installed-20261128.md) and [PROXIMITY-MAP-CLINTON-SCALE-02](docs/evidence/vector-ui/PROXIMITY-MAP-CLINTON-SCALE-02-20261128.md).
 
+A separate current-candidate scale run also passes two fictional joined-header snapshots of 7,121 rows each, preserving 7,121 composite record IDs across 4,121 repeated endpoint pairs, nullable attributes, a confidence-decline comparison, and read-only source access during each capture. This acceptance is recorded in [SQL-SCALE-02](docs/evidence/sql-automation/SQL-SCALE-02-current-installed-20261128.md); it does not establish IBM interoperability or live scheduler delivery.
+
 ## Publish a version
 
 1. Set the new semantic version in `Cargo.toml` and update user-facing release notes.
