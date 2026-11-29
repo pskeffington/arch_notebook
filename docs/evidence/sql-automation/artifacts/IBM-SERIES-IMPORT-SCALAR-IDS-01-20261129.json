@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "product_source_commit": "51573272e9ab4c03a288b15fe205b04960f51cfe",
-  "validation_baseline": "63d7bca689cec3093751c745a42c8f12ae40dcde",
+  "validation_baseline": "45effce66ca468158abda0630d0cd7a313c80713",
   "acceptance_harness_sha256": "a12979a91001f62e12cd009318fc04505679fcba4776878d6f2d5070b6c26259",
-  "binary_sha256": "ac106a6e90a3668ae6a5be3e490dcdb3e5c8e8987e3cb03696ef4bef86a3f7c5",
+  "binary_sha256": "7c3e0e094da7f9c19ef5201b138f46662de29d8f47881d405ccf0a854f8cd259",
   "result": "PASS",
   "fixture": "fictional four-connection SQL acceptance capture",
   "export": {
-    "command": "--export-sql-snapshot",
+    "command": "--export-latest-sql-snapshot",
     "rows": 4,
     "scalar_endpoint_id_columns": [
       "source_entity_id",
@@ -15,7 +15,10 @@
     ],
     "all_endpoint_ids_populated": true,
     "saved_case_unchanged": true,
-    "csv_sha256": "f4194edfe3c6d4ad8910cefec2fc250a5a543fd24e11b32fe18606958ea1525f"
+    "csv_sha256": "00ead146c90160840dbef68f48adcf8d9dd01ee333a36c9ce2e7959f7f0716a0",
+    "selection": "latest successful run by job UUID filtered to trigger cli",
+    "selected_latest_snapshot": true
   },
-  "ibm_series_import_application_validation": "NOT_TESTED"
+  "ibm_series_import_application_validation": "NOT_TESTED",
+  "acceptance_command": "python3 scripts/test-sql-automation-acceptance.py --binary /tmp/arch-notebook-target/debug/arch-notebook --source-sql archive/research.databases/sample_connections.sql --work-dir /tmp/arch-notebook-sql-latest-export-45effce-rerun"
 }

@@ -12,9 +12,9 @@
 
 ## Results
 
-The per-job scheduled chart CSV remains optimized for Arch Notebook round trips and preserves endpoint source identity in `source_external_ids_json` / `target_external_ids_json`. The separate `--export-sql-snapshot` command emits flat `source_entity_id` and `target_entity_id` columns, plus source/target names, type, representation, relationship, date, confidence, direction, provenance, and SQL capture metadata.
+The per-job scheduled chart CSV remains optimized for Arch Notebook round trips and preserves endpoint source identity in `source_external_ids_json` / `target_external_ids_json`. The separate `--export-latest-sql-snapshot` command selects the latest successful run by job and optional trigger, then emits flat `source_entity_id` and `target_entity_id` columns, plus source/target names, type, representation, relationship, date, confidence, direction, provenance, and SQL capture metadata.
 
-The acceptance harness now exports the current saved snapshot after its baseline/current SQL captures. It verifies four output rows, both scalar endpoint-ID columns, populated fictional IDs, equality with the snapshot connection count, and an unchanged case-file hash. CSV parsing uses Python's standard library. The exported CSV SHA-256 was `f4194edfe3c6d4ad8910cefec2fc250a5a543fd24e11b32fe18606958ea1525f`. This is a local export-contract check; IBM field mapping and application acceptance remain untested.
+The acceptance harness now exports the latest successful CLI run for the selected job after its baseline/current SQL captures. It verifies four output rows, both scalar endpoint-ID columns, populated fictional IDs, equality with the snapshot connection count, and an unchanged case-file hash. CSV parsing uses Python's standard library. In the revalidation, the exported CSV had four rows and all endpoint IDs were populated. The saved case hash was unchanged. The binary SHA-256 was `7c3e0e094da7f9c19ef5201b138f46662de29d8f47881d405ccf0a854f8cd259`. This is a local export-contract check; IBM field mapping and application acceptance remain untested.
 
 Sanitized summary: [IBM scalar-ID export aggregate](artifacts/IBM-SERIES-IMPORT-SCALAR-IDS-01-20261129.json).
 
@@ -22,11 +22,11 @@ Sanitized summary: [IBM scalar-ID export aggregate](artifacts/IBM-SERIES-IMPORT-
 
 | Gate | Result | Evidence |
 | --- | --- | --- |
-| SQL automation harness snapshot CSV export | PASS | `python3 scripts/test-sql-automation-acceptance.py --binary /tmp/arch-notebook-target/debug/arch-notebook --source-sql archive/research.databases/sample_connections.sql --work-dir /tmp/arch-notebook-sql-auto-ibm-handoff-63d7bca`; exit 0. The harness ran `--export-sql-snapshot` on its saved current snapshot. |
+| SQL automation harness snapshot CSV export | PASS | `python3 scripts/test-sql-automation-acceptance.py --binary /tmp/arch-notebook-target/debug/arch-notebook --source-sql archive/research.databases/sample_connections.sql --work-dir /tmp/arch-notebook-sql-latest-export-45effce-rerun`; exit 0. The harness ran `--export-latest-sql-snapshot` by job UUID with `--trigger cli`; JSON reported the expected latest snapshot ID. |
 | CSV parsing and scalar identity fields | PASS | Harness `csv.DictReader` read four rows and confirmed `source_entity_id` and `target_entity_id` are present and populated. |
 | Case mutation | PASS | The harness compared the case-file hash before and after snapshot export; hashes matched. The export does not execute SQL. |
 | IBM Series Import mapping and import report | NOT TESTED | No IBM application, vendor-generated mapping specification, target schema, or import report was available. |
 
 ## Operator guidance
 
-Use `--export-chart-csv-dir` for scheduled refresh and Arch Notebook reimport, where namespaced JSON external IDs preserve multiple source namespaces. When an IBM mapping needs scalar source/target IDs, list the selected scheduled run with `--list-runs`, then export its saved `snapshot_id` using `--export-sql-snapshot`. The SQL automation acceptance harness continuously checks the scalar-ID snapshot export. Build the `.ximp` or `.oimp` mapping in the receiving IBM application and retain its import report. These exports are candidate inputs, not IBM compatibility evidence.
+Use `--export-chart-csv-dir` for scheduled refresh and Arch Notebook reimport, where namespaced JSON external IDs preserve multiple source namespaces. When a downstream mapping needs scalar source/target IDs, use `--export-latest-sql-snapshot` with the job name or UUID and optional `--trigger scheduled`; this avoids snapshot-ID lookup in automation. The explicit `--export-sql-snapshot` command remains available when a script already has the exact snapshot ID. The SQL automation acceptance harness continuously checks job/trigger selection, scalar-ID export, and unchanged case state. Build the `.ximp` or `.oimp` mapping in the receiving IBM application and retain its import report. These exports are candidate inputs, not IBM compatibility evidence.

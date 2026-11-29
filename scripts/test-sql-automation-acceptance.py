@@ -299,10 +299,12 @@ def main() -> int:
     case_hash_before_snapshot_export = sha256(case_path)
     scalar_snapshot_export = run(
         "sql_snapshot_scalar_identity_export",
-        "--export-sql-snapshot",
+        "--export-latest-sql-snapshot",
         str(case_path),
-        snapshots[1]["id"],
+        jobs[0]["id"],
         str(scalar_snapshot_csv),
+        "--trigger",
+        "cli",
         "--json",
     )
     with scalar_snapshot_csv.open(newline="", encoding="utf-8") as source:
@@ -321,6 +323,8 @@ def main() -> int:
         raise RuntimeError("SQL snapshot CSV row count differs from the immutable capture")
     if scalar_snapshot_export.get("connections") != len(scalar_snapshot_rows):
         raise RuntimeError("SQL snapshot export report returned an unexpected row count")
+    if scalar_snapshot_export.get("snapshot_id") != snapshots[1]["id"]:
+        raise RuntimeError("latest SQL snapshot export selected the wrong successful run")
     if sha256(case_path) != case_hash_before_snapshot_export:
         raise RuntimeError("SQL snapshot CSV export changed the saved case")
 

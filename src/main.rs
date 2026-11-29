@@ -43612,6 +43612,116 @@ fn export_sql_snapshot_cli(
     Ok(())
 }
 
+fn export_latest_sql_snapshot_cli(
+    case_path: &str,
+    job_selector: &str,
+    output_path: &str,
+    trigger_filter: Option<&str>,
+    json_output: bool,
+) -> Result<(), String> {
+    if let Some(trigger) = trigger_filter
+        && !["desktop", "scheduled", "cli", "replay", "legacy"]
+            .iter()
+            .any(|known| trigger.eq_ignore_ascii_case(known))
+    {
+        return Err(format!("unknown automation trigger: {trigger}"));
+    }
+    let case_file = Path::new(case_path);
+    let _case_lock = lock_automation_case(case_file)?;
+    let content =
+        fs::read_to_string(case_file).map_err(|error| format!("cannot read case: {error}"))?;
+    let case = serde_json::from_str::<CaseFile>(&content)
+        .map_err(|error| format!("cannot parse case: {error}"))?;
+    let matching_jobs: Vec<&AutomationJob> = case
+        .automation_jobs
+        .iter()
+        .filter(|job| {
+            job.name.eq_ignore_ascii_case(job_selector)
+                || job.id.to_string().eq_ignore_ascii_case(job_selector)
+        })
+        .collect();
+    if matching_jobs.len() > 1 {
+        return Err(format!(
+            "automation job selector is ambiguous: {job_selector}"
+        ));
+    }
+    let job = matching_jobs
+        .first()
+        .copied()
+        .ok_or_else(|| format!("automation job not found: {job_selector}"))?;
+    let run = case
+        .automation_runs
+        .iter()
+        .rev()
+        .find(|run| {
+            run.job_id == job.id
+                && run.success
+                && trigger_filter.is_none_or(|trigger| run.trigger.eq_ignore_ascii_case(trigger))
+        })
+        .ok_or_else(|| {
+            format!(
+                "no successful {}run exists for automation job {}",
+                trigger_filter.map_or(String::new(), |trigger| format!("{trigger} ")),
+                job.name
+            )
+        })?;
+    let snapshot_index = run
+        .snapshot_id
+        .and_then(|snapshot_id| {
+            case.snapshots
+                .iter()
+                .position(|snapshot| snapshot.id == snapshot_id)
+        })
+        .or_else(|| {
+            run.snapshot_index
+                .filter(|index| *index < case.snapshots.len())
+        })
+        .ok_or_else(|| format!("successful run {} has no saved snapshot", run.id))?;
+    let snapshot = &case.snapshots[snapshot_index];
+    if output_path.trim().is_empty() {
+        return Err("export path cannot be empty".into());
+    }
+    if paths_refer_to_same_file(case_path, output_path) {
+        return Err("snapshot export cannot replace its case file".into());
+    }
+    let lock_path = automation_lock_path(case_file)?;
+    if paths_refer_to_same_file(&lock_path.to_string_lossy(), output_path) {
+        return Err("snapshot export cannot replace the case automation lock".into());
+    }
+    ensure_case_export_path_is_not_sql_source(&case, case_path, output_path)?;
+    write_sql_snapshots_csv_atomically(output_path, &[snapshot])?;
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "ok": true,
+                "case": case_path,
+                "output": output_path,
+                "format": delimited_text_format(output_path),
+                "job_id": job.id,
+                "job_name": job.name,
+                "run_id": run.id,
+                "trigger": run.trigger,
+                "snapshot_id": snapshot.id,
+                "series": snapshot.series,
+                "connections": snapshot.connections.len(),
+                "skipped_rows": snapshot.skipped_rows,
+                "scalar_endpoint_id_columns": ["source_entity_id", "target_entity_id"],
+            }))
+            .map_err(|error| error.to_string())?
+        );
+    } else {
+        println!(
+            "LATEST SQL SNAPSHOT EXPORTED · {} · {} CONNECTIONS · {}",
+            job.name,
+            snapshot.connections.len(),
+            output_path
+        );
+    }
+    Ok(())
+}
+
 fn export_sql_snapshot_chart_csv_cli(
     case_path: &str,
     snapshot_id: Uuid,
@@ -46790,6 +46900,9 @@ fn main() -> eframe::Result<()> {
             "  arch-notebook --export-analysis-packet <case.json> <new-output-dir> [--chart <title-or-uuid>] [--include-names] [--include-relationship-labels] [--include-ids] [--include-evidence-references] [--json]"
         );
         println!(
+            "  arch-notebook --export-latest-sql-snapshot <case.json> <job-name-or-id> <output.csv|tsv> [--trigger <desktop|scheduled|cli|replay|legacy>] [--json]"
+        );
+        println!(
             "  Analysis packets contain finding.md and network.svg; names, relationship labels, IDs, and evidence references are opt-in."
         );
         println!("  ANX import uses --import-anx <case.json> <input.anx> [--json].");
@@ -47548,6 +47661,46 @@ fn main() -> eframe::Result<()> {
         if let Err(error) = export_sql_series_cli(case_path, snapshot_id, output_path, json_output)
         {
             report_cli_error("SQL series export failed", error, json_output);
+        }
+        return Ok(());
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--export-latest-sql-snapshot")
+    {
+        let json_output = args.iter().any(|arg| arg == "--json");
+        let usage = "usage: arch-notebook --export-latest-sql-snapshot <case.json> <job-name-or-id> <output.csv|tsv> [--trigger <desktop|scheduled|cli|replay|legacy>] [--json]";
+        let (Some(case_path), Some(job_selector), Some(output_path)) =
+            (args.get(1), args.get(2), args.get(3))
+        else {
+            report_cli_usage_error(usage, json_output);
+        };
+        let mut trigger_filter = None;
+        let mut seen_json = false;
+        let mut index = 4;
+        while index < args.len() {
+            match args[index].as_str() {
+                "--json" if !seen_json => seen_json = true,
+                "--trigger" if trigger_filter.is_none() => {
+                    index += 1;
+                    let Some(value) = args.get(index).filter(|value| !value.starts_with("--"))
+                    else {
+                        report_cli_usage_error("--trigger requires a run trigger", json_output);
+                    };
+                    trigger_filter = Some(value.as_str());
+                }
+                _ => report_cli_usage_error(usage, json_output),
+            }
+            index += 1;
+        }
+        if let Err(error) = export_latest_sql_snapshot_cli(
+            case_path,
+            job_selector,
+            output_path,
+            trigger_filter,
+            json_output,
+        ) {
+            report_cli_error("latest SQL snapshot export failed", error, json_output);
         }
         return Ok(());
     }
