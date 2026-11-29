@@ -8,6 +8,8 @@
 - **Current release binary SHA-256:** `bf3ecc1128778b98727cf6d7af32d2e3ee834bf661d40d89c0e0f38a87712efb`.
 - **Data boundary:** The current corpus acceptance reads the retained PDF, case, and SQLite source; it writes only an aggregate report and temporary default-redacted packet. No row-level values or model text are included here.
 
+**Current-source refresh (2026-11-29):** The same binary hash was rebuilt and revalidated from repository commit `b9146d77fb4baa5ca75d3608f2a40431049a44e3`. Read-only SQL replay, aggregate topology counts, redacted packet checks, and source immutability all remain **PASS** with the counts below. The refreshed aggregate report is [`CLINTON-CORPUS-QA-AEF-20261129.json`](CLINTON-CORPUS-QA-AEF-20261129.json), SHA-256 `97254460392c346e3c199dc67204e1ce153bdbeb48e5d5ae9af92053e57bc83d`. It explicitly reports `qwen_analysis: NOT RUN` and `human_content_review: NOT RUN`; it is not a new Qwen content result.
+
 ## Clinton corpus processing
 
 **Result: PASS, bounded SQL and redacted graph acceptance.** The current optimized binary replayed the saved SQL run read-only and generated the default-redacted analysis packet.
