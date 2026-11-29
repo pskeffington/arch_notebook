@@ -23,7 +23,10 @@ The opt-in headless benchmark gained a show-all switch and a zero-warmup-safe sa
 | --- | --- | --- |
 | 10k/100k explicit all-label request before repair | **FAIL reproduced** | Both culling variants: 956,918 shapes, 22,235,038 vertices, 69,009,807 indices; frame build 3.626 s / 3.731 s and CPU tessellation 2.594 s / 2.426 s. Single observation per variant. |
 | 10k/100k explicit all-label request after repair | **PASS, bounded overview** | One debug-profile frame per culling variant: 20,354 shapes, 94,773 vertices, 154,629 indices; frame update 768.4 ms / 776.3 ms and CPU tessellation 8.9 ms / 6.2 ms. The two route-culling variants draw identical output because the dense sample is chosen before that toggle. |
+| Retained Clinton case with explicit all-label request | **PASS, bounded overview** | 2,813 entities / 6,173 relationships; both variants render 5,982 shapes, 36,162 vertices and 64,881 indices. Single debug-profile sample per variant: frame update 148.0 ms / 131.0 ms and CPU tessellation 2.8 ms / 2.9 ms. The report stores only aggregate counts/timings and the case SHA-256; no case content is included. |
+| Retained Clinton topology regressions | **PASS** | `clinton_case_topology` with the local case path: 2 passed. The production analysis pane represents 1,315 records across 48 groups / 47 contact pairs; sampled crossings fall 23→3. Its 20-sample median frame is 85.8 ms with the topology view shown and 81.7 ms without it. |
 | Full Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`, exit 0: 122 passed, 0 failed, 3 ignored. |
+| Locked offline application check | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline`, exit 0. |
 | Rust formatting and whitespace | **PASS** | `cargo fmt --all` and `git diff --check`, exit 0. |
 | Current-source optimized release test build | **BLOCKED** | Two release-profile benchmark rebuild attempts timed out at 120 s and 180 s during test-binary compilation, before running the benchmark. No optimized binary was produced for this source change. |
 | GPU, compositor, input-to-display latency, native chart interaction | **NOT MEASURED / BLOCKED** | Headless egui CPU benchmark only; no current-source native interaction trace or GPU presentation metric. |
@@ -40,7 +43,17 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target \
   benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture
 ```
 
-Raw before/after measurements: [`LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json`](artifacts/LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json), SHA-256 `8d3cd6c06051c217e9c49645cfaee5c9f7ccd99619f94a7677c3002a20217cfa`.
+The retained Clinton case probe used the same command and flags with `ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE=/home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json` and `ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL='Clinton corpus-derived local case; aggregate metrics only'`. It exited 0; no email content was saved to Git.
+
+The retained Clinton topology regressions were run with:
+
+```sh
+ARCH_NOTEBOOK_CLINTON_CASE_PATH=/home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json \
+CARGO_TARGET_DIR=/tmp/arch-notebook-target \
+  cargo test --locked --offline clinton_case_topology -- --ignored --nocapture
+```
+
+Raw before/after and Clinton aggregate measurements: [`LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json`](artifacts/LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json), SHA-256 `1575f7c2bad6ee37dfa983844e370f83202b29815a9ba6bd83c02ed327be68cd`.
 
 ## Result and next action
 

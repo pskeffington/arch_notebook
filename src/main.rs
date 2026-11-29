@@ -50576,6 +50576,8 @@ mod tests {
         let contents = std::fs::read_to_string(&case_path).expect("read benchmark case");
         let show_all_labels = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_SHOW_ALL_LABELS")
             .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+        let dataset_label = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL")
+            .unwrap_or_else(|_| "unspecified chart fixture".into());
         let cull_first = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_CULL_FIRST")
             .map(|value| value != "false")
             .unwrap_or(true);
@@ -50716,6 +50718,7 @@ mod tests {
                 "benchmark": "headless_chart_ui_and_egui_tessellation_cpu",
                 "fixture_path": case_path,
                 "fixture_sha256": super::sha256_hex(contents.as_bytes()),
+                "dataset_label": dataset_label,
                 "viewport_points": { "width": 1440, "height": 900 },
                 "pan_points": serde_json::from_str::<CaseFile>(&contents)
                     .map(|case| case.active_chart_pan)
@@ -50723,7 +50726,7 @@ mod tests {
                 "culling_order": culling_order,
                 "sample_order": "culling variants alternate order within each warmup and measurement pair",
                 "variants": variants,
-                "scope": "headless full-app egui frame build and egui CPU tessellation on the same deterministic fictional chart, viewport, zoom, and pan; optional show-all-labels mode checks bounded dense-chart rendering with the explicit label override enabled; the dense overview sample bounds routes before the route-culling toggle, so both variants have identical draw output and this fixture does not measure the culling branch difference; excludes GPU, compositor, presentation, input-to-display latency, and FPS"
+                "scope": "headless full-app egui frame build and egui CPU tessellation on the same input chart, viewport, zoom, and pan; optional show-all-labels mode checks bounded dense-chart rendering with the explicit label override enabled; the dense overview sample bounds routes before the route-culling toggle, so both variants have identical draw output and this fixture does not measure the culling branch difference; excludes GPU, compositor, presentation, input-to-display latency, and FPS"
             }))
             .expect("serialize benchmark report")
         );
