@@ -750,6 +750,73 @@ mod tests {
     }
 
     #[test]
+    fn clinton_scale_starburst_samples_hub_contacts_without_losing_record_detail() {
+        const ENTITY_COUNT: usize = 2_813;
+        const RECORD_COUNT: usize = 6_173;
+        let entities: Vec<_> = (0..ENTITY_COUNT)
+            .map(|index| {
+                (
+                    id(index as u128 + 1),
+                    format!("Synthetic starburst {index}"),
+                )
+            })
+            .collect();
+        let origin = entities[0].0;
+        let mut links = Vec::with_capacity(RECORD_COUNT);
+
+        for (index, (target, _)) in entities.iter().enumerate().skip(1) {
+            links.push((origin, *target, index % 2 == 0));
+        }
+        let unique_endpoint_pairs = links.len();
+        while links.len() < RECORD_COUNT {
+            let pair = (links.len() - unique_endpoint_pairs) % unique_endpoint_pairs;
+            let target = entities[pair + 1].0;
+            links.push((origin, target, links.len() % 2 == 0));
+        }
+
+        let analysis = analyze(
+            entities
+                .iter()
+                .map(|(entity_id, name)| (*entity_id, name.as_str())),
+            links.iter().copied(),
+            origin,
+        );
+
+        assert_eq!(analysis.reachable_entity_count, ENTITY_COUNT);
+        assert_eq!(analysis.groups.len(), ENTITY_COUNT);
+        assert_eq!(analysis.map_group_indices.len(), 48);
+        assert_eq!(analysis.interactions.len(), ENTITY_COUNT - 1);
+        assert_eq!(analysis.map_interaction_indices.len(), 47);
+        assert_eq!(analysis.cross_group_relationship_record_count, RECORD_COUNT);
+        assert_eq!(
+            analysis
+                .interactions
+                .iter()
+                .map(|interaction| interaction.link_indices.len())
+                .sum::<usize>(),
+            RECORD_COUNT
+        );
+
+        let hub = analysis
+            .proxies
+            .iter()
+            .find(|proxy| proxy.entity_id == origin)
+            .expect("starburst origin is the high-contact proxy");
+        assert_eq!(hub.distinct_group_contacts, ENTITY_COUNT - 1);
+        assert_eq!(hub.distinct_counterpart_entities, ENTITY_COUNT - 1);
+        assert_eq!(hub.relationship_record_count, RECORD_COUNT);
+        let hub_group_index = analysis
+            .groups
+            .iter()
+            .position(|group| group.members.contains(&origin))
+            .expect("origin group is present");
+        assert_eq!(
+            analysis.expanded_map_interaction_indices[hub_group_index].len(),
+            ENTITY_COUNT - 1
+        );
+    }
+
+    #[test]
     fn group_map_sampling_is_bounded_deterministic_and_covers_sampled_hops() {
         let groups_by_hop = [
             vec![0, 1, 2],
