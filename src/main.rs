@@ -15137,7 +15137,6 @@ impl App {
     }
 
     fn merge_candidate_into_first(&mut self) {
-        self.invalidate_network_groups();
         let Some((keep_id, remove_id)) = self.merge_candidate else {
             return;
         };
@@ -15295,6 +15294,7 @@ impl App {
             entity_ids.dedup();
         }
         self.case.entities.remove(remove_index);
+        self.invalidate_network_groups();
         self.path_start = if self.path_start == Some(remove_id) {
             Some(keep_id)
         } else {
@@ -52403,6 +52403,78 @@ mod tests {
         let cleared = app.most_connected_analysis();
         assert!(app.most_connected_relationship.is_none());
         assert!(cleared.key.relationship_filter.is_none());
+    }
+
+    #[test]
+    fn most_connected_analysis_cache_invalidates_after_entity_merge() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let keep = layout_entity("Harbor Analyst", "PERSON", false);
+        let remove = layout_entity("Harbor Analytst", "PERSON", false);
+        let keep_id = keep.id;
+        let remove_id = remove.id;
+        case.entities.extend([keep, remove]);
+        case.links.push(super::Link {
+            from: keep_id,
+            to: remove_id,
+            connection_id: "merge-contact".into(),
+            label: "MERGE CONTACT".into(),
+            date: String::new(),
+            confidence: 2,
+            directed: true,
+            notes: String::new(),
+            source_notes: String::new(),
+            source_reference: String::new(),
+            ingest_source: None,
+            attributes: Vec::new(),
+        });
+        let mut app = App::automation_context(case, "/tmp/most-connected-merge.case.json");
+        let before = app.most_connected_analysis();
+        assert!(
+            before
+                .relationship_types
+                .iter()
+                .any(|label| label == "MERGE CONTACT")
+        );
+        let before_revision = before.key.graph_revision;
+
+        app.merge_candidate = Some((keep_id, remove_id));
+        app.merge_candidate_into_first();
+
+        let after = app.most_connected_analysis();
+        assert_ne!(before_revision, after.key.graph_revision);
+        assert!(!std::sync::Arc::ptr_eq(&before.ranking, &after.ranking));
+        assert!(!std::sync::Arc::ptr_eq(
+            &before.relationship_types,
+            &after.relationship_types
+        ));
+        assert!(
+            after
+                .relationship_types
+                .iter()
+                .any(|label| label == "MERGE CONTACT")
+        );
+        assert!(
+            app.case
+                .entities
+                .iter()
+                .all(|entity| entity.id != remove_id)
+        );
+        assert!(
+            app.case
+                .links
+                .iter()
+                .all(|link| link.from != remove_id && link.to != remove_id)
+        );
+        let expected_counts = super::most_connected_counts(
+            &app.case,
+            super::MostConnectedMeasure::ConnectedEntities,
+            None,
+        );
+        for entry in after.ranking.iter() {
+            assert_eq!(expected_counts.get(&entry.entity_id), Some(&entry.count));
+        }
     }
 
     #[test]

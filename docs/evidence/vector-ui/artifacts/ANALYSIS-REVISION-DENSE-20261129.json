@@ -20,5 +20,6 @@
     "egui_cpu_tessellation_ns": {"median_ns": 1080043, "mean_ns": 1082215, "min_ns": 1075495, "max_ns": 1094792, "samples": 7},
     "clipped_shapes": 20336
   },
-  "comparison": "expanded median 18.96 ms versus collapsed 18.39 ms; revision cache removes the prior per-frame 100k-record fingerprint scan"
+  "comparison": "expanded median 18.96 ms versus collapsed 18.39 ms; revision cache removes the prior per-frame 100k-record fingerprint scan",
+  "follow_up_regression": {"name": "most_connected_analysis_cache_invalidates_after_entity_merge", "result": "PASS", "full_suite": "133 passed, 0 failed, 3 ignored", "current_source_release_build": "BLOCKED: command session stopped returning before exit; existing release artifact timestamp predates candidate"}
 }
