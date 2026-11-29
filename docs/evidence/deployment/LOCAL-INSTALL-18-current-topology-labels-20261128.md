@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | Optimized candidate installed | PASS | Built release executable SHA matches installed binary SHA. `/home/sysadmin/.local/bin/arch-notebook --version --json` reports version `0.1.0`. |
 | Launcher, shortcut, artwork, helper, and MIME handler synchronized | PASS | `python3 scripts/test-linux-user-install-acceptance.py --binary /home/sysadmin/.local/bin/arch-notebook --report /tmp/arch-notebook-linux-user-install-b25f5ae.json`; result `PASS`. Installed Desktop and application-menu entries target the installed binary. Installed SVG and PNG SHA-256 values match `assets/icons/arch-notebook.svg` and `.png`. |
-| Live desktop display | BLOCKED | `env -u WAYLAND_DISPLAY DISPLAY=:0 xwininfo -root -tree` exited 1: `unable to open display ":0"`. The app was not launched for native visual review. |
+| Live desktop display | BLOCKED | X11 probe `env -u WAYLAND_DISPLAY DISPLAY=:0 xwininfo -root -tree` exited 1: `unable to open display ":0"`. A Wayland launch with the installed binary and isolated fixture/data directory exited 1 with `WinitEventLoop ... WaylandError(Connection(NoCompositor))`. `wayland-info` lists compositor globals, but the app cannot create its Winit event loop in this execution context. |
 | Native topology readability / IBM visual parity | NOT TESTED | The named-contact headless UI regression passes, but no native screenshot or pointer review was possible. IBM's application was unavailable. |
 
 The user installation updates only the current application executable and synchronized launcher assets. Case files and source databases remain in their separate data locations.

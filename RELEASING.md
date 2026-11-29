@@ -24,7 +24,7 @@ A separate current-candidate scale run also passes two fictional joined-header s
 
 The current source adds a fictional 2,813-entity starburst topology regression and shows representative entity names in map hovers and contact drilldown; its full suite, locked offline builds, and retained Clinton topology render checks pass. These headless checks do not complete native analyst review or establish IBM visual parity. See [starburst scale evidence](docs/evidence/vector-ui/PROXIMITY-MAP-CLINTON-STAR-01-20261128.md) and [named contact drilldown evidence](docs/evidence/vector-ui/PROXIMITY-MAP-ENTITY-LABELS-01-20261128.md).
 
-The optimized candidate from source `b25f5ae` is now installed for the current Linux user, with binary, launcher, desktop shortcut, SVG/PNG icons, MIME definition, and automation helper synchronized. Isolated install acceptance passes. Native visual inspection remains open because this session cannot access `DISPLAY=:0`; this is not a release or IBM compatibility approval. See [LOCAL-INSTALL-18](docs/evidence/deployment/LOCAL-INSTALL-18-current-topology-labels-20261128.md).
+The optimized candidate from source `b25f5ae` is now installed for the current Linux user, with binary, launcher, desktop shortcut, SVG/PNG icons, MIME definition, and automation helper synchronized. Isolated install acceptance passes. Native visual inspection remains open because X11 `:0` is inaccessible and the Wayland launch exits in Winit with `Connection(NoCompositor)`; this is not a release or IBM compatibility approval. See [LOCAL-INSTALL-18](docs/evidence/deployment/LOCAL-INSTALL-18-current-topology-labels-20261128.md).
 
 ## Publish a version
 

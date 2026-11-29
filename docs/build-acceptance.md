@@ -1332,4 +1332,4 @@ A non-ignored test generates a fictional 2,813-entity/6,173-record layered graph
 
 ## Current topology-label candidate installation — 2026-11-28
 
-The optimized candidate built from source `b25f5ae` is installed to the current user's launcher. Its binary hash matches the release build; the Desktop/menu entries, scalable/high-resolution icons, automation helper, and case MIME definition pass isolated Linux user-install acceptance. A native window attempt was not made because `DISPLAY=:0` is inaccessible to this process. See [LOCAL-INSTALL-18](evidence/deployment/LOCAL-INSTALL-18-current-topology-labels-20261128.md).
+The optimized candidate built from source `b25f5ae` is installed to the current user's launcher. Its binary hash matches the release build; the Desktop/menu entries, scalable/high-resolution icons, automation helper, and case MIME definition pass isolated Linux user-install acceptance. Native launch remains blocked: X11 cannot open `:0`, and the Wayland launch exits in Winit with `Connection(NoCompositor)`. See [LOCAL-INSTALL-18](evidence/deployment/LOCAL-INSTALL-18-current-topology-labels-20261128.md).
