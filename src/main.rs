@@ -31249,12 +31249,45 @@ impl eframe::App for App {
                                         incident_records.len()
                                     )).small().color(muted));
                                     let entity_names = self.proximity_entity_names();
-                                    egui::ScrollArea::vertical()
-                                        .id_salt(("network_bridge_record_rows", entity_id))
-                                        .auto_shrink([false, false])
-                                        .max_height(120.0)
-                                        .show_rows(ui, 38.0, incident_records.len(), |ui, rows| {
-                                            for row in rows {
+                                    const BRIDGE_RECORD_PAGE_SIZE: usize = 10;
+                                    let page_id = egui::Id::new(("network_bridge_record_page", entity_id));
+                                    let mut page = ui.ctx().data(|data| {
+                                        data.get_temp::<usize>(page_id).unwrap_or_default()
+                                    });
+                                    let page_count = incident_records.len().div_ceil(BRIDGE_RECORD_PAGE_SIZE);
+                                    page = page.min(page_count.saturating_sub(1));
+                                    ui.horizontal(|ui| {
+                                        if ui.add_enabled(page > 0, egui::Button::new("First")).clicked() {
+                                            page = 0;
+                                        }
+                                        if ui.add_enabled(page > 0, egui::Button::new("Previous")).clicked() {
+                                            page = page.saturating_sub(1);
+                                        }
+                                        let visible_records = linked_entity_page_range(
+                                            incident_records.len(),
+                                            page,
+                                            BRIDGE_RECORD_PAGE_SIZE,
+                                        );
+                                        let first = visible_records.start + usize::from(!visible_records.is_empty());
+                                        ui.label(format!(
+                                            "Records {first}–{} of {}",
+                                            visible_records.end,
+                                            incident_records.len(),
+                                        ));
+                                        if ui.add_enabled(page + 1 < page_count, egui::Button::new("Next")).clicked() {
+                                            page += 1;
+                                        }
+                                        if ui.add_enabled(page + 1 < page_count, egui::Button::new("Last")).clicked() {
+                                            page = page_count.saturating_sub(1);
+                                        }
+                                    });
+                                    page = page.min(page_count.saturating_sub(1));
+                                    let visible_records = linked_entity_page_range(
+                                        incident_records.len(),
+                                        page,
+                                        BRIDGE_RECORD_PAGE_SIZE,
+                                    );
+                                    for row in visible_records {
                                                 let Some(link_index) = incident_records.get(row).copied() else {
                                                     continue;
                                                 };
@@ -31294,13 +31327,11 @@ impl eframe::App for App {
                                                     notes,
                                                 );
                                                 ui.push_id(("network_bridge_record", entity_id, link_index), |ui| {
-                                                    if ui
-                                                        .selectable_label(
-                                                            self.selected_link == Some(link_index),
-                                                            record_label,
-                                                        )
-                                                        .clicked()
-                                                    {
+                                                    let row_response = ui.selectable_label(
+                                                        self.selected_link == Some(link_index),
+                                                        record_label,
+                                                    );
+                                                    if row_response.clicked() {
                                                         self.selected = None;
                                                         self.selected_link = Some(link_index);
                                                         self.chart_focus = None;
@@ -31315,8 +31346,8 @@ impl eframe::App for App {
                                                     }
                                                     ui.label(egui::RichText::new(details).small().color(muted));
                                                 });
-                                            }
-                                        });
+                                    }
+                                    ui.ctx().data_mut(|data| data.insert_temp(page_id, page));
                                 });
                             }
                         }
@@ -57643,6 +57674,105 @@ mod tests {
         let rebuilt = app.bridge_incident_record_indices(hub);
         assert_eq!(rebuilt.len(), 99_999);
         assert!(!std::sync::Arc::ptr_eq(&first, &rebuilt));
+    }
+
+    #[test]
+    fn bridge_record_row_layout_emits_visible_headless_items() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture parses");
+        let entity_template = case.entities[0].clone();
+        let link_template = case.links[0].clone();
+        case.entities = (0..10_000)
+            .map(|index| Entity {
+                id: Uuid::from_u128(990_000 + index as u128),
+                name: format!("Bridge UI Neighbor {index:05}"),
+                ..entity_template.clone()
+            })
+            .collect();
+        let hub = case.entities[0].id;
+        case.links = (0..100_000)
+            .map(|index| {
+                let target = 1 + index % (case.entities.len() - 1);
+                super::Link {
+                    from: hub,
+                    to: case.entities[target].id,
+                    connection_id: format!("BRIDGE-UI-RECORD-{index:06}"),
+                    ..link_template.clone()
+                }
+            })
+            .collect();
+        let mut app = App::automation_context(case, "/tmp/bridge-record-ui.case.json");
+        app.page = super::WorkspacePage::Chart;
+        app.network_bridges = Some(std::sync::Arc::new(vec![(hub, 9_999)]));
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1_440.0, 4_000.0);
+        let initial =
+            render_headless_app_frame_at(&context, &mut app, &mut frame, 0.0, Vec::new(), viewport);
+        let point = find_headless_text_point(&initial, "Inspect connection records")
+            .expect("bridge detail header is visible");
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            1.0 / 60.0,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            viewport,
+        );
+        let mut expanded = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            2.0 / 60.0,
+            vec![egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            viewport,
+        );
+        let scroll_pointer = egui::pos2(1_320.0, 800.0);
+        for step in 0..12 {
+            let has_record = collect_headless_texts(&expanded)
+                .iter()
+                .any(|text| text.contains("ID BRIDGE-UI-RECORD-"));
+            if has_record {
+                break;
+            }
+            expanded = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                3.0 / 60.0 + step as f64 / 60.0,
+                vec![
+                    egui::Event::PointerMoved(scroll_pointer),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -250.0),
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                viewport,
+            );
+        }
+        let visible_record_details = collect_headless_texts(&expanded)
+            .iter()
+            .filter(|text| text.contains("ID BRIDGE-UI-RECORD-"))
+            .count();
+        assert!(
+            (1..=10).contains(&visible_record_details),
+            "a page contains at most ten records and should reveal visible record details after scrolling; got {visible_record_details}"
+        );
     }
 
     #[test]
