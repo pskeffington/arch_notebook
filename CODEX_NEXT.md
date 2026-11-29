@@ -11,6 +11,9 @@ Algorithm source gate: read [GRAPH-LIT-002](docs/research/graph-optimization-equ
 
 COARSE-R003 executed research baseline: [compression probe results](docs/research/compression-probe-results.md) and [reproducible script](scripts/research/compression_probe.py). Fifteen 10k-node synthetic configurations passed exact membership/record conservation and deterministic replay. Begin with raw HEM; compare normalized and vector-aware scores without assuming superiority. Render one geometry per block pair with typed/directional buckets beneath it, explicit omitted-record counts, and a bounded navigation-container fallback. Next test maximum spanning forest plus priority edge selection, component/role-aware fallback, and paging. Python results do not satisfy native Rust, layout or performance acceptance.
 
+
+COARSE-R004 research gate: [mathematical proofs and exact tests](docs/research/compression-optimization-proofs.md), [optimization probe](scripts/research/optimization_probe.py). Implement P01 exact maximum-weight pair selection with mandatory pairs and quotient-component preservation; minimum feasible budget = |F|+c_F-c. Explicitly report infeasible caps. Implement P02 revision-scoped incident record index and local typed-bucket deltas on expansion/collapse (no global reclustering), including incrementally maintained pair counts. Implement P03 bounded navigation fanout and focus/paging when slack is exhausted. The research probe passed 600 small-graph exhaustive-oracle comparisons, 15 large fixture configurations, 120 parent round trips and protected-star navigation checks. It is not native acceptance or a latency benchmark. Use union-by-size/rank with path compression in production; retain original record path algorithms and explicit navigation-container labels.
+
 ## Start here
 
 1. Read `AGENTS.md`, `README.md`, `ROADMAP.md`, `docs/vector-ui-acceptance.md`, `docs/notebook-workflows.md` and `docs/research/vector-ui-literature-matrix.md`.
