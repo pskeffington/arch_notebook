@@ -46,8 +46,8 @@
         "tessellated_primitives": 13,
         "mesh_vertices": 94773,
         "mesh_indices": 154629,
-        "app_update_frame_build_ns": 768352117,
-        "egui_cpu_tessellation_ns": 8922904
+        "app_update_frame_build_ns": 779181933,
+        "egui_cpu_tessellation_ns": 6839301
       },
       {
         "culling_enabled": false,
@@ -55,8 +55,8 @@
         "tessellated_primitives": 13,
         "mesh_vertices": 94773,
         "mesh_indices": 154629,
-        "app_update_frame_build_ns": 776261697,
-        "egui_cpu_tessellation_ns": 6233274
+        "app_update_frame_build_ns": 753508808,
+        "egui_cpu_tessellation_ns": 5956418
       }
     ]
   },
@@ -75,21 +75,102 @@
         "clipped_shapes": 5982,
         "mesh_vertices": 36162,
         "mesh_indices": 64881,
-        "app_update_frame_build_ns": 147971612,
-        "egui_cpu_tessellation_ns": 2822581
+        "app_update_frame_build_ns": 131287303,
+        "egui_cpu_tessellation_ns": 3109819
       },
       {
         "culling_enabled": false,
         "clipped_shapes": 5982,
         "mesh_vertices": 36162,
         "mesh_indices": 64881,
-        "app_update_frame_build_ns": 131031075,
-        "egui_cpu_tessellation_ns": 2940697
+        "app_update_frame_build_ns": 122294342,
+        "egui_cpu_tessellation_ns": 2910215
       }
     ],
     "limitations": [
       "single debug-profile sample per variant; CPU-only, not a stable timing estimate",
       "no message content or case file is included in the repository"
+    ]
+  },
+  "large_group_focus_probe": {
+    "dataset_label": "synthetic 10k/100k stress case; group focus",
+    "fixture_sha256": "8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8",
+    "entities": 10000,
+    "relationships": 100000,
+    "focus_mode": "all-entities-group",
+    "samples_per_variant": 1,
+    "warmup_samples": 0,
+    "before_fix": {
+      "variants": [
+        {
+          "culling_enabled": true,
+          "clipped_shapes": 956919,
+          "mesh_vertices": 22235354,
+          "mesh_indices": 69010281,
+          "app_update_frame_build_ns": 4614916333,
+          "egui_cpu_tessellation_ns": 4147605528
+        },
+        {
+          "culling_enabled": false,
+          "clipped_shapes": 956919,
+          "mesh_vertices": 22235354,
+          "mesh_indices": 69010281,
+          "app_update_frame_build_ns": 4351164109,
+          "egui_cpu_tessellation_ns": 3101741560
+        }
+      ]
+    },
+    "after_fix": {
+      "status": "PASS; focused routes are bounded within the zoom-sized sample and selected link is preserved",
+      "variants": [
+        {
+          "culling_enabled": true,
+          "clipped_shapes": 20459,
+          "mesh_vertices": 94934,
+          "mesh_indices": 154965,
+          "app_update_frame_build_ns": 862655934,
+          "egui_cpu_tessellation_ns": 6880507
+        },
+        {
+          "culling_enabled": false,
+          "clipped_shapes": 20459,
+          "mesh_vertices": 94934,
+          "mesh_indices": 154965,
+          "app_update_frame_build_ns": 859607037,
+          "egui_cpu_tessellation_ns": 7474046
+        }
+      ]
+    },
+    "command": "ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE=/tmp/arch-notebook-dense-10k.case.json ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL='synthetic 10k/100k stress case; group focus' ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS=1 ARCH_NOTEBOOK_CHART_RENDER_BENCH_WARMUPS=0 ARCH_NOTEBOOK_CHART_RENDER_BENCH_FOCUS_MODE=all-entities-group CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture",
+    "limitations": [
+      "single debug-profile sample per variant; timings are not robust performance estimates",
+      "CPU update and tessellation only; GPU, compositor, presentation and input-to-display latency were not measured"
+    ]
+  },
+  "clinton_topology_regression": {
+    "case_sha256": "6143c16d3f66964991f80184d6e2a4d165553bf9443ac3cb6bfbeea930fa255b",
+    "entities": 2813,
+    "relationships": 6173,
+    "command": "ARCH_NOTEBOOK_CLINTON_CASE_PATH=/home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline clinton_case_topology -- --ignored --nocapture",
+    "test_exit_code": 0,
+    "tests_passed": 2,
+    "sampled_topology": {
+      "groups": 48,
+      "contact_pairs": 47,
+      "represented_records": 1315,
+      "crossings_before": 23,
+      "crossings_after": 3
+    },
+    "production_chart_frame": {
+      "samples_per_variant": 20,
+      "with_topology_median_frame_ns": 99383162,
+      "with_topology_median_tessellation_ns": 3691205,
+      "without_topology_median_frame_ns": 91825507,
+      "without_topology_median_tessellation_ns": 2637880
+    },
+    "limitations": [
+      "headless frame/CPU tessellation only",
+      "no email content or case file is included in the repository"
     ]
   },
   "command": "ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE=/tmp/arch-notebook-dense-10k.case.json ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS=1 ARCH_NOTEBOOK_CHART_RENDER_BENCH_WARMUPS=0 ARCH_NOTEBOOK_CHART_RENDER_BENCH_SHOW_ALL_LABELS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture",

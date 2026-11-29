@@ -26558,6 +26558,44 @@ impl eframe::App for App {
                             self.case.links.len(),
                             self.show_all_relationship_labels,
                         );
+                        let path_link_indices: HashSet<usize> = if self.path_result.is_empty() {
+                            HashSet::new()
+                        } else {
+                            self.path_link_result.iter().copied().collect()
+                        };
+                        let focused_route_indices: Vec<usize> = if path_link_indices.is_empty()
+                            && self.sql_source_focus.is_none()
+                            && self.chart_focus_group.is_none()
+                        {
+                            Vec::new()
+                        } else {
+                            self.case
+                                .links
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(index, link)| {
+                                    (path_link_indices.contains(&index)
+                                        || link_matches_source_focus(
+                                            self.sql_source_focus.as_deref(),
+                                            link.ingest_source.as_deref(),
+                                        )
+                                        || self.chart_focus_group.as_ref().is_some_and(|group| {
+                                            group.contains(&link.from) && group.contains(&link.to)
+                                        }))
+                                    .then_some(index)
+                                })
+                                .collect()
+                        };
+                        let visible_link_indices = if dense_chart_mode && !dense_chart_detail_mode {
+                            chart_dense_relationship_view_indices(
+                                self.case.links.len(),
+                                chart_zoom,
+                                &focused_route_indices,
+                                self.selected_link,
+                            )
+                        } else {
+                            (0..self.case.links.len()).collect()
+                        };
                         let chart_transform=ChartTransform::with_coordinates(rect,chart_zoom,chart_pan,coordinates);
                         let center=|e:&Entity|chart_transform.normalized_to_screen(e.x,e.y);
                         let chart_prepare_started = Instant::now();
@@ -26565,17 +26603,13 @@ impl eframe::App for App {
                             link_lanes: _,
                             entity_positions,
                             route_lanes,
-                        } = chart_vector_geometry_with_coordinates_and_detail(
+                        } = chart_vector_geometry_with_coordinates_and_routes(
                             &self.case,
                             rect,
                             chart_zoom,
                             chart_pan,
                             coordinates,
-                            !dense_chart_mode
-                                || dense_chart_detail_mode
-                                || !self.path_link_result.is_empty()
-                                || self.sql_source_focus.is_some()
-                                || self.chart_focus_group.is_some(),
+                            &visible_link_indices,
                         );
                         let hovered_entity_id = response.hover_pos().and_then(|pointer| {
                             chart_entity_at_position_with_mode(
@@ -26596,11 +26630,6 @@ impl eframe::App for App {
                             response = response.on_hover_text(&entity.name);
                         }
                         let entity_indices = chart_entity_indices(&self.case);
-                        let path_link_indices: HashSet<usize> = if self.path_result.is_empty() {
-                            HashSet::new()
-                        } else {
-                            self.path_link_result.iter().copied().collect()
-                        };
                         let path_entities: HashSet<Uuid> = self.path_result.iter().copied().collect();
                         let selected_link_entities: HashSet<Uuid> = self
                             .selected_link
@@ -26736,7 +26765,9 @@ impl eframe::App for App {
                         }
                         let mut visible_relationship_count = 0;
                         if dense_chart_mode && !dense_chart_detail_mode {
-                            let dense_chart_hint = if self.show_all_relationship_labels {
+                            let dense_chart_hint = if !focused_route_indices.is_empty() {
+                                "DENSE CHART · focused route sample shown · all records remain in Connections"
+                            } else if self.show_all_relationship_labels {
                                 "DENSE CHART · label override applies to the visible route sample · all records remain in Connections"
                             } else {
                                 "DENSE CHART · route sample shown; select or zoom for detail · all records remain in Connections"
@@ -26754,26 +26785,6 @@ impl eframe::App for App {
                         } else {
                             AUTO_RELATIONSHIP_LABEL_LIMIT + 1
                         });
-                        let dense_unfocused_overview = dense_chart_mode
-                            && !dense_chart_detail_mode
-                            && path_link_indices.is_empty()
-                            && self.sql_source_focus.is_none()
-                            && self.chart_focus_group.is_none();
-                        let visible_link_indices = if dense_unfocused_overview {
-                            let mut indices = chart_dense_relationship_sample_indices(
-                                self.case.links.len(),
-                                chart_zoom,
-                            );
-                            if let Some(selected_link) = self.selected_link
-                                && selected_link < self.case.links.len()
-                                && !indices.contains(&selected_link)
-                            {
-                                indices.push(selected_link);
-                            }
-                            indices
-                        } else {
-                            (0..self.case.links.len()).collect()
-                        };
                         for link_index in visible_link_indices {
                             let Some(link) = self.case.links.get(link_index) else {
                                 continue;
@@ -27109,9 +27120,6 @@ impl eframe::App for App {
                                 && !dense_chart_detail_mode
                                 && !picked
                                 && !drawing_source
-                                && !on_path
-                                && !in_group
-                                && !in_source
                                 && !selected_link_entities.contains(&e.id)
                                 && hovered_entity_id != Some(e.id);
                             if compact_node {
@@ -32516,14 +32524,32 @@ fn chart_vector_geometry_with_coordinates_and_detail(
     coordinates: ChartCoordinateMap,
     include_all_routes: bool,
 ) -> ChartVectorGeometry {
-    let transform = ChartTransform::with_coordinates(rect, zoom, pan, coordinates);
-    let center = |entity: &Entity| transform.normalized_to_screen(entity.x, entity.y);
     let included_links: Vec<usize> = if include_all_routes {
         (0..case.links.len()).collect()
     } else {
         chart_dense_relationship_sample_indices(case.links.len(), zoom)
     };
-    let link_lanes = link_lane_offsets_for_indices(case, &included_links);
+    chart_vector_geometry_with_coordinates_and_routes(
+        case,
+        rect,
+        zoom,
+        pan,
+        coordinates,
+        &included_links,
+    )
+}
+
+fn chart_vector_geometry_with_coordinates_and_routes(
+    case: &CaseFile,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    coordinates: ChartCoordinateMap,
+    included_links: &[usize],
+) -> ChartVectorGeometry {
+    let transform = ChartTransform::with_coordinates(rect, zoom, pan, coordinates);
+    let center = |entity: &Entity| transform.normalized_to_screen(entity.x, entity.y);
+    let link_lanes = link_lane_offsets_for_indices(case, included_links);
     let entity_positions: HashMap<Uuid, egui::Pos2> = case
         .entities
         .iter()
@@ -32533,7 +32559,7 @@ fn chart_vector_geometry_with_coordinates_and_detail(
         case,
         &entity_positions,
         &link_lanes,
-        &included_links,
+        included_links,
     );
     ChartVectorGeometry {
         link_lanes,
@@ -32624,6 +32650,53 @@ fn chart_dense_relationship_sample_indices(link_count: usize, zoom: f32) -> Vec<
     (0..count)
         .map(|sample| sample.saturating_mul(link_count) / count)
         .collect()
+}
+
+fn chart_sample_indices_from_candidates(candidates: &[usize], limit: usize) -> Vec<usize> {
+    let count = candidates.len().min(limit);
+    if count == 0 {
+        return Vec::new();
+    }
+    (0..count)
+        .map(|sample| candidates[sample.saturating_mul(candidates.len()) / count])
+        .collect()
+}
+
+fn chart_dense_relationship_view_indices(
+    link_count: usize,
+    zoom: f32,
+    focused_link_indices: &[usize],
+    selected_link: Option<usize>,
+) -> Vec<usize> {
+    let base_sample = chart_dense_relationship_sample_indices(link_count, zoom);
+    let route_budget = base_sample.len();
+    if route_budget == 0 {
+        return Vec::new();
+    }
+
+    let valid_focused_indices: Vec<usize> = focused_link_indices
+        .iter()
+        .copied()
+        .filter(|index| *index < link_count)
+        .collect();
+    let mut routes = chart_sample_indices_from_candidates(&valid_focused_indices, route_budget);
+    if let Some(selected_link) = selected_link.filter(|index| *index < link_count)
+        && !routes.contains(&selected_link)
+    {
+        if routes.len() == route_budget {
+            routes.pop();
+        }
+        routes.push(selected_link);
+    }
+    for index in base_sample {
+        if routes.len() == route_budget {
+            break;
+        }
+        if !routes.contains(&index) {
+            routes.push(index);
+        }
+    }
+    routes
 }
 
 fn chart_simplifies_relationship_route(
@@ -50578,6 +50651,9 @@ mod tests {
             .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
         let dataset_label = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL")
             .unwrap_or_else(|_| "unspecified chart fixture".into());
+        let focus_mode = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_FOCUS_MODE")
+            .unwrap_or_else(|_| "none".into());
+        assert!(matches!(focus_mode.as_str(), "none" | "all-entities-group"));
         let cull_first = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_CULL_FIRST")
             .map(|value| value != "false")
             .unwrap_or(true);
@@ -50591,6 +50667,10 @@ mod tests {
             let mut app = App::automation_context(case, &case_path);
             app.page = super::WorkspacePage::Chart;
             app.show_all_relationship_labels = show_all_labels;
+            if focus_mode == "all-entities-group" {
+                app.chart_focus_group =
+                    Some(app.case.entities.iter().map(|entity| entity.id).collect());
+            }
             app
         });
         let contexts = [egui::Context::default(), egui::Context::default()];
@@ -50693,6 +50773,7 @@ mod tests {
                     "relationship_records": apps[variant_index].case.links.len(),
                     "labels": apps[variant_index].case.labels.len(),
                     "show_all_relationship_labels": apps[variant_index].show_all_relationship_labels,
+                    "focus_mode": focus_mode,
                     "warmup_runs": warmup_runs,
                     "iterations": iterations,
                     "draw_output": {
@@ -50726,7 +50807,7 @@ mod tests {
                 "culling_order": culling_order,
                 "sample_order": "culling variants alternate order within each warmup and measurement pair",
                 "variants": variants,
-                "scope": "headless full-app egui frame build and egui CPU tessellation on the same input chart, viewport, zoom, and pan; optional show-all-labels mode checks bounded dense-chart rendering with the explicit label override enabled; the dense overview sample bounds routes before the route-culling toggle, so both variants have identical draw output and this fixture does not measure the culling branch difference; excludes GPU, compositor, presentation, input-to-display latency, and FPS"
+                "scope": "headless full-app egui frame build and egui CPU tessellation on the same input chart, viewport, zoom, and pan; opt-in show-all-labels and whole-chart-group-focus modes exercise dense overview bounds; focused records are prioritized within the zoom-sized route sample; both culling variants have identical dense draw output because the sample is selected before that toggle; excludes GPU, compositor, presentation, input-to-display latency, and FPS"
             }))
             .expect("serialize benchmark report")
         );
@@ -53015,6 +53096,19 @@ mod tests {
         );
         assert_eq!(
             super::chart_dense_relationship_sample_indices(600, 1.0).len(),
+            24
+        );
+        let focused_all_routes: Vec<usize> = (0..100_000).collect();
+        let focused_sample = super::chart_dense_relationship_view_indices(
+            100_000,
+            1.0,
+            &focused_all_routes,
+            Some(99_999),
+        );
+        assert_eq!(focused_sample.len(), 24);
+        assert!(focused_sample.contains(&99_999));
+        assert_eq!(
+            super::chart_dense_relationship_view_indices(100_000, 1.0, &[3, 5, 7], None,).len(),
             24
         );
         assert!(super::chart_simplifies_relationship_route(

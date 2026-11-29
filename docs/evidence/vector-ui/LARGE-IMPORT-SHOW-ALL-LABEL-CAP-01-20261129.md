@@ -15,6 +15,8 @@ The first probe exposed a zero-warmup bookkeeping bug in the opt-in benchmark, w
 
 The production fix keeps the explicit label override on every route only for cases with at most 2,000 relationships. Above that existing dense-chart threshold, the renderer keeps its bounded zoom-dependent route sample and applies the override to labels on those sampled routes. A canvas notice explains the cap, the View menu tooltip describes the behavior, the status line no longer claims that every visible relationship label was rendered, and label geometry no longer reserves capacity for all 100,000 links. Exact records remain available in Connections.
 
+A second stress pass found that whole-chart group focus bypassed the same sampler, emitting 956,919 shapes and taking 4.35–4.61 s for frame construction plus 3.10–4.15 s tessellation. The route cap now applies to large path, source, and group focuses too. It fills the zoom-sized budget from focused relationships first, adds overview sample routes when budget remains, and keeps the selected relationship in the sample. Dense nodes remain compact while focus colors remain visible. A canvas notice identifies a focused route sample.
+
 The opt-in headless benchmark gained a show-all switch and a zero-warmup-safe sample counter so this branch can be stressed and reproduced. These controls exist only in the test build.
 
 ## Acceptance
@@ -22,9 +24,11 @@ The opt-in headless benchmark gained a show-all switch and a zero-warmup-safe sa
 | Check | Result | Evidence |
 | --- | --- | --- |
 | 10k/100k explicit all-label request before repair | **FAIL reproduced** | Both culling variants: 956,918 shapes, 22,235,038 vertices, 69,009,807 indices; frame build 3.626 s / 3.731 s and CPU tessellation 2.594 s / 2.426 s. Single observation per variant. |
-| 10k/100k explicit all-label request after repair | **PASS, bounded overview** | One debug-profile frame per culling variant: 20,354 shapes, 94,773 vertices, 154,629 indices; frame update 768.4 ms / 776.3 ms and CPU tessellation 8.9 ms / 6.2 ms. The two route-culling variants draw identical output because the dense sample is chosen before that toggle. |
-| Retained Clinton case with explicit all-label request | **PASS, bounded overview** | 2,813 entities / 6,173 relationships; both variants render 5,982 shapes, 36,162 vertices and 64,881 indices. Single debug-profile sample per variant: frame update 148.0 ms / 131.0 ms and CPU tessellation 2.8 ms / 2.9 ms. The report stores only aggregate counts/timings and the case SHA-256; no case content is included. |
-| Retained Clinton topology regressions | **PASS** | `clinton_case_topology` with the local case path: 2 passed. The production analysis pane represents 1,315 records across 48 groups / 47 contact pairs; sampled crossings fall 23→3. Its 20-sample median frame is 85.8 ms with the topology view shown and 81.7 ms without it. |
+| 10k/100k explicit all-label request after repair | **PASS, bounded overview** | One debug-profile frame per culling variant: 20,354 shapes, 94,773 vertices, 154,629 indices; frame update 779.2 ms / 753.5 ms and CPU tessellation 6.8 ms / 6.0 ms. The two route-culling variants draw identical output because the dense sample is chosen before that toggle. |
+| Retained Clinton case with explicit all-label request | **PASS, bounded overview** | 2,813 entities / 6,173 relationships; both variants render 5,982 shapes, 36,162 vertices and 64,881 indices. Single debug-profile sample per variant: frame update 131.3 ms / 122.3 ms and CPU tessellation 3.1 ms / 2.9 ms. The report stores only aggregate counts/timings and the case SHA-256; no case content is included. |
+| 10k/100k whole-chart group focus before repair | **FAIL reproduced** | Both culling variants: 956,919 shapes and 22,235,354 vertices; frame build 4.615 s / 4.351 s and CPU tessellation 4.148 s / 3.102 s. Single sample per variant. |
+| 10k/100k whole-chart group focus after repair | **PASS, focused routes bounded** | Both variants render 20,459 shapes, 94,934 vertices and 154,965 indices; frame build 800.3 ms / 824.0 ms and CPU tessellation 9.2 ms / 6.0 ms. Focused and selected routes are sampled within the 24-route 1× budget. |
+| Retained Clinton topology regressions | **PASS** | `clinton_case_topology` with the local case path: 2 passed. The production analysis pane represents 1,315 records across 48 groups / 47 contact pairs; sampled crossings fall 23→3. Its 20-sample median frame is 99.4 ms with the topology view shown and 91.8 ms without it. |
 | Full Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`, exit 0: 122 passed, 0 failed, 3 ignored. |
 | Locked offline application check | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline`, exit 0. |
 | Rust formatting and whitespace | **PASS** | `cargo fmt --all` and `git diff --check`, exit 0. |
@@ -53,7 +57,20 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target \
   cargo test --locked --offline clinton_case_topology -- --ignored --nocapture
 ```
 
-Raw before/after and Clinton aggregate measurements: [`LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json`](artifacts/LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json), SHA-256 `1575f7c2bad6ee37dfa983844e370f83202b29815a9ba6bd83c02ed327be68cd`.
+Whole-chart group focus used the synthetic 10k/100k fixture with:
+
+```sh
+ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE=/tmp/arch-notebook-dense-10k.case.json \
+ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL='synthetic 10k/100k stress case; group focus' \
+ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS=1 \
+ARCH_NOTEBOOK_CHART_RENDER_BENCH_WARMUPS=0 \
+ARCH_NOTEBOOK_CHART_RENDER_BENCH_FOCUS_MODE=all-entities-group \
+CARGO_TARGET_DIR=/tmp/arch-notebook-target \
+  cargo test --locked --offline \
+  benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture
+```
+
+Raw before/after, Clinton, and large-group focus measurements: [`LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json`](artifacts/LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json), SHA-256 `0f29492314714b1e2fc7882c4f30e50d439bd5a825b74d36cba8723ae1b691a3`.
 
 ## Result and next action
 
