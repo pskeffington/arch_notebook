@@ -13,8 +13,9 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map::DefaultHasher},
     env, fs,
+    hash::{Hash, Hasher},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -963,6 +964,28 @@ struct CommunityInteraction {
     undirected_record_count: usize,
     distinct_endpoint_pair_count: usize,
     link_indices: Vec<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MostConnectedRankingEntry {
+    entity_id: Uuid,
+    entity_name: String,
+    count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MostConnectedCacheKey {
+    chart_id: Uuid,
+    graph_fingerprint: u64,
+    measure: MostConnectedMeasure,
+    relationship_filter: Option<String>,
+}
+
+#[derive(Clone)]
+struct MostConnectedAnalysisCache {
+    key: MostConnectedCacheKey,
+    relationship_types: Arc<Vec<String>>,
+    ranking: Arc<Vec<MostConnectedRankingEntry>>,
 }
 
 struct ChartVectorGeometry {
@@ -3052,6 +3075,7 @@ struct App {
     page: WorkspacePage,
     entity_sort: EntitySort,
     chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Vec<usize>)>,
+    most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
     most_connected_measure: MostConnectedMeasure,
     most_connected_relationship: Option<String>,
     linked_search_depth: u8,
@@ -3558,7 +3582,7 @@ enum ChartSearchScope {
     Relationships,
 }
 
-#[derive(Default, PartialEq, Clone, Copy)]
+#[derive(Debug, Default, PartialEq, Eq, Hash, Clone, Copy)]
 enum MostConnectedMeasure {
     #[default]
     ConnectedEntities,
@@ -3776,6 +3800,7 @@ impl Default for App {
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
+            most_connected_analysis_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -5564,6 +5589,106 @@ impl App {
         self.clear_path_result();
     }
 
+    fn most_connected_analysis(&mut self) -> MostConnectedAnalysisCache {
+        let graph_fingerprint = most_connected_graph_fingerprint(&self.case);
+        let relationship_filter_is_valid = |labels: &[String], filter: &str| {
+            labels
+                .iter()
+                .any(|label| label.eq_ignore_ascii_case(filter))
+        };
+
+        if let Some(filter) = self.most_connected_relationship.as_deref()
+            && let Some(cache) = self.most_connected_analysis_cache.as_ref()
+            && cache.key.chart_id == self.case.active_chart_id
+            && cache.key.graph_fingerprint == graph_fingerprint
+            && !relationship_filter_is_valid(&cache.relationship_types, filter)
+        {
+            self.most_connected_relationship = None;
+        }
+
+        let key = MostConnectedCacheKey {
+            chart_id: self.case.active_chart_id,
+            graph_fingerprint,
+            measure: self.most_connected_measure,
+            relationship_filter: self.most_connected_relationship.clone(),
+        };
+        if let Some(cache) = self
+            .most_connected_analysis_cache
+            .as_ref()
+            .filter(|cache| cache.key == key)
+        {
+            return cache.clone();
+        }
+
+        let mut labels: Vec<String> = self
+            .case
+            .links
+            .iter()
+            .map(|link| link.label.clone())
+            .collect();
+        labels.sort_by_key(|label| label.to_lowercase());
+        labels.dedup_by(|first, second| first.eq_ignore_ascii_case(second));
+        if self
+            .most_connected_relationship
+            .as_deref()
+            .is_some_and(|filter| !relationship_filter_is_valid(&labels, filter))
+        {
+            self.most_connected_relationship = None;
+        }
+
+        let key = MostConnectedCacheKey {
+            chart_id: self.case.active_chart_id,
+            graph_fingerprint,
+            measure: self.most_connected_measure,
+            relationship_filter: self.most_connected_relationship.clone(),
+        };
+        if let Some(cache) = self
+            .most_connected_analysis_cache
+            .as_ref()
+            .filter(|cache| cache.key == key)
+        {
+            return cache.clone();
+        }
+
+        let counts =
+            most_connected_counts(&self.case, key.measure, key.relationship_filter.as_deref());
+        let mut ranking: Vec<_> = self
+            .case
+            .entities
+            .iter()
+            .filter_map(|entity| {
+                let count = counts.get(&entity.id).copied().unwrap_or_default();
+                (count > 0).then(|| {
+                    (
+                        entity.id,
+                        entity.name.clone(),
+                        entity.name.to_lowercase(),
+                        count,
+                    )
+                })
+            })
+            .collect();
+        ranking.sort_by(|left, right| right.3.cmp(&left.3).then_with(|| left.2.cmp(&right.2)));
+        ranking.truncate(10);
+        let ranking = ranking
+            .into_iter()
+            .map(
+                |(entity_id, entity_name, _, count)| MostConnectedRankingEntry {
+                    entity_id,
+                    entity_name,
+                    count,
+                },
+            )
+            .collect();
+        let cache = MostConnectedAnalysisCache {
+            key,
+            relationship_types: Arc::new(labels),
+            ranking: Arc::new(ranking),
+        };
+        self.most_connected_analysis_cache = Some(cache.clone());
+        cache
+    }
+
     fn automation_context(case: CaseFile, case_path: &str) -> Self {
         let mut case = case;
         normalize_chart_viewports(&mut case);
@@ -5650,6 +5775,7 @@ impl App {
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
+            most_connected_analysis_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -16634,6 +16760,24 @@ fn most_connected_counts(
         }
     }
     counts
+}
+
+fn most_connected_graph_fingerprint(case: &CaseFile) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    case.active_chart_id.hash(&mut hasher);
+    case.entities.len().hash(&mut hasher);
+    for entity in &case.entities {
+        entity.id.hash(&mut hasher);
+        entity.name.hash(&mut hasher);
+    }
+    case.links.len().hash(&mut hasher);
+    for link in &case.links {
+        link.from.hash(&mut hasher);
+        link.to.hash(&mut hasher);
+        link.label.hash(&mut hasher);
+        link.directed.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 fn analysis_filter_visible_chars(pane_width: f32) -> usize {
@@ -29079,16 +29223,10 @@ impl eframe::App for App {
                             .id_salt("most_connected_section")
                             .default_open(true)
                             .show(ui, |ui| {
-                        let mut relationship_types: Vec<String> = self.case.links.iter().map(|link| link.label.clone()).collect();
-                        relationship_types.sort_by_key(|label| label.to_lowercase());
-                        relationship_types.dedup_by(|first, second| first.eq_ignore_ascii_case(second));
-                        if self.most_connected_relationship.as_ref().is_some_and(|selected| {
-                            relationship_types
-                                .iter()
-                                .all(|label| !label.eq_ignore_ascii_case(selected))
-                        }) {
-                            self.most_connected_relationship = None;
-                        }
+                        let mut ranking_summary = self.most_connected_analysis();
+                        let relationship_types = Arc::clone(&ranking_summary.relationship_types);
+                        let previous_measure = self.most_connected_measure;
+                        let previous_relationship = self.most_connected_relationship.clone();
                         ui.label("Rank by");
                         egui::ComboBox::from_id_salt("most_connected_measure")
                             .selected_text(match self.most_connected_measure {
@@ -29144,7 +29282,7 @@ impl eframe::App for App {
                                         None,
                                         "Any relationship",
                                     );
-                                    for relationship_type in &relationship_types {
+                                    for relationship_type in relationship_types.iter() {
                                         ui.selectable_value(
                                             &mut self.most_connected_relationship,
                                             Some(relationship_type.clone()),
@@ -29188,31 +29326,12 @@ impl eframe::App for App {
                             )
                             .wrap());
                         }
-                        let ranking_counts = most_connected_counts(
-                            &self.case,
-                            self.most_connected_measure,
-                            self.most_connected_relationship.as_deref(),
-                        );
-                        let mut degrees: Vec<_> = self
-                            .case
-                            .entities
-                            .iter()
-                            .map(|entity| {
-                                (
-                                    entity,
-                                    ranking_counts.get(&entity.id).copied().unwrap_or_default(),
-                                )
-                            })
-                            .collect();
-                        degrees.sort_by(|(first, first_count), (second, second_count)| {
-                            second_count.cmp(first_count).then_with(|| {
-                                first
-                                    .name
-                                    .to_lowercase()
-                                    .cmp(&second.name.to_lowercase())
-                            })
-                        });
-                        degrees.retain(|(_, count)| *count > 0);
+                        if self.most_connected_measure != previous_measure
+                            || self.most_connected_relationship != previous_relationship
+                        {
+                            ranking_summary = self.most_connected_analysis();
+                        }
+                        let degrees = Arc::clone(&ranking_summary.ranking);
                         let mut requested_contact_map = None;
                         if degrees.is_empty() {
                             ui.label(
@@ -29223,9 +29342,9 @@ impl eframe::App for App {
                                 .color(muted),
                             );
                         }
-                        for (rank, (entity, count)) in degrees.iter().take(5).enumerate() {
+                        for (rank, entity) in degrees.iter().take(5).enumerate() {
                             ui.horizontal(|ui| {
-                                let label = format!("{:02}  {}", rank + 1, entity.name);
+                                let label = format!("{:02}  {}", rank + 1, entity.entity_name);
                                 let label_width = (ui.available_width() - 112.0).max(48.0);
                                 let label_response = ui
                                     .add_sized(
@@ -29235,7 +29354,7 @@ impl eframe::App for App {
                                         ),
                                         egui::Button::new(label.clone())
                                             .selected(
-                                                self.selected_entities.contains(&entity.id),
+                                                self.selected_entities.contains(&entity.entity_id),
                                             )
                                             .truncate(),
                                     )
@@ -29243,10 +29362,10 @@ impl eframe::App for App {
                                 let mut map_contacts = false;
                                 if label_response.clicked() {
                                     self.selected_entities.clear();
-                                    self.selected_entities.insert(entity.id);
-                                    self.selected = Some(entity.id);
+                                    self.selected_entities.insert(entity.entity_id);
+                                    self.selected = Some(entity.entity_id);
                                     self.selected_link = None;
-                                    self.chart_focus = Some(entity.id);
+                                    self.chart_focus = Some(entity.entity_id);
                                     self.chart_focus_group = None;
                                     self.page = WorkspacePage::Chart;
                                     self.show_timeline = false;
@@ -29254,12 +29373,12 @@ impl eframe::App for App {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        ui.label(count.to_string());
+                                        ui.label(entity.count.to_string());
                                         if ui
                                             .add_enabled(!topology_analysis_running, egui::Button::new("Map contacts"))
                                             .on_hover_text(format!(
                                                 "Build nearest-hop contact groups and proxy summaries from {}, then open the chart topology view.",
-                                                entity.name
+                                                entity.entity_name
                                             ))
                                             .clicked()
                                         {
@@ -29268,7 +29387,7 @@ impl eframe::App for App {
                                     },
                                 );
                                 if map_contacts {
-                                    requested_contact_map = Some(entity.id);
+                                    requested_contact_map = Some(entity.entity_id);
                                 }
                             });
                         }
@@ -29282,7 +29401,7 @@ impl eframe::App for App {
                             let top_entities: Vec<Uuid> = degrees
                                 .iter()
                                 .take(10)
-                                .map(|(entity, _)| entity.id)
+                                .map(|entity| entity.entity_id)
                                 .collect();
                             self.chart_fit_entities = Some(top_entities.clone());
                             self.chart_fit_path = None;
@@ -50987,6 +51106,7 @@ mod tests {
         let mut primitive_counts = [0usize; 2];
         let mut mesh_vertex_counts = [0usize; 2];
         let mut mesh_index_counts = [0usize; 2];
+        let mut first_frame_update_ns = [0u128; 2];
 
         for sample in 0..warmup_runs + iterations {
             let variant_order = if sample % 2 == 0 { [0, 1] } else { [1, 0] };
@@ -51013,6 +51133,9 @@ mod tests {
                     },
                 );
                 let update_elapsed = update_started.elapsed().as_nanos();
+                if sample == 0 {
+                    first_frame_update_ns[variant_index] = update_elapsed;
+                }
                 let current_shape_count = output.shapes.len();
 
                 let tessellation_started = Instant::now();
@@ -51081,6 +51204,7 @@ mod tests {
                     "focus_mode": focus_mode,
                     "warmup_runs": warmup_runs,
                     "iterations": iterations,
+                    "first_frame_update_ns": first_frame_update_ns[variant_index],
                     "draw_output": {
                         "clipped_shapes": shape_counts[variant_index],
                         "tessellated_primitives": primitive_counts[variant_index],
@@ -52198,6 +52322,90 @@ mod tests {
         assert_eq!(truncated_unicode_label.chars().count(), 21);
         assert!(truncated_unicode_label.ends_with('…'));
         assert!(unicode_label.starts_with(truncated_unicode_label.trim_end_matches('…')));
+    }
+
+    #[test]
+    fn most_connected_analysis_cache_reuses_and_invalidates_on_graph_edits() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/most-connected-cache.case.json");
+
+        let first = app.most_connected_analysis();
+        let repeated = app.most_connected_analysis();
+        assert!(std::sync::Arc::ptr_eq(&first.ranking, &repeated.ranking));
+        assert!(std::sync::Arc::ptr_eq(
+            &first.relationship_types,
+            &repeated.relationship_types
+        ));
+        assert!(!first.ranking.is_empty());
+
+        app.most_connected_measure = super::MostConnectedMeasure::LinkRecords;
+        let record_ranking = app.most_connected_analysis();
+        assert_eq!(
+            record_ranking.key.measure,
+            super::MostConnectedMeasure::LinkRecords
+        );
+        assert!(!std::sync::Arc::ptr_eq(
+            &first.ranking,
+            &record_ranking.ranking
+        ));
+        let expected_counts =
+            super::most_connected_counts(&app.case, super::MostConnectedMeasure::LinkRecords, None);
+        for entry in record_ranking.ranking.iter() {
+            assert_eq!(expected_counts.get(&entry.entity_id), Some(&entry.count));
+        }
+        app.most_connected_measure = super::MostConnectedMeasure::ConnectedEntities;
+
+        let top_entity_id = first.ranking[0].entity_id;
+        let entity = app
+            .case
+            .entities
+            .iter_mut()
+            .find(|entity| entity.id == top_entity_id)
+            .expect("cached top entity remains in the chart");
+        entity.name = "Renamed cached entity".into();
+        let renamed = app.most_connected_analysis();
+        assert!(!std::sync::Arc::ptr_eq(&first.ranking, &renamed.ranking));
+        assert!(renamed.ranking.iter().any(|entry| {
+            entry.entity_id == top_entity_id && entry.entity_name == "Renamed cached entity"
+        }));
+
+        app.case.links[0].label = "New relationship label".into();
+        let relabeled = app.most_connected_analysis();
+        assert!(!std::sync::Arc::ptr_eq(
+            &renamed.relationship_types,
+            &relabeled.relationship_types
+        ));
+        assert!(
+            relabeled
+                .relationship_types
+                .iter()
+                .any(|label| label == "New relationship label")
+        );
+
+        app.most_connected_measure = super::MostConnectedMeasure::IncomingLinks;
+        let incoming = app.most_connected_analysis();
+        let previous_fingerprint = incoming.key.graph_fingerprint;
+        app.case.links[0].directed = !app.case.links[0].directed;
+        let direction_changed = app.most_connected_analysis();
+        assert_ne!(
+            previous_fingerprint,
+            direction_changed.key.graph_fingerprint
+        );
+        let expected_counts = super::most_connected_counts(
+            &app.case,
+            super::MostConnectedMeasure::IncomingLinks,
+            None,
+        );
+        for entry in direction_changed.ranking.iter() {
+            assert_eq!(expected_counts.get(&entry.entity_id), Some(&entry.count));
+        }
+
+        app.most_connected_relationship = Some("Removed relationship label".into());
+        let cleared = app.most_connected_analysis();
+        assert!(app.most_connected_relationship.is_none());
+        assert!(cleared.key.relationship_filter.is_none());
     }
 
     #[test]
