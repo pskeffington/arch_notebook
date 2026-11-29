@@ -3087,6 +3087,7 @@ struct App {
     layout_restore: Option<CommunityLayoutRestoreSnapshot>,
     link_sort: LinkSort,
     link_table_view: LinkTableView,
+    connections_pair_filter: Option<(Uuid, Uuid)>,
     data_query: String,
     data_source_filter: Option<String>,
     connections_for_selected: bool,
@@ -3813,6 +3814,7 @@ impl Default for App {
             layout_restore: None,
             link_sort: LinkSort::Date,
             link_table_view: LinkTableView::Connections,
+            connections_pair_filter: None,
             data_query: String::new(),
             data_source_filter: None,
             connections_for_selected: false,
@@ -5789,6 +5791,7 @@ impl App {
             layout_restore: None,
             link_sort: LinkSort::Date,
             link_table_view: LinkTableView::Connections,
+            connections_pair_filter: None,
             data_query: String::new(),
             data_source_filter: None,
             connections_for_selected: false,
@@ -26787,10 +26790,25 @@ impl eframe::App for App {
                                         return false;
                                     }
                                 }
+                                if let Some((first, second)) = self.connections_pair_filter
+                                    && !((link.from == first && link.to == second)
+                                        || (link.from == second && link.to == first))
+                                {
+                                    return false;
+                                }
                                 link_matches_search(link, &entity_search_index, &data_search_terms)
                             });
                             indices.sort_by(|a,b|{let a=&self.case.links[*a];let b=&self.case.links[*b];let from=|link:&Link|entity_names.get(&link.from).map(|(name,_)|name.to_lowercase()).unwrap_or_default();let to=|link:&Link|entity_names.get(&link.to).map(|(name,_)|name.to_lowercase()).unwrap_or_default();match self.link_sort {LinkSort::RecordId=>a.connection_id.to_lowercase().cmp(&b.connection_id.to_lowercase()),LinkSort::Source=>from(a).cmp(&from(b)),LinkSort::Date=>a.date.cmp(&b.date),LinkSort::Relationship=>a.label.to_lowercase().cmp(&b.label.to_lowercase()),LinkSort::Target=>to(a).cmp(&to(b)),LinkSort::Confidence=>b.confidence.cmp(&a.confidence),LinkSort::SourceReference=>a.source_reference.to_lowercase().cmp(&b.source_reference.to_lowercase())}.then_with(||a.connection_id.cmp(&b.connection_id)).then_with(||a.from.cmp(&b.from)).then_with(||a.to.cmp(&b.to))});
                             ui.horizontal(|ui|{ui.label(format!("{} link records",indices.len()));if let Some(id)=scoped_to{if let Some(entity)=self.case.entities.iter().find(|entity|entity.id==id){ui.label(format!("Connected to {} · {}",entity.name,entity.kind));}}ui.label("Select a row to inspect; use View on chart to locate its endpoints.");});
+                            if self.connections_pair_filter.is_some() {
+                                ui.horizontal(|ui| {
+                                    ui.label("Filtered to one entity-pair connection.");
+                                    if ui.small_button("Clear pair filter").clicked() {
+                                        self.connections_pair_filter = None;
+                                        self.link_table_view = LinkTableView::Connections;
+                                    }
+                                });
+                            }
                             ui.horizontal(|ui|{ui.selectable_value(&mut self.link_table_view,LinkTableView::Connections,"Connections");ui.selectable_value(&mut self.link_table_view,LinkTableView::LinkRecords,"Link records");});
                             if self.link_table_view==LinkTableView::Connections{
                                 let mut groups=grouped_connections(&self.case.entities,&self.case.links,&indices);
@@ -26809,31 +26827,164 @@ impl eframe::App for App {
                                     };
                                     comparison.then_with(||a.first.cmp(&b.first)).then_with(||a.second.cmp(&b.second))
                                 });
-                                egui::ScrollArea::both().auto_shrink([false,false]).show(ui,|ui|{
-                                    egui::Grid::new("connections_table").striped(true).min_col_width(96.0).show(ui,|ui|{
-                                        for heading in ["CONNECTION · ENTITY PAIR","LINK RECORDS","RELATIONSHIP TYPES"]{ui.label(egui::RichText::new(heading).small().strong().color(cyan));}ui.end_row();
-                                        for group in &groups{
-                                            let first=entity_names.get(&group.first).map(|(name,kind)|format!("{name} · {kind}")).unwrap_or_else(||"(missing entity)".into());
-                                            let second=entity_names.get(&group.second).map(|(name,kind)|format!("{name} · {kind}")).unwrap_or_else(||"(missing entity)".into());
-                                            let mut relationships:Vec<String>=group.link_indices.iter().filter_map(|index|self.case.links.get(*index).map(|link|link.label.clone())).collect();relationships.sort_by_key(|label|label.to_lowercase());relationships.dedup_by(|a,b|a.eq_ignore_ascii_case(b));
-                                            egui::CollapsingHeader::new(format!("{first}  ↔  {second}")).id_salt((group.first,group.second)).show(ui,|ui|{
-                                                egui::Grid::new(("connection_records",group.first,group.second)).striped(true).show(ui,|ui|{
-                                                    for heading in ["RECORD ID","RELATIONSHIP","DATE","CONFIDENCE","DIRECTION","PROPERTIES","SOURCE REFERENCE","SOURCE NOTES","ANALYST NOTES","INGEST SOURCE"]{ui.label(egui::RichText::new(heading).small().strong().color(cyan));}ui.end_row();
-                                                    for index in &group.link_indices{if let Some(link)=self.case.links.get(*index){let selected=self.selected_link==Some(*index);let confidence=link.confidence.to_string();let ingest_source=link.ingest_source.as_deref().unwrap_or("Manual");let properties=format_sql_attributes(&link.attributes);let values=[if link.connection_id.is_empty(){"(no ID)"}else{&link.connection_id},&link.label,&link.date,&confidence,if link.directed{"Directed →"}else{"Undirected ↔"},&properties,&link.source_reference,&link.source_notes,&link.notes,ingest_source];let mut clicked=false;for value in values{if ui.selectable_label(selected,value).clicked(){clicked=true;}}if clicked{self.selected_link=Some(*index);self.selected=None;self.chart_focus=None;self.chart_focus_link=None;}ui.end_row();}}
-                                                });
+                                egui::ScrollArea::both().auto_shrink([false, false]).show_rows(
+                                    ui,
+                                    34.0,
+                                    groups.len(),
+                                    |ui, visible_rows| {
+                                        egui::Grid::new("connections_table")
+                                            .striped(true)
+                                            .min_col_width(96.0)
+                                            .show(ui, |ui| {
+                                                for heading in [
+                                                    "CONNECTION · ENTITY PAIR",
+                                                    "LINK RECORDS",
+                                                    "RELATIONSHIP TYPES",
+                                                ] {
+                                                    ui.label(
+                                                        egui::RichText::new(heading)
+                                                            .small()
+                                                            .strong()
+                                                            .color(cyan),
+                                                    );
+                                                }
+                                                ui.end_row();
+                                                for row in visible_rows {
+                                                    let Some(group) = groups.get(row) else {
+                                                        continue;
+                                                    };
+                                                    let first = entity_names
+                                                        .get(&group.first)
+                                                        .map(|(name, kind)| {
+                                                            format!("{name} · {kind}")
+                                                        })
+                                                        .unwrap_or_else(|| "(missing entity)".into());
+                                                    let second = entity_names
+                                                        .get(&group.second)
+                                                        .map(|(name, kind)| {
+                                                            format!("{name} · {kind}")
+                                                        })
+                                                        .unwrap_or_else(|| "(missing entity)".into());
+                                                    let mut relationships: Vec<String> = group
+                                                        .link_indices
+                                                        .iter()
+                                                        .filter_map(|index| {
+                                                            self.case.links.get(*index)
+                                                        })
+                                                        .map(|link| link.label.clone())
+                                                        .collect();
+                                                    relationships.sort_by_key(|label| {
+                                                        label.to_lowercase()
+                                                    });
+                                                    relationships.dedup_by(|a, b| {
+                                                        a.eq_ignore_ascii_case(b)
+                                                    });
+                                                    let relationship_summary = relationships
+                                                        .iter()
+                                                        .take(4)
+                                                        .cloned()
+                                                        .chain((relationships.len() > 4).then(|| {
+                                                            format!(
+                                                                "+{} more",
+                                                                relationships.len() - 4
+                                                            )
+                                                        }))
+                                                        .collect::<Vec<_>>()
+                                                        .join(" · ");
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(format!("{first}  ↔  {second}"));
+                                                        if ui
+                                                            .small_button(format!(
+                                                                "View {} records",
+                                                                group.link_indices.len()
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            self.connections_pair_filter =
+                                                                Some((group.first, group.second));
+                                                            self.link_table_view =
+                                                                LinkTableView::LinkRecords;
+                                                            self.selected_link =
+                                                                group.link_indices.first().copied();
+                                                        }
+                                                    });
+                                                    ui.label(group.link_indices.len().to_string());
+                                                    ui.label(relationship_summary)
+                                                        .on_hover_text(relationships.join(" · "));
+                                                    ui.end_row();
+                                                }
                                             });
-                                            ui.label(group.link_indices.len().to_string());ui.label(relationships.join(" · "));ui.end_row();
-                                        }
-                                    });
-                                });
+                                    },
+                                );
                                 return;
                             }
-                            egui::ScrollArea::both().auto_shrink([false,false]).show(ui,|ui|{
+                            egui::ScrollArea::both().auto_shrink([false,false]).show_rows(
+                                ui,
+                                28.0,
+                                indices.len(),
+                                |ui, visible_rows| {
                                 egui::Grid::new("links_table").striped(true).min_col_width(72.0).show(ui,|ui|{
                                     for h in ["RECORD ID","SOURCE ENTITY","RELATIONSHIP","TARGET ENTITY","DATE","CONFIDENCE","DIRECTION","PROPERTIES","SOURCE REFERENCE","SOURCE NOTES","ANALYST NOTES","INGEST SOURCE"] {ui.label(egui::RichText::new(h).small().strong().color(cyan));}ui.end_row();
-                                    for i in indices {let link=&self.case.links[i];let from_label=entity_names.get(&link.from).map(|(name,kind)|format!("{name} · {kind}")).unwrap_or_else(||"(missing)".into());let to_label=entity_names.get(&link.to).map(|(name,kind)|format!("{name} · {kind}")).unwrap_or_else(||"(missing)".into());let selected=self.selected_link==Some(i);let id_label=if link.connection_id.is_empty(){"(no ID)"}else{&link.connection_id};let cells=[id_label.to_owned(),from_label,link.label.clone(),to_label,link.date.clone(),link.confidence.to_string(),if link.directed{"Directed →".into()}else{"Undirected ↔".into()},format_sql_attributes(&link.attributes),link.source_reference.clone(),link.source_notes.clone(),link.notes.clone(),link.ingest_source.clone().unwrap_or_else(||"Manual".into())];let mut row_clicked=false;for (column,value) in cells.iter().enumerate(){let response=ui.selectable_label(selected,value);if response.clicked(){row_clicked=true;}if column==9&&!link.source_notes.is_empty(){response.on_hover_text(&link.source_notes);}else if column==10&&!link.notes.is_empty(){response.on_hover_text(&link.notes);}else if column==11&&link.ingest_source.is_some(){response.on_hover_text(link.ingest_source.as_deref().unwrap_or_default());}}if row_clicked{self.selected_link=Some(i);self.selected=None;self.chart_focus=None;self.chart_focus_link=None;}ui.end_row();}
+                                    for row in visible_rows {
+                                        let Some(&i) = indices.get(row) else { continue };
+                                        let link = &self.case.links[i];
+                                        let from_label = entity_names
+                                            .get(&link.from)
+                                            .map(|(name, kind)| format!("{name} · {kind}"))
+                                            .unwrap_or_else(|| "(missing)".into());
+                                        let to_label = entity_names
+                                            .get(&link.to)
+                                            .map(|(name, kind)| format!("{name} · {kind}"))
+                                            .unwrap_or_else(|| "(missing)".into());
+                                        let selected = self.selected_link == Some(i);
+                                        let id_label = if link.connection_id.is_empty() {
+                                            "(no ID)"
+                                        } else {
+                                            &link.connection_id
+                                        };
+                                        let cells = [
+                                            id_label.to_owned(),
+                                            from_label,
+                                            link.label.clone(),
+                                            to_label,
+                                            link.date.clone(),
+                                            link.confidence.to_string(),
+                                            if link.directed {
+                                                "Directed →".into()
+                                            } else {
+                                                "Undirected ↔".into()
+                                            },
+                                            format_sql_attributes(&link.attributes),
+                                            link.source_reference.clone(),
+                                            link.source_notes.clone(),
+                                            link.notes.clone(),
+                                            link.ingest_source
+                                                .clone()
+                                                .unwrap_or_else(|| "Manual".into()),
+                                        ];
+                                        let mut row_clicked = false;
+                                        for value in &cells {
+                                            let response = ui
+                                                .add_sized(
+                                                    [140.0, 22.0],
+                                                    egui::Button::new(value)
+                                                        .selected(selected)
+                                                        .truncate(),
+                                                )
+                                                .on_hover_text(value);
+                                            row_clicked |= response.clicked();
+                                        }
+                                        if row_clicked {
+                                            self.selected_link = Some(i);
+                                            self.selected = None;
+                                            self.chart_focus = None;
+                                            self.chart_focus_link = None;
+                                        }
+                                        ui.end_row();
+                                    }
                                 });
-                            });
+                                }
+                            );
                             return;
                         }
                         let (rect, mut response)=ui.allocate_exact_size(egui::vec2(canvas_w,avail.y),egui::Sense::click_and_drag());
@@ -34219,7 +34370,7 @@ fn link_matches_search(
     terms: &[String],
 ) -> bool {
     if terms.is_empty() {
-        return false;
+        return true;
     }
     chart_search_text_matches(&link_search_text_indexed(link, entity_search_index), &terms)
 }
@@ -56330,6 +56481,158 @@ mod tests {
         assert!(find_headless_text_point(&connections_ui, "chart.csv").is_some());
         assert_eq!(app.import_path, "sample.csv");
         assert_eq!(app.export_path, "chart.csv");
+    }
+
+    #[test]
+    fn link_record_table_virtualizes_dense_import_rows_and_reaches_tail() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture parses");
+        let template = case
+            .links
+            .first()
+            .expect("fixture has a relationship")
+            .clone();
+        case.links = (0..10_000)
+            .map(|index| {
+                let mut link = template.clone();
+                link.connection_id = format!("STRESS-{index:05}");
+                link
+            })
+            .collect();
+
+        let mut app = App::automation_context(case, "/tmp/link-record-virtualization.case.json");
+        app.page = super::WorkspacePage::Data;
+        app.data_mode = super::DataMode::Relationships;
+        app.link_table_view = super::LinkTableView::LinkRecords;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let first = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(
+            collect_headless_texts(&first)
+                .iter()
+                .any(|text| text.contains("10000 link records")),
+            "record count should remain visible; rendered text: {:?}",
+            collect_headless_texts(&first)
+        );
+        let first_rows = collect_headless_texts(&first)
+            .iter()
+            .filter(|text| text.starts_with("STRESS-"))
+            .count();
+        assert!(
+            first_rows > 0 && first_rows < 100,
+            "only viewport rows should paint; got {first_rows}"
+        );
+
+        let mut tail = Vec::new();
+        for step in 0..32 {
+            tail = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                (step + 1) as f64 / 60.0,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(900.0, 700.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -20_000.0),
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                egui::vec2(1440.0, 900.0),
+            );
+            if find_headless_text_point(&tail, "STRESS-09999").is_some() {
+                break;
+            }
+        }
+        assert!(
+            find_headless_text_point(&tail, "STRESS-09999").is_some(),
+            "virtualized Link records must scroll to the last of 10,000 imported records; visible IDs: {:?}",
+            collect_headless_texts(&tail)
+                .into_iter()
+                .filter(|text| text.starts_with("STRESS-"))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn connections_overview_virtualizes_pairs_and_opens_pair_records() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture parses");
+        let entity_template = case.entities[0].clone();
+        let link_template = case.links[0].clone();
+        case.entities = (0..4_000)
+            .map(|index| Entity {
+                id: Uuid::from_u128(920_000 + index as u128),
+                name: format!("Stress Entity {index:05}"),
+                ..entity_template.clone()
+            })
+            .collect();
+        case.links = (0..2_000)
+            .map(|index| super::Link {
+                from: case.entities[index * 2].id,
+                to: case.entities[index * 2 + 1].id,
+                connection_id: format!("PAIR-{index:05}"),
+                ..link_template.clone()
+            })
+            .collect();
+
+        let mut app =
+            App::automation_context(case, "/tmp/connections-overview-virtualization.case.json");
+        app.page = super::WorkspacePage::Data;
+        app.data_mode = super::DataMode::Relationships;
+        app.link_table_view = super::LinkTableView::Connections;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let overview = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let overview_text = collect_headless_texts(&overview);
+        assert!(
+            overview_text
+                .iter()
+                .any(|text| text.contains("2000 link records"))
+        );
+        assert!(
+            overview_text
+                .iter()
+                .any(|text| text.contains("2000 entity-pair connections"))
+        );
+        let visible_pairs = overview_text
+            .iter()
+            .filter(|text| text.starts_with("View 1 records"))
+            .count();
+        assert!(
+            visible_pairs > 0 && visible_pairs < 100,
+            "only viewport connection pairs should be built; got {visible_pairs}"
+        );
+
+        assert!(find_headless_text_point(&overview, "View 1 records").is_some());
+        let mut click_time = 1.0 / 60.0;
+        let _ = click_headless_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut click_time,
+            "View 1 records",
+        );
+        assert!(matches!(
+            app.link_table_view,
+            super::LinkTableView::LinkRecords
+        ));
+        assert!(app.connections_pair_filter.is_some());
+        let pair_records = render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            click_time + 1.0 / 60.0,
+            Vec::new(),
+        );
+        assert!(
+            collect_headless_texts(&pair_records)
+                .iter()
+                .any(|text| text.contains("1 link records"))
+        );
+        assert!(find_headless_text_point(&pair_records, "Clear pair filter").is_some());
     }
 
     #[test]
