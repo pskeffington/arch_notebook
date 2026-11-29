@@ -30398,19 +30398,26 @@ impl eframe::App for App {
                         if ui.button("Analyze path").clicked() {
                             self.analyze_path();
                         }
-                        ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut self.saved_path_name)
-                                .hint_text("Name this investigation path")
-                                .desired_width(190.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.saved_path_name)
+                            .hint_text("Name this investigation path")
+                            .desired_width(content_width));
+                        ui.horizontal_wrapped(|ui| {
                             if ui.button("Save path").clicked() {
                                 self.save_current_path(&self.saved_path_name.clone());
                             }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("Package file");
-                            ui.add(egui::TextEdit::singleline(&mut self.saved_path_package_path).hint_text("JSON path used by import and export").desired_width(210.0));
-                            ui.add(egui::TextEdit::singleline(&mut self.saved_path_import_name).hint_text("Imported name (optional)").desired_width(160.0));
-                            if ui.button("Import path").clicked() { self.import_saved_path_package(); }
+                        ui.label("Package file");
+                        ui.add(egui::TextEdit::singleline(&mut self.saved_path_package_path)
+                            .hint_text("Path to JSON package")
+                            .desired_width(content_width));
+                        ui.label("Imported name (optional)");
+                        ui.add(egui::TextEdit::singleline(&mut self.saved_path_import_name)
+                            .hint_text("Name override")
+                            .desired_width(content_width));
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Import path").clicked() {
+                                self.import_saved_path_package();
+                            }
                         });
                         if !self.case.saved_paths.is_empty() {
                             egui::CollapsingHeader::new(format!("Saved investigation paths · {}", self.case.saved_paths.len()))
@@ -51953,6 +51960,49 @@ mod tests {
             .filter(|text| text.as_str() == narrow_unicode_label)
             .count();
         assert!(narrow_full_label_occurrences >= 2);
+    }
+
+    #[test]
+    fn headless_saved_path_package_controls_fit_narrow_analysis_pane() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/headless-path-package.case.json");
+        app.analysis_pane_width = 240.0;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            0.0,
+            Vec::new(),
+            egui::vec2(1_440.0, 1_600.0),
+        );
+
+        let package_label = find_headless_text_rect(&shapes, "Package file")
+            .expect("package path label remains visible");
+        let package_path = find_headless_text_rect(&shapes, "Path to JSON package")
+            .expect("package path input hint remains visible");
+        let imported_name = find_headless_text_rect(&shapes, "Imported name (optional)")
+            .expect("optional imported name label remains visible");
+        let import_button =
+            find_headless_text_rect(&shapes, "Import path").expect("import button remains visible");
+
+        for label in [
+            "Package file",
+            "Path to JSON package",
+            "Imported name (optional)",
+            "Import path",
+        ] {
+            assert!(
+                headless_text_fits_clip(&shapes, label),
+                "clipped control: {label}"
+            );
+        }
+        assert!(package_path.min.y >= package_label.max.y);
+        assert!(imported_name.min.y > package_path.max.y);
+        assert!(import_button.min.y > imported_name.max.y);
     }
 
     #[test]
