@@ -985,6 +985,34 @@ struct CommunityLayoutRestoreSnapshot {
     entities: Vec<(Uuid, f32, f32, bool)>,
 }
 
+struct ProximityAnalysisWorkerResult {
+    chart_id: Uuid,
+    origin: Uuid,
+    entity_snapshot: Vec<(Uuid, String)>,
+    link_snapshot: Vec<(Uuid, Uuid, bool)>,
+    analysis: proximity::Analysis,
+}
+
+fn proximity_analysis_snapshot_matches(
+    chart_id: Uuid,
+    active_chart_id: Uuid,
+    entities: &[Entity],
+    links: &[Link],
+    result: &ProximityAnalysisWorkerResult,
+) -> bool {
+    chart_id == active_chart_id
+        && entities.len() == result.entity_snapshot.len()
+        && entities
+            .iter()
+            .zip(&result.entity_snapshot)
+            .all(|(entity, (id, name))| entity.id == *id && entity.name == *name)
+        && links.len() == result.link_snapshot.len()
+        && links
+            .iter()
+            .zip(&result.link_snapshot)
+            .all(|(link, snapshot)| (link.from, link.to, link.directed) == *snapshot)
+}
+
 fn community_layout_snapshot_matches(
     active_chart_id: Uuid,
     entities: &[Entity],
@@ -2976,6 +3004,7 @@ struct App {
     selected_community_interaction: Option<(usize, usize)>,
     network_bridges: Option<std::sync::Arc<Vec<(Uuid, usize)>>>,
     network_proximity_analysis: Option<(Uuid, std::sync::Arc<proximity::Analysis>)>,
+    proximity_analysis_worker: Option<Receiver<ProximityAnalysisWorkerResult>>,
     selected_proximity_group: Option<usize>,
     selected_proximity_interaction: Option<(usize, usize)>,
     analysis_method_card: Option<(Uuid, NetworkAnalysisMethodCard)>,
@@ -3690,6 +3719,7 @@ impl Default for App {
             selected_community_interaction: None,
             network_bridges: None,
             network_proximity_analysis: None,
+            proximity_analysis_worker: None,
             selected_proximity_group: None,
             selected_proximity_interaction: None,
             analysis_method_card: None,
@@ -4693,6 +4723,87 @@ impl App {
         }
     }
 
+    fn start_proximity_analysis(&mut self, origin: Uuid) {
+        if self.proximity_analysis_worker.is_some() {
+            return;
+        }
+        let chart_id = self.case.active_chart_id;
+        let entity_snapshot: Vec<_> = self
+            .case
+            .entities
+            .iter()
+            .map(|entity| (entity.id, entity.name.clone()))
+            .collect();
+        let link_snapshot: Vec<_> = self
+            .case
+            .links
+            .iter()
+            .map(|link| (link.from, link.to, link.directed))
+            .collect();
+        let (sender, receiver) = mpsc::channel();
+        self.proximity_analysis_worker = Some(receiver);
+        self.selected_entities.clear();
+        self.selected_entities.insert(origin);
+        self.selected = Some(origin);
+        self.selected_link = None;
+        self.chart_focus = Some(origin);
+        self.chart_focus_group = None;
+        self.page = WorkspacePage::Chart;
+        self.show_timeline = false;
+        self.status = "GROUPED CONTACT TOPOLOGY RUNNING · CHART REMAINS RESPONSIVE".into();
+        thread::spawn(move || {
+            let analysis = proximity::analyze(
+                entity_snapshot
+                    .iter()
+                    .map(|(id, name)| (*id, name.as_str())),
+                link_snapshot.iter().copied(),
+                origin,
+            );
+            let _ = sender.send(ProximityAnalysisWorkerResult {
+                chart_id,
+                origin,
+                entity_snapshot,
+                link_snapshot,
+                analysis,
+            });
+        });
+    }
+
+    fn poll_proximity_analysis_worker(&mut self, ctx: &egui::Context) {
+        let result = self
+            .proximity_analysis_worker
+            .as_ref()
+            .map(Receiver::try_recv);
+        match result {
+            Some(Ok(result)) => {
+                self.proximity_analysis_worker = None;
+                if !proximity_analysis_snapshot_matches(
+                    result.chart_id,
+                    self.case.active_chart_id,
+                    &self.case.entities,
+                    &self.case.links,
+                    &result,
+                ) || self.selected != Some(result.origin)
+                {
+                    self.status =
+                        "TOPOLOGY RESULT DISCARDED · CHART OR SELECTION CHANGED WHILE ANALYZING"
+                            .into();
+                    return;
+                }
+                self.apply_proximity_analysis(result.origin, result.analysis);
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.proximity_analysis_worker = None;
+                self.status = "GROUPED CONTACT TOPOLOGY FAILED · WORKER STOPPED".into();
+            }
+            Some(Err(mpsc::TryRecvError::Empty)) => {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            None => {}
+        }
+    }
+
+    #[cfg(test)]
     fn map_entity_contacts(&mut self, origin: Uuid) {
         let analysis = proximity::analyze(
             self.case
@@ -4705,6 +4816,10 @@ impl App {
                 .map(|link| (link.from, link.to, link.directed)),
             origin,
         );
+        self.apply_proximity_analysis(origin, analysis);
+    }
+
+    fn apply_proximity_analysis(&mut self, origin: Uuid, analysis: proximity::Analysis) {
         self.network_proximity_analysis = Some((origin, std::sync::Arc::new(analysis)));
         self.selected_proximity_group = None;
         self.selected_proximity_interaction = None;
@@ -4881,6 +4996,7 @@ impl App {
             return;
         };
         self.sql_validation_preview = None;
+        self.proximity_analysis_worker = None;
         self.sql_seed_page_offset = 0;
         self.sync_active_chart_viewport();
         let target = self.case.chart_tabs.remove(position);
@@ -5131,6 +5247,7 @@ impl App {
     }
 
     fn reset_case_transient_analysis(&mut self) {
+        self.proximity_analysis_worker = None;
         if let Some(cancel) = &self.import_inspection_cancel {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -5485,6 +5602,7 @@ impl App {
             selected_community_interaction: None,
             network_bridges: None,
             network_proximity_analysis: None,
+            proximity_analysis_worker: None,
             selected_proximity_group: None,
             selected_proximity_interaction: None,
             analysis_method_card: None,
@@ -20464,6 +20582,7 @@ fn path_record_exclusion_reason(
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll_community_layout_worker(ctx);
+        self.poll_proximity_analysis_worker(ctx);
         self.poll_external_case_update();
         if ctx.input(|input| input.viewport().close_requested())
             && (self.automation_worker.is_some()
@@ -21332,6 +21451,7 @@ impl eframe::App for App {
         let community_analysis = self.community_analysis.clone();
         let network_bridges = self.network_bridges.clone();
         let network_proximity_analysis = self.network_proximity_analysis.clone();
+        let topology_analysis_running = self.proximity_analysis_worker.is_some();
         let analysis_method_card = self.analysis_method_card.clone();
         let bg = egui::Color32::from_rgb(12, 19, 27);
         let panel = egui::Color32::from_rgb(18, 28, 39);
@@ -29135,7 +29255,7 @@ impl eframe::App for App {
                                     |ui| {
                                         ui.label(count.to_string());
                                         if ui
-                                            .small_button("Map contacts")
+                                            .add_enabled(!topology_analysis_running, egui::Button::new("Map contacts"))
                                             .on_hover_text(format!(
                                                 "Build nearest-hop contact groups and proxy summaries from {}, then open the chart topology view.",
                                                 entity.name
@@ -29176,7 +29296,7 @@ impl eframe::App for App {
                             self.show_timeline = false;
                         }
                         if let Some(origin) = requested_contact_map {
-                            self.map_entity_contacts(origin);
+                            self.start_proximity_analysis(origin);
                         }
                         ui.add_space(16.0);
                         ui.label(egui::RichText::new("GEODESIC LAYERS").size(9.0).strong().color(cyan));
@@ -29193,8 +29313,18 @@ impl eframe::App for App {
                                 .map(|entity| entity.name.as_str())
                                 .unwrap_or("(missing entity)");
                             ui.label(egui::RichText::new(format!("Current chart selection · {origin_name}")).small().color(muted));
-                            if ui.button("Measure hop layers").clicked() {
-                                self.map_entity_contacts(origin);
+                            if ui
+                                .add_enabled(
+                                    !topology_analysis_running,
+                                    egui::Button::new(if topology_analysis_running {
+                                        "Measuring hop layers…"
+                                    } else {
+                                        "Measure hop layers"
+                                    }),
+                                )
+                                .clicked()
+                            {
+                                self.start_proximity_analysis(origin);
                             }
                         } else {
                             ui.label(egui::RichText::new("Select an entity on the chart to choose a center.").small().color(muted));
@@ -51455,6 +51585,143 @@ mod tests {
         );
     }
 
+    #[test]
+    fn deep_topology_analysis_runs_off_the_chart_update_path() {
+        const ENTITY_COUNT: usize = 10_000;
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        case.entities = (0..ENTITY_COUNT)
+            .map(|index| {
+                let mut entity =
+                    layout_entity(&format!("Deep chain entity {index:05}"), "PERSON", false);
+                entity.id = Uuid::from_u128(index as u128 + 1);
+                entity
+            })
+            .collect();
+        let template_link = case.links[0].clone();
+        case.links = (0..ENTITY_COUNT - 1)
+            .map(|index| {
+                let mut link = template_link.clone();
+                link.from = Uuid::from_u128(index as u128 + 1);
+                link.to = Uuid::from_u128(index as u128 + 2);
+                link.directed = true;
+                link
+            })
+            .collect();
+        let origin = case.entities[0].id;
+        let mut app = App::automation_context(case, "/tmp/deep-topology-worker.case.json");
+
+        app.start_proximity_analysis(origin);
+        assert!(app.proximity_analysis_worker.is_some());
+        assert!(app.network_proximity_analysis.is_none());
+        assert!(app.status.contains("CHART REMAINS RESPONSIVE"));
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(
+            !shapes.is_empty(),
+            "chart frame should render during analysis"
+        );
+        finish_proximity_analysis_worker(&mut app);
+        let (measured_origin, analysis) = app
+            .network_proximity_analysis
+            .as_ref()
+            .expect("completed background topology is applied");
+        assert_eq!(*measured_origin, origin);
+        assert_eq!(analysis.groups.len(), ENTITY_COUNT);
+        assert_eq!(analysis.hop_summaries.len(), ENTITY_COUNT);
+    }
+
+    #[test]
+    fn proximity_worker_rejects_changed_chart_data() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let result = super::ProximityAnalysisWorkerResult {
+            chart_id: case.active_chart_id,
+            origin: case.entities[0].id,
+            entity_snapshot: case
+                .entities
+                .iter()
+                .map(|entity| (entity.id, entity.name.clone()))
+                .collect(),
+            link_snapshot: case
+                .links
+                .iter()
+                .map(|link| (link.from, link.to, link.directed))
+                .collect(),
+            analysis: super::proximity::Analysis::default(),
+        };
+        assert!(super::proximity_analysis_snapshot_matches(
+            case.active_chart_id,
+            case.active_chart_id,
+            &case.entities,
+            &case.links,
+            &result,
+        ));
+        case.entities[0].name.push_str(" changed");
+        assert!(!super::proximity_analysis_snapshot_matches(
+            case.active_chart_id,
+            case.active_chart_id,
+            &case.entities,
+            &case.links,
+            &result,
+        ));
+        case.entities[0].name = result.entity_snapshot[0].1.clone();
+        case.links[0].directed = !case.links[0].directed;
+        assert!(!super::proximity_analysis_snapshot_matches(
+            case.active_chart_id,
+            case.active_chart_id,
+            &case.entities,
+            &case.links,
+            &result,
+        ));
+        assert!(!super::proximity_analysis_snapshot_matches(
+            Uuid::new_v4(),
+            case.active_chart_id,
+            &case.entities,
+            &case.links,
+            &result,
+        ));
+    }
+
+    #[test]
+    fn proximity_worker_does_not_steal_a_newer_analyst_selection() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let result = super::ProximityAnalysisWorkerResult {
+            chart_id: case.active_chart_id,
+            origin: case.entities[0].id,
+            entity_snapshot: case
+                .entities
+                .iter()
+                .map(|entity| (entity.id, entity.name.clone()))
+                .collect(),
+            link_snapshot: case
+                .links
+                .iter()
+                .map(|link| (link.from, link.to, link.directed))
+                .collect(),
+            analysis: super::proximity::Analysis::default(),
+        };
+        let mut app = App::automation_context(case, "/tmp/stale-topology-worker.case.json");
+        app.selected = Some(Uuid::from_u128(u128::MAX));
+        let (sender, receiver) = super::mpsc::channel();
+        sender
+            .send(result)
+            .expect("test result reaches worker channel");
+        app.proximity_analysis_worker = Some(receiver);
+
+        app.poll_proximity_analysis_worker(&egui::Context::default());
+
+        assert!(app.network_proximity_analysis.is_none());
+        assert!(app.proximity_analysis_worker.is_none());
+        assert!(app.status.contains("SELECTION CHANGED"));
+    }
+
     fn count_proximity_selection_strokes(
         shapes: &[egui::epaint::ClippedShape],
         circle_strokes: bool,
@@ -51631,6 +51898,23 @@ mod tests {
         let point = find_headless_text_point(&shapes, text)
             .unwrap_or_else(|| panic!("visible UI text not found: {text}"));
         click_headless_point(context, app, frame, time, point)
+    }
+
+    fn finish_proximity_analysis_worker(app: &mut super::App) {
+        let result = app
+            .proximity_analysis_worker
+            .take()
+            .expect("topology action starts a background worker")
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("topology worker completes within 30 seconds");
+        assert!(super::proximity_analysis_snapshot_matches(
+            result.chart_id,
+            app.case.active_chart_id,
+            &app.case.entities,
+            &app.case.links,
+            &result,
+        ));
+        app.apply_proximity_analysis(result.origin, result.analysis);
     }
 
     fn click_headless_visible_text(
@@ -52158,6 +52442,7 @@ mod tests {
             .center();
         let _after_ranked_map =
             click_headless_point(&context, &mut app, &mut frame, &mut time, map_action);
+        finish_proximity_analysis_worker(&mut app);
         let (mapped_origin, mapped_analysis) = app
             .network_proximity_analysis
             .as_ref()
@@ -52192,6 +52477,7 @@ mod tests {
             &mut time,
             "Measure hop layers",
         );
+        finish_proximity_analysis_worker(&mut app);
         {
             let (measured_origin, analysis) = app
                 .network_proximity_analysis
@@ -52848,6 +53134,7 @@ mod tests {
             }],
             egui::vec2(1440.0, 900.0),
         );
+        finish_proximity_analysis_worker(&mut app);
         let analysis = &app.network_proximity_analysis.as_ref().unwrap().1;
         assert_eq!(app.case.entities.len(), 2_813);
         assert_eq!(app.case.links.len(), 6_173);
@@ -53134,6 +53421,7 @@ mod tests {
             &mut time,
             "Measure hop layers",
         );
+        finish_proximity_analysis_worker(&mut app);
         let analysis = &app
             .network_proximity_analysis
             .as_ref()
