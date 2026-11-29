@@ -1,0 +1,60 @@
+{
+  "batch_resume": {
+    "mismatched_configuration_preserved_case": true,
+    "result": "PASS",
+    "successful_jobs_skipped_on_resume": 1
+  },
+  "chart_exchange": {
+    "csv_tsv_roundtrip_values_match": true,
+    "result": "PASS",
+    "source_unchanged": true
+  },
+  "comparison": {
+    "expected_delta_kinds": [
+      "added",
+      "confidence_declined",
+      "removed",
+      "source_notes_changed"
+    ],
+    "result": "PASS",
+    "rows": 3
+  },
+  "failure_history": {
+    "failed_capture_status": "FAIL",
+    "result": "PASS",
+    "run_history_retained": true
+  },
+  "fictional_sql_fixture_sha256": "5bf58753d01310afa53366098c9ee6c5535f4ea74a5b4e5e84708275a133e9df",
+  "preflight": {
+    "case_unchanged": true,
+    "result": "PASS"
+  },
+  "product_binary_sha256": "819dd79ea6cc1da1ed5b26066273e6d2a4ff77a007474e09a8b2510710f8add2",
+  "raw_report_sha256": "b5f25dfe2fb03539c4cbeff9a691b4d4f4157f102a73cf01640cc4696b2e40c4",
+  "result": "PASS",
+  "schema_adaptation": {
+    "diagnosis": "missing_column",
+    "failed_run_history_retained": true,
+    "result": "PASS",
+    "reviewed_capture_connections": 4,
+    "reviewed_query_validated_read_only": true,
+    "stale_reference": "event_date"
+  },
+  "schema_drift": {
+    "actual_status": "FAIL",
+    "case_unchanged": true,
+    "expected_result": "FAIL_CLOSED",
+    "source_unchanged": true
+  },
+  "schema_version": 1,
+  "scope": "fictional SQLite workload; no live system scheduler, IBM application, GPU, or external database",
+  "snapshot_replay": {
+    "connections_per_snapshot": [
+      4,
+      4
+    ],
+    "result": "PASS",
+    "source_unchanged": true
+  },
+  "suite": "arch_notebook_sql_automation_acceptance"
+}

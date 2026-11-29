@@ -1,0 +1,57 @@
+{
+  "clinton_case": {
+    "case_sha256": "6143c16d3f66964991f80184d6e2a4d165553bf9443ac3cb6bfbeea930fa255b",
+    "cpu_tessellation_mean_ns": {
+      "with_topology": 124101657,
+      "without_topology": 123507607
+    },
+    "entities": 2813,
+    "frame_build_mean_ns": {
+      "with_topology": 279593877,
+      "without_topology": 275354330
+    },
+    "frame_measurement_samples_per_variant": 20,
+    "hop_columns_including_origin": 10,
+    "passed": true,
+    "performance_claim": "NONE; diagnostic timings exclude GPU, compositor, presentation, input-to-display latency, and FPS",
+    "reachable_entities": 2128,
+    "relationship_records": 6173,
+    "represented_relationship_records": 1315,
+    "sample_crossings_after": 3,
+    "sample_crossings_before": 23,
+    "sampled_contact_pairs": 47,
+    "sampled_groups": 48,
+    "shortest_path_layers_excluding_origin": 9,
+    "viewport_points": {
+      "height": 1600,
+      "width": 1440
+    }
+  },
+  "full_suite": {
+    "failed": 0,
+    "ignored": 3,
+    "passed": 113
+  },
+  "ibm_visual_parity": "NOT TESTED",
+  "locked_check": "PASS",
+  "native_interaction": "NOT TESTED",
+  "optimized_release_build": "PASS",
+  "product_source_revision": "5cbb1a9d65441feb9d3f5edc04e77fcf4060cff5",
+  "release_binary_sha256": "819dd79ea6cc1da1ed5b26066273e6d2a4ff77a007474e09a8b2510710f8add2",
+  "result": "PASS",
+  "schema_version": 1,
+  "suite": "arch_notebook_proximity_map_clinton_scale",
+  "synthetic": {
+    "direct_origin_counterpart_entities": 256,
+    "direct_origin_group_contacts": 64,
+    "direct_origin_relationship_records": 512,
+    "entities": 2813,
+    "hop_columns_including_origin": 10,
+    "isolates": 685,
+    "passed": true,
+    "reachable_entities": 2128,
+    "relationship_records": 6173,
+    "same_hop_groups": 577,
+    "sampled_groups": 48
+  }
+}

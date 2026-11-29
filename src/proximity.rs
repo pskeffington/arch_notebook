@@ -582,6 +582,174 @@ mod tests {
     }
 
     #[test]
+    fn clinton_scale_synthetic_hubs_and_parallel_records_condense_into_bounded_map() {
+        const REACHABLE_ENTITIES: usize = 2_128;
+        const TOTAL_ENTITIES: usize = 2_813;
+        const HOP_COUNT: usize = 10;
+        const LAYER_GROUPS: usize = 64;
+        const GROUP_COUNT: usize = 1 + LAYER_GROUPS * (HOP_COUNT - 1);
+        const TARGET_RECORDS: usize = 6_173;
+        let extra_members = REACHABLE_ENTITIES - 1 - 3 * (GROUP_COUNT - 1);
+
+        let mut entities = Vec::with_capacity(TOTAL_ENTITIES);
+        let mut groups_by_hop: Vec<Vec<Vec<Uuid>>> = vec![Vec::new(); HOP_COUNT];
+        let mut next_id = 1u128;
+        let mut non_origin_group_ordinal = 0usize;
+
+        for (hop, groups) in groups_by_hop.iter_mut().enumerate() {
+            let group_count = if hop == 0 { 1 } else { LAYER_GROUPS };
+            for _ in 0..group_count {
+                let member_count = if hop == 0 {
+                    1
+                } else {
+                    let member_count = 3 + usize::from(non_origin_group_ordinal < extra_members);
+                    non_origin_group_ordinal += 1;
+                    member_count
+                };
+                let mut members = Vec::with_capacity(member_count);
+                for _ in 0..member_count {
+                    let id = id(next_id);
+                    next_id += 1;
+                    entities.push((id, format!("Synthetic entity {id}")));
+                    members.push(id);
+                }
+                groups.push(members);
+            }
+        }
+        assert_eq!(non_origin_group_ordinal, GROUP_COUNT - 1);
+        assert_eq!(entities.len(), REACHABLE_ENTITIES);
+        for _ in REACHABLE_ENTITIES..TOTAL_ENTITIES {
+            let id = id(next_id);
+            next_id += 1;
+            entities.push((id, format!("Synthetic isolate {id}")));
+        }
+
+        let origin = groups_by_hop[0][0][0];
+        let mut links = Vec::with_capacity(TARGET_RECORDS);
+        // Intralayer spokes connect each group; shared parent edges keep its members at one hop.
+        for group in groups_by_hop.iter().flatten() {
+            for member in group.iter().skip(1) {
+                links.push((group[0], *member, false));
+            }
+        }
+        let internal_record_count = links.len();
+
+        for hop in 1..groups_by_hop.len() {
+            for (group_index, group) in groups_by_hop[hop].iter().enumerate() {
+                let parent_index = if hop == 1 {
+                    0
+                } else {
+                    group_index % LAYER_GROUPS
+                };
+                let parent = groups_by_hop[hop - 1][parent_index][0];
+                for member in group {
+                    links.push((parent, *member, group_index % 2 == 0));
+                }
+            }
+        }
+
+        let unique_cross_layer_edges = links.len() - internal_record_count;
+        for hop in 1..groups_by_hop.len() - 1 {
+            for (group_index, group) in groups_by_hop[hop].iter().enumerate() {
+                for offset in 1..=4 {
+                    let next_group = (group_index + offset) % LAYER_GROUPS;
+                    links.push((
+                        group[0],
+                        groups_by_hop[hop + 1][next_group][0],
+                        (group_index + offset) % 2 == 0,
+                    ));
+                }
+            }
+        }
+
+        let cross_layer_edges = links[internal_record_count..].to_vec();
+        assert_eq!(
+            cross_layer_edges.len(),
+            unique_cross_layer_edges + 8 * LAYER_GROUPS * 4
+        );
+        while links.len() < TARGET_RECORDS {
+            // Repeated records stress record counts without adding unique endpoint pairs.
+            let (from, to, directed) =
+                cross_layer_edges[(links.len() - internal_record_count) % cross_layer_edges.len()];
+            links.push((from, to, !directed));
+        }
+        assert_eq!(links.len(), TARGET_RECORDS);
+
+        let analysis = analyze(
+            entities
+                .iter()
+                .map(|(entity_id, name)| (*entity_id, name.as_str())),
+            links.iter().copied(),
+            origin,
+        );
+
+        assert_eq!(analysis.reachable_entity_count, REACHABLE_ENTITIES);
+        assert_eq!(
+            analysis.unreachable_entity_count,
+            TOTAL_ENTITIES - REACHABLE_ENTITIES
+        );
+        assert_eq!(analysis.layers.len(), HOP_COUNT - 1);
+        assert_eq!(analysis.groups.len(), GROUP_COUNT);
+        assert_eq!(analysis.map_hops.len(), HOP_COUNT);
+        assert_eq!(analysis.map_group_indices.len(), 48);
+        assert!(
+            analysis
+                .map_groups_by_column
+                .iter()
+                .all(|column| !column.is_empty())
+        );
+        assert!(
+            analysis
+                .map_groups_by_column
+                .iter()
+                .flatten()
+                .all(|group_index| {
+                    analysis.groups[*group_index].hop_distance < analysis.map_hops.len()
+                })
+        );
+        assert!(analysis.map_interaction_indices.len() < analysis.interactions.len());
+        assert!(
+            analysis
+                .map_interaction_indices
+                .iter()
+                .all(|interaction_index| {
+                    let interaction = &analysis.interactions[*interaction_index];
+                    analysis
+                        .map_group_indices
+                        .contains(&interaction.first_group)
+                        && analysis
+                            .map_group_indices
+                            .contains(&interaction.second_group)
+                })
+        );
+        assert_eq!(
+            analysis
+                .expanded_map_interaction_indices
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>(),
+            analysis.interactions.len() * 2
+        );
+        assert_eq!(
+            analysis.cross_group_relationship_record_count,
+            TARGET_RECORDS - internal_record_count
+        );
+
+        let origin_proxy = analysis
+            .proxies
+            .iter()
+            .find(|proxy| proxy.entity_id == origin)
+            .expect("the synthetic origin is a cross-group proxy");
+        assert_eq!(origin_proxy.distinct_group_contacts, LAYER_GROUPS);
+        assert_eq!(origin_proxy.distinct_counterpart_entities, LAYER_GROUPS * 4);
+        assert_eq!(origin_proxy.relationship_record_count, LAYER_GROUPS * 8);
+
+        assert!(analysis.interactions.iter().any(|interaction| {
+            interaction.relationship_record_count > interaction.distinct_endpoint_pair_count
+        }));
+    }
+
+    #[test]
     fn group_map_sampling_is_bounded_deterministic_and_covers_sampled_hops() {
         let groups_by_hop = [
             vec![0, 1, 2],

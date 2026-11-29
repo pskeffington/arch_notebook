@@ -18,6 +18,8 @@ The SQL Review package UI follow-up is installed from the optimized Rust candida
 
 The seeded-search automation-draft follow-up is installed from optimized source; the current binary SHA-256 is `cda40195dd721a2a1013ece65ad10b674519c19acbb19892f47068fbee01fda4`. It removes a chart-bound parameter value only after the analyst explicitly chooses the draft-preparation action; SQL review/validation and disabled job creation remain explicit. Native interaction, live systemd dispatch, and IBM application/schema validation remain open. See [SQL-SEARCH-AUTOMATION-DRAFT-01](docs/evidence/sql-automation/SQL-SEARCH-AUTOMATION-DRAFT-01-20261128.md).
 
+The current installed product binary (`819dd79e…`, product source `5cbb1a9`) passes the Clinton SQL replay, the fictional SQL automation mess-case, and retained Clinton-scale topology render checks. A new deterministic 2,813-entity/6,173-record synthetic topology regression runs in the normal Rust test suite and verifies bounded 48-group condensation with proxy multiplicity and full omitted-contact indexing. These are branch acceptance results; they do not replace native user interaction, live scheduler dispatch, Qwen GPU execution, IBM schema/application validation, or release-owner approval. See [SQL-AUTO-11](docs/evidence/sql-automation/SQL-AUTO-11-current-installed-20261128.md) and [PROXIMITY-MAP-CLINTON-SCALE-02](docs/evidence/vector-ui/PROXIMITY-MAP-CLINTON-SCALE-02-20261128.md).
+
 ## Publish a version
 
 1. Set the new semantic version in `Cargo.toml` and update user-facing release notes.
