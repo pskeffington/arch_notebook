@@ -23,7 +23,7 @@
 | PDF extraction completeness | NOT ESTABLISHED | This run validates saved SQL snapshots and graph export. It does not re-extract or validate all 7,121 PDF pages. |
 | Human content review | NOT RUN | No human review was part of this run. |
 
-Aggregate JSON: [`CLINTON-CORPUS-QA-D4-20261129.json`](CLINTON-CORPUS-QA-D4-20261129.json), SHA-256 `97254460392c346e3c199dc67204e1ce153bdbeb48e5d5ae9af92053e57bc83d`. The combined machine-readable [Clinton/Qwen evidence ledger](artifacts/CLINTON-CORPUS-QWEN-EVIDENCE-LEDGER-01-20261129.json) has SHA-256 `8481d0b6f20f5d2e5a9561efd087152ff7b248c0aa42134d49351388d0eecb7c`. Both contain aggregate counts, artifact digests, and gate outcomes only.
+Aggregate JSON: [`CLINTON-CORPUS-QA-D4-20261129.json`](CLINTON-CORPUS-QA-D4-20261129.json), SHA-256 `97254460392c346e3c199dc67204e1ce153bdbeb48e5d5ae9af92053e57bc83d`. The refreshed combined machine-readable [Clinton/Qwen evidence ledger](artifacts/CLINTON-CORPUS-QWEN-EVIDENCE-LEDGER-01-20261129.json) has SHA-256 `62d69f4e3ed0227e463957ca24b88f821a2e17ff66e460e961a6f876d233d8d7` and now points to product source `b9146d77fb4baa5ca75d3608f2a40431049a44e3`. Both contain aggregate counts, artifact digests, and gate outcomes only.
 
 ## Qwen evidence reconciliation
 
