@@ -295,6 +295,35 @@ def main() -> int:
     if not baseline.get("ok") or not current.get("ok"):
         raise RuntimeError("automation batch returned a non-ok result")
 
+    scalar_snapshot_csv = work / "sql-snapshot-scalar-identities.csv"
+    case_hash_before_snapshot_export = sha256(case_path)
+    scalar_snapshot_export = run(
+        "sql_snapshot_scalar_identity_export",
+        "--export-sql-snapshot",
+        str(case_path),
+        snapshots[1]["id"],
+        str(scalar_snapshot_csv),
+        "--json",
+    )
+    with scalar_snapshot_csv.open(newline="", encoding="utf-8") as source:
+        scalar_snapshot_rows = list(csv.DictReader(source))
+    required_scalar_identity_columns = {"source_entity_id", "target_entity_id"}
+    if not scalar_snapshot_rows or not required_scalar_identity_columns.issubset(
+        scalar_snapshot_rows[0]
+    ):
+        raise RuntimeError("SQL snapshot CSV omitted scalar endpoint identity columns")
+    if any(
+        not row["source_entity_id"].strip() or not row["target_entity_id"].strip()
+        for row in scalar_snapshot_rows
+    ):
+        raise RuntimeError("SQL snapshot CSV contains a blank scalar endpoint identity")
+    if len(scalar_snapshot_rows) != len(snapshots[1]["connections"]):
+        raise RuntimeError("SQL snapshot CSV row count differs from the immutable capture")
+    if scalar_snapshot_export.get("connections") != len(scalar_snapshot_rows):
+        raise RuntimeError("SQL snapshot export report returned an unexpected row count")
+    if sha256(case_path) != case_hash_before_snapshot_export:
+        raise RuntimeError("SQL snapshot CSV export changed the saved case")
+
     history = run("run_history", "--list-runs", str(case_path), "--json")
     history_runs = history.get("runs", [])
     if len(history_runs) != 2:
@@ -784,6 +813,13 @@ def main() -> int:
         "failure_capture_run_id": failed_runs[-1].get("id"),
         "failure_capture_snapshot_id": failed_outcome.get("snapshot_id"),
         "failure_run_history_retained": True,
+        "scalar_snapshot_export": {
+            "rows": len(scalar_snapshot_rows),
+            "scalar_endpoint_id_columns": sorted(required_scalar_identity_columns),
+            "all_endpoint_ids_populated": True,
+            "case_unchanged": True,
+            "csv_sha256": sha256(scalar_snapshot_csv),
+        },
         "chart_csv_tsv_roundtrips": chart_roundtrips,
         "schema_adaptation": {
             "inspected_observed_date": "observed_date" in inspected_columns,

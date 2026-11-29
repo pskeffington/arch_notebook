@@ -109,6 +109,15 @@ ARCH_NOTEBOOK_CHART_EXPORT_DIR="$HOME/Analyst Charts" arch-notebook-install-auto
 
 The scheduled CSV directory is an interoperability boundary: Arch Notebook refreshes one CSV per SQL job after a successful capture, with a stable filename of `<job-name-slug>-<job-uuid>.csv`. Build and save the import specification in IBM Analyst's Notebook against that CSV's header, then point Series Import at the refreshed file. The export contains `record_type`, endpoint names and source IDs, types, representations, relationship, date, confidence, direction, provenance, and any captured entity/relationship attributes; map the columns you need in IBM's import wizard. The Arch Notebook case import-design JSON is not an IBM `.ximp` or `.oimp` specification and cannot replace one.
 
+The scheduled chart CSV is designed to round-trip source identities into Arch Notebook, so it stores endpoint external IDs in the namespaced `source_external_ids_json` and `target_external_ids_json` columns. If the IBM import specification needs scalar endpoint IDs, export the immutable SQL capture instead: `--export-sql-snapshot <case.json> <snapshot-id> <output.csv|tsv>` writes one snapshot with flat `source_entity_id` and `target_entity_id` columns, plus `source`, `target`, `relationship`, `date`, `confidence`, `directed`, provenance, and capture metadata. Use the snapshot ID shown in Automation run history or returned by `--list-runs --json`. This export reads the saved case and snapshot and writes the selected CSV/TSV atomically; it does not rerun SQL or change the case. Map only fields required by the IBM import specification.
+
+```sh
+arch-notebook --list-runs harbor-light.case.json --trigger scheduled --limit 1 --json
+arch-notebook --export-sql-snapshot harbor-light.case.json <snapshot-id> "$HOME/Analyst Charts/harbor-light-current.csv" --json
+```
+
+Use the per-job scheduled directory when automatic refresh after each successful capture is needed. Use the snapshot export when the IBM mapping benefits from flat scalar endpoint IDs. Neither path is an IBM-generated import specification or proves acceptance by Series Import; validate the mapping and retain IBM's import report.
+
 For classic Analyst's Notebook, create a `.ximp` specification; when connected to i2 Analyze, create a schema-aligned `.oimp` specification against the target schema. IBM documents that these specification types are distinct and cannot be converted into each other. For a Windows scheduled-import script, call the installed `SeriesImport.exe` with the saved specification and the current Arch Notebook CSV. This example creates a new chart (`-c`); omit that option only when the intended destination is the already-open chart. Replace the placeholder UUID with the SQL job's stable ID and use the actual IBM install path and specification name:
 
 ```bat
