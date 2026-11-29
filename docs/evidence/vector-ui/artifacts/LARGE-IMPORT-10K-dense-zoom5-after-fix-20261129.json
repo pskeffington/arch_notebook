@@ -1,0 +1,87 @@
+{
+  "benchmark": "headless_chart_ui_and_egui_tessellation_cpu",
+  "build_profile": "release",
+  "culling_order": [
+    true,
+    false
+  ],
+  "fixture_path": "/tmp/arch-notebook-dense-10k-zoom5.case.json",
+  "fixture_sha256": "8ba1e6c544917751c55b3c391c169cae1b9dfdab2c92bd95c2782104d3144e30",
+  "pan_points": [
+    0.0,
+    0.0
+  ],
+  "sample_order": "culling variants alternate order within each warmup and measurement pair",
+  "schema_version": 2,
+  "scope": "headless full-app egui frame build and egui CPU tessellation on the same deterministic fictional chart, viewport, zoom, and pan; the dense overview sample bounds routes before the route-culling toggle, so both variants have identical draw output and this fixture does not measure the culling branch difference; excludes GPU, compositor, presentation, input-to-display latency, and FPS",
+  "variants": [
+    {
+      "culling_enabled": true,
+      "draw_output": {
+        "clipped_shapes": 20849,
+        "mesh_indices": 139503,
+        "mesh_vertices": 67966,
+        "tessellated_primitives": 13
+      },
+      "entities": 10000,
+      "iterations": 7,
+      "labels": 0,
+      "relationship_records": 100000,
+      "timings": {
+        "app_update_frame_build": {
+          "max_ns": 82804784,
+          "mean_ns": 80268466,
+          "median_ns": 79892941,
+          "min_ns": 78390603,
+          "p95_ns": 82804784,
+          "samples": 7
+        },
+        "egui_cpu_tessellation": {
+          "max_ns": 1386639,
+          "mean_ns": 1149673,
+          "median_ns": 1104397,
+          "min_ns": 1035552,
+          "p95_ns": 1386639,
+          "samples": 7
+        }
+      },
+      "warmup_runs": 5
+    },
+    {
+      "culling_enabled": false,
+      "draw_output": {
+        "clipped_shapes": 20882,
+        "mesh_indices": 139503,
+        "mesh_vertices": 67966,
+        "tessellated_primitives": 13
+      },
+      "entities": 10000,
+      "iterations": 7,
+      "labels": 0,
+      "relationship_records": 100000,
+      "timings": {
+        "app_update_frame_build": {
+          "max_ns": 81416279,
+          "mean_ns": 79688747,
+          "median_ns": 79584717,
+          "min_ns": 78346462,
+          "p95_ns": 81416279,
+          "samples": 7
+        },
+        "egui_cpu_tessellation": {
+          "max_ns": 2423570,
+          "mean_ns": 1364711,
+          "median_ns": 1155215,
+          "min_ns": 994342,
+          "p95_ns": 2423570,
+          "samples": 7
+        }
+      },
+      "warmup_runs": 5
+    }
+  ],
+  "viewport_points": {
+    "height": 900,
+    "width": 1440
+  }
+}

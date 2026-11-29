@@ -26549,8 +26549,7 @@ impl eframe::App for App {
                         let chart_pan = self.chart_pan;
                         let dense_chart_mode =
                             chart_should_simplify_relationship_routes(self.case.links.len());
-                        let dense_chart_detail_mode =
-                            chart_zoom >= 1.8 || self.show_all_relationship_labels;
+                        let dense_chart_detail_mode = self.show_all_relationship_labels;
                         let chart_transform=ChartTransform::with_coordinates(rect,chart_zoom,chart_pan,coordinates);
                         let center=|e:&Entity|chart_transform.normalized_to_screen(e.x,e.y);
                         let chart_prepare_started = Instant::now();
@@ -26750,8 +26749,10 @@ impl eframe::App for App {
                             && self.sql_source_focus.is_none()
                             && self.chart_focus_group.is_none();
                         let visible_link_indices = if dense_unfocused_overview {
-                            let mut indices =
-                                chart_dense_relationship_sample_indices(self.case.links.len());
+                            let mut indices = chart_dense_relationship_sample_indices(
+                                self.case.links.len(),
+                                chart_zoom,
+                            );
                             if let Some(selected_link) = self.selected_link
                                 && selected_link < self.case.links.len()
                                 && !indices.contains(&selected_link)
@@ -27392,7 +27393,10 @@ impl eframe::App for App {
                         let navigator_started = Instant::now();
                         let map_point = |entity: &Entity| chart_navigator_map_point(entity, navigator_map, coordinates);
                         let navigator_link_indices = if dense_chart_mode {
-                            chart_dense_relationship_sample_indices(self.case.links.len())
+                            chart_dense_relationship_sample_indices(
+                                self.case.links.len(),
+                                chart_zoom,
+                            )
                         } else {
                             (0..self.case.links.len()).collect()
                         };
@@ -32506,7 +32510,7 @@ fn chart_vector_geometry_with_coordinates_and_detail(
     let included_links: Vec<usize> = if include_all_routes {
         (0..case.links.len()).collect()
     } else {
-        chart_dense_relationship_sample_indices(case.links.len())
+        chart_dense_relationship_sample_indices(case.links.len(), zoom)
     };
     let link_lanes = link_lane_offsets_for_indices(case, &included_links);
     let entity_positions: HashMap<Uuid, egui::Pos2> = case
@@ -32584,13 +32588,21 @@ fn chart_link_cycle_candidates(
 const AUTO_RELATIONSHIP_LABEL_LIMIT: usize = 36;
 const DENSE_CHART_RELATIONSHIP_LIMIT: usize = 2_000;
 const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
+const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
 
 fn chart_should_simplify_relationship_routes(link_count: usize) -> bool {
     link_count > DENSE_CHART_RELATIONSHIP_LIMIT
 }
 
-fn chart_dense_relationship_sample_indices(link_count: usize) -> Vec<usize> {
-    let count = link_count.min(DENSE_CHART_ROUTE_SAMPLE_LIMIT);
+fn chart_dense_relationship_sample_indices(link_count: usize, zoom: f32) -> Vec<usize> {
+    let zoom = if zoom.is_finite() {
+        zoom.clamp(1.0, 5.0)
+    } else {
+        1.0
+    };
+    let limit = ((DENSE_CHART_ROUTE_SAMPLE_LIMIT as f32) * zoom * zoom).round() as usize;
+    let count =
+        link_count.min(limit.clamp(DENSE_CHART_ROUTE_SAMPLE_LIMIT, DENSE_CHART_ROUTE_SAMPLE_MAX));
     if count == 0 {
         return Vec::new();
     }
@@ -52938,13 +52950,24 @@ mod tests {
         ));
         assert!(!super::chart_should_simplify_relationship_routes(2_000));
         assert!(super::chart_should_simplify_relationship_routes(2_001));
-        let sampled_records = super::chart_dense_relationship_sample_indices(100_000);
+        let sampled_records = super::chart_dense_relationship_sample_indices(100_000, 1.0);
         assert_eq!(sampled_records.len(), super::DENSE_CHART_ROUTE_SAMPLE_LIMIT);
         assert_eq!(
             sampled_records,
-            super::chart_dense_relationship_sample_indices(100_000)
+            super::chart_dense_relationship_sample_indices(100_000, 1.0)
         );
-        assert!(super::chart_dense_relationship_sample_indices(600).contains(&25));
+        assert_eq!(
+            super::chart_dense_relationship_sample_indices(100_000, 2.0).len(),
+            96
+        );
+        assert_eq!(
+            super::chart_dense_relationship_sample_indices(100_000, 5.0).len(),
+            super::DENSE_CHART_ROUTE_SAMPLE_MAX
+        );
+        assert_eq!(
+            super::chart_dense_relationship_sample_indices(600, 1.0).len(),
+            24
+        );
         assert!(super::chart_simplifies_relationship_route(
             6_173, false, false
         ));
