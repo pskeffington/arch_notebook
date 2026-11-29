@@ -1,0 +1,110 @@
+{
+  "benchmark_suite": "arch_notebook_chart_vector_cpu_geometry",
+  "binary": "/tmp/arch-notebook-target/release/arch-notebook",
+  "binary_sha256": "3151bf91394f529a0bd797533f928762f5118a20b7737dbd8a04c2885ea48ea7",
+  "host": {
+    "machine": "x86_64",
+    "platform": "Linux-7.3.5-zen1-1-zen-x86_64-with-glibc2.44"
+  },
+  "limitations": [
+    "Synthetic fictional graph fixtures only.",
+    "Measures CPU geometry preparation and nearest-link hit testing; viewport cull counts estimate records omitted from link paint submission.",
+    "Does not measure painting, text shaping, GPU work, compositor or presentation latency, or FPS.",
+    "Timing values are host-specific and are not universal performance targets."
+  ],
+  "results": [
+    {
+      "application_version": "0.1.0",
+      "benchmark": "chart_vector_cpu_geometry",
+      "build_profile": "release",
+      "canvas_pixels": {
+        "height": 900,
+        "width": 1440
+      },
+      "entities": 10000,
+      "fixture_family": "hub",
+      "fixture_path": "/tmp/arch-notebook-vector-bench-pmregcz7/hub-10000.json",
+      "fixture_sha256": "5b0e0d0e24030265b3ec56f795dc2ee939bf60904926fb7910fd820edf71f37b",
+      "geometry_outputs": {
+        "entity_positions": 10000,
+        "geometric_lanes": 30000,
+        "ordinary_lanes": 30000,
+        "pointer_cycle_candidates_at_canvas_center": {
+          "candidate_count": 644,
+          "first_indices": [
+            25685,
+            4005,
+            9991,
+            9025,
+            18558,
+            825,
+            1833,
+            28515,
+            3231,
+            2758
+          ],
+          "truncated": true
+        },
+        "viewport_link_paint_culling": {
+          "arrow_route_margin_pixels": 98.0,
+          "culled_link_records": 0,
+          "missing_endpoint_link_records": 0,
+          "visible_link_records": 30000
+        }
+      },
+      "iterations": 7,
+      "labels": 0,
+      "pan": [
+        0.0,
+        0.0
+      ],
+      "relationship_records": 30000,
+      "schema_version": 1,
+      "scope": "CPU chart vector preparation and the same sorted pointer cycle-candidate scan used by the UI. The previous pointer-path value is a proxy that repeats frame preparation plus the former duplicate vector preparation before that same scan. No chart painting, text shaping, GPU, compositor, presentation, input-to-paint latency, or FPS.",
+      "timings": {
+        "current_frame_prepare_plus_pointer_pick": {
+          "max_ns": 31978165,
+          "mean_ns": 23132899,
+          "median_ns": 20075336,
+          "min_ns": 19246927,
+          "p95_ns": 31978165,
+          "samples": 7
+        },
+        "pointer_cycle_candidate_scan_with_reused_geometry": {
+          "max_ns": 9596995,
+          "mean_ns": 6558510,
+          "median_ns": 5436360,
+          "min_ns": 5229893,
+          "p95_ns": 9596995,
+          "samples": 7
+        },
+        "previous_pointer_path_proxy_frame_prepare_plus_duplicate_vector_prepare_and_same_pointer_pick": {
+          "max_ns": 55988504,
+          "mean_ns": 38497429,
+          "median_ns": 35051037,
+          "min_ns": 32795652,
+          "p95_ns": 55988504,
+          "samples": 7
+        },
+        "vector_geometry_prepare": {
+          "max_ns": 22089556,
+          "mean_ns": 16079055,
+          "median_ns": 14001320,
+          "min_ns": 13451746,
+          "p95_ns": 22089556,
+          "samples": 7
+        }
+      },
+      "warmup_runs": 3,
+      "zoom": 1.0
+    }
+  ],
+  "schema_version": 1,
+  "view_transform": {
+    "pan": [
+      0.0,
+      0.0
+    ],
+    "zoom": null
+  }
+}
