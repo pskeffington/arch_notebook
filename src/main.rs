@@ -1111,6 +1111,16 @@ struct ConnectedEntityCountsCache {
     counts: std::sync::Arc<HashMap<Uuid, usize>>,
 }
 
+type LinkedEntityPanelRows = Vec<(Uuid, String, String, usize, Vec<(usize, String)>)>;
+
+#[derive(Clone)]
+struct LinkedEntityPanelCache {
+    chart_id: Uuid,
+    graph_revision: u64,
+    selected_entity: Uuid,
+    rows: std::sync::Arc<LinkedEntityPanelRows>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct ConnectionFact {
     key: String,
@@ -3106,6 +3116,7 @@ struct App {
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
     most_connected_graph_revision: u64,
     connected_entity_counts_cache: Option<ConnectedEntityCountsCache>,
+    linked_entity_panel_cache: Option<LinkedEntityPanelCache>,
     most_connected_measure: MostConnectedMeasure,
     most_connected_relationship: Option<String>,
     linked_search_depth: u8,
@@ -3835,6 +3846,7 @@ impl Default for App {
             most_connected_analysis_cache: None,
             most_connected_graph_revision: 0,
             connected_entity_counts_cache: None,
+            linked_entity_panel_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -5616,6 +5628,7 @@ impl App {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
         self.connections_table_cache = None;
         self.connected_entity_counts_cache = None;
+        self.linked_entity_panel_cache = None;
         self.network_groups = None;
         self.community_analysis = None;
         self.selected_community_interaction = None;
@@ -5643,6 +5656,77 @@ impl App {
             counts: counts.clone(),
         });
         counts
+    }
+
+    fn linked_entity_panel_rows(
+        &mut self,
+        selected_entity: Uuid,
+    ) -> std::sync::Arc<LinkedEntityPanelRows> {
+        let cached = self.linked_entity_panel_cache.as_ref().filter(|cache| {
+            cache.chart_id == self.case.active_chart_id
+                && cache.graph_revision == self.most_connected_graph_revision
+                && cache.selected_entity == selected_entity
+        });
+        if let Some(cache) = cached {
+            return cache.rows.clone();
+        }
+
+        let entity_index_by_id: HashMap<Uuid, usize> = self
+            .case
+            .entities
+            .iter()
+            .enumerate()
+            .map(|(index, entity)| (entity.id, index))
+            .collect();
+        let mut linked_record_map: HashMap<Uuid, Vec<(usize, String)>> = HashMap::new();
+        for (link_index, link) in self.case.links.iter().enumerate() {
+            let neighbor_id = if link.from == selected_entity {
+                Some(link.to)
+            } else if link.to == selected_entity {
+                Some(link.from)
+            } else {
+                None
+            };
+            if let Some(neighbor_id) = neighbor_id
+                && neighbor_id != selected_entity
+                && entity_index_by_id.contains_key(&neighbor_id)
+            {
+                linked_record_map
+                    .entry(neighbor_id)
+                    .or_default()
+                    .push((link_index, link.label.clone()));
+            }
+        }
+        let mut rows: LinkedEntityPanelRows = linked_record_map
+            .into_iter()
+            .filter_map(|(entity_id, mut links)| {
+                let entity = &self.case.entities[*entity_index_by_id.get(&entity_id)?];
+                let relationship_count = links.len();
+                links.sort_by_cached_key(|(_, label)| label.to_lowercase());
+                links.dedup_by(|left, right| left.1 == right.1);
+                Some((
+                    entity_id,
+                    entity.name.clone(),
+                    entity.kind.clone(),
+                    relationship_count,
+                    links,
+                ))
+            })
+            .collect();
+        rows.sort_by(|left, right| {
+            left.1
+                .to_lowercase()
+                .cmp(&right.1.to_lowercase())
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        let rows = std::sync::Arc::new(rows);
+        self.linked_entity_panel_cache = Some(LinkedEntityPanelCache {
+            chart_id: self.case.active_chart_id,
+            graph_revision: self.most_connected_graph_revision,
+            selected_entity,
+            rows: rows.clone(),
+        });
+        rows
     }
 
     fn connection_table_cache_key(&self, scoped_entity: Option<Uuid>) -> ConnectionTableCacheKey {
@@ -5962,6 +6046,7 @@ impl App {
             most_connected_analysis_cache: None,
             most_connected_graph_revision: 0,
             connected_entity_counts_cache: None,
+            linked_entity_panel_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -16286,6 +16371,19 @@ fn sort_connection_indices(
 
 fn connected_entity_counts(case: &CaseFile) -> HashMap<Uuid, usize> {
     connected_entity_counts_for_relationship(case, None)
+}
+
+fn linked_entity_page_range(
+    total_entities: usize,
+    page: usize,
+    page_size: usize,
+) -> std::ops::Range<usize> {
+    if total_entities == 0 || page_size == 0 {
+        return 0..0;
+    }
+    let page_count = total_entities.div_ceil(page_size);
+    let start = page.min(page_count - 1) * page_size;
+    start..(start + page_size).min(total_entities)
 }
 
 fn entity_type_layout_positions(
@@ -29486,70 +29584,34 @@ impl eframe::App for App {
                         }
                         ui.add_space(12.0);
                         if let Some(selected_id) = self.selected {
-                            let mut linked_entities: HashMap<Uuid, Vec<(usize, String)>> =
-                                HashMap::new();
-                            for (link_index, link) in self.case.links.iter().enumerate() {
-                                let neighbor_id = if link.from == selected_id {
-                                    Some(link.to)
-                                } else if link.to == selected_id {
-                                    Some(link.from)
-                                } else {
-                                    None
-                                };
-                                if let Some(neighbor_id) = neighbor_id
-                                    && neighbor_id != selected_id
-                                    && self
-                                        .case
-                                        .entities
-                                        .iter()
-                                        .any(|entity| entity.id == neighbor_id)
-                                {
-                                    linked_entities
-                                        .entry(neighbor_id)
-                                        .or_default()
-                                        .push((link_index, link.label.clone()));
-                                }
-                            }
-                            let selected_name = self
-                                .case
-                                .entities
-                                .iter()
-                                .find(|entity| entity.id == selected_id)
-                                .map(|entity| entity.name.clone())
-                                .unwrap_or_else(|| "Selected entity".into());
-                            let mut linked_entities: Vec<_> = linked_entities
-                                .into_iter()
-                                .filter_map(|(entity_id, mut links)| {
-                                    let entity = self
-                                        .case
-                                        .entities
-                                        .iter()
-                                        .find(|entity| entity.id == entity_id)?;
-                                    let relationship_count = links.len();
-                                    links.sort_by_key(|(_, label)| label.to_lowercase());
-                                    links.dedup_by(|left, right| left.1 == right.1);
-                                    Some((
-                                        entity_id,
-                                        entity.name.clone(),
-                                        entity.kind.clone(),
-                                        relationship_count,
-                                        links,
-                                    ))
-                                })
-                                .collect();
-                            linked_entities.sort_by(|left, right| {
-                                left.1
-                                    .to_lowercase()
-                                    .cmp(&right.1.to_lowercase())
-                                    .then_with(|| left.0.cmp(&right.0))
-                            });
+                            const LINKED_ENTITY_PAGE_SIZE: usize = 25;
+                            let page_id = egui::Id::new(("linked_entities_page", selected_id));
+                            let mut linked_page = ui
+                                .ctx()
+                                .data(|data| data.get_temp::<usize>(page_id).unwrap_or_default());
+                            let linked_entities = self.linked_entity_panel_rows(selected_id);
+                            let linked_count = linked_entities.len();
+                            let page_count = linked_entities.len().div_ceil(LINKED_ENTITY_PAGE_SIZE);
+                            linked_page = linked_page.min(page_count.saturating_sub(1));
+                            let visible_linked_rows = linked_entity_page_range(
+                                linked_entities.len(),
+                                linked_page,
+                                LINKED_ENTITY_PAGE_SIZE,
+                            );
                             egui::CollapsingHeader::new(format!(
                                 "LINKED ENTITIES · {}",
-                                linked_entities.len()
+                                linked_count
                             ))
                             .id_salt(("linked_entities", selected_id))
                             .default_open(false)
                             .show(ui, |ui| {
+                                let selected_name = self
+                                    .case
+                                    .entities
+                                    .iter()
+                                    .find(|entity| entity.id == selected_id)
+                                    .map(|entity| entity.name.clone())
+                                    .unwrap_or_else(|| "Selected entity".into());
                                 ui.label(
                                     egui::RichText::new(format!("Direct connections from {selected_name}"))
                                         .small()
@@ -29561,41 +29623,84 @@ impl eframe::App for App {
                                             .small()
                                             .color(muted),
                                     );
-                                }
-                                for (entity_id, name, kind, relationship_count, links) in &linked_entities {
-                                    let relationship_labels = links
-                                        .iter()
-                                        .map(|(_, label)| {
-                                            if label.is_empty() {
-                                                "Unlabeled".to_owned()
-                                            } else {
-                                                label.clone()
-                                            }
-                                        })
-                                        .collect::<Vec<_>>()
-                                        .join(", ");
-                                    let row_label = format!("{name} · {kind} · {relationship_labels}");
-                                    if ui
-                                        .selectable_label(false, row_label)
-                                        .on_hover_text(format!(
-                                            "{} relationship record{} · click to center this connection",
-                                            relationship_count,
-                                            if *relationship_count == 1 { "" } else { "s" }
-                                        ))
-                                        .clicked()
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add_enabled(linked_page > 0, egui::Button::new("First"))
+                                            .clicked()
+                                        {
+                                            linked_page = 0;
+                                        }
+                                        if ui
+                                            .add_enabled(linked_page > 0, egui::Button::new("Previous"))
+                                            .clicked()
+                                        {
+                                            linked_page -= 1;
+                                        }
+                                        let first = visible_linked_rows.start + 1;
+                                        let last = visible_linked_rows.end;
+                                        ui.label(format!(
+                                            "Neighbors {first}–{last} of {}",
+                                            linked_entities.len()
+                                        ));
+                                        if ui
+                                            .add_enabled(
+                                                linked_page + 1 < page_count,
+                                                egui::Button::new("Next"),
+                                            )
+                                            .clicked()
+                                        {
+                                            linked_page += 1;
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                linked_page + 1 < page_count,
+                                                egui::Button::new("Last"),
+                                            )
+                                            .clicked()
+                                        {
+                                            linked_page = page_count - 1;
+                                        }
+                                    });
+                                    for (entity_id, name, kind, relationship_count, links) in
+                                        &linked_entities[visible_linked_rows.clone()]
                                     {
-                                        self.selected_entities = HashSet::from([*entity_id]);
-                                        self.selected = Some(*entity_id);
-                                        self.selected_link = None;
-                                        self.chart_fit_entities =
-                                            Some(vec![selected_id, *entity_id]);
-                                        self.chart_fit_path = None;
-                                        self.chart_focus = None;
-                                        self.page = WorkspacePage::Chart;
-                                        self.show_timeline = false;
+                                        let relationship_labels = links
+                                            .iter()
+                                            .map(|(_, label)| {
+                                                if label.is_empty() {
+                                                    "Unlabeled".to_owned()
+                                                } else {
+                                                    label.clone()
+                                                }
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join(", ");
+                                        let row_label =
+                                            format!("{name} · {kind} · {relationship_labels}");
+                                        if ui
+                                            .selectable_label(false, row_label)
+                                            .on_hover_text(format!(
+                                                "{} relationship record{} · click to center this connection",
+                                                relationship_count,
+                                                if *relationship_count == 1 { "" } else { "s" }
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.selected_entities = HashSet::from([*entity_id]);
+                                            self.selected = Some(*entity_id);
+                                            self.selected_link = None;
+                                            self.chart_fit_entities =
+                                                Some(vec![selected_id, *entity_id]);
+                                            self.chart_fit_path = None;
+                                            self.chart_focus = None;
+                                            self.page = WorkspacePage::Chart;
+                                            self.show_timeline = false;
+                                        }
                                     }
                                 }
                             });
+                            ui.ctx().data_mut(|data| data.insert_temp(page_id, linked_page));
                         }
                         ui.add_space(12.0);
                         egui::CollapsingHeader::new("SELECT BY CONNECTIVITY")
@@ -31940,7 +32045,7 @@ impl eframe::App for App {
                                 linked_entities.len()
                             ))
                             .default_open(false)
-                            .id_salt(("linked_entities", id))
+                            .id_salt(("selected_entity_linked_entities", id))
                             .show(ui, |ui| {
                                 if linked_entities.is_empty() {
                                     ui.label("This entity has no linked entities.");
@@ -57292,6 +57397,109 @@ mod tests {
             .filter(|text| text.as_str() == "Show layer")
             .count();
         assert!(tail_actions > 0 && tail_actions < 100);
+    }
+
+    #[test]
+    fn selected_hub_panel_handles_hundred_thousand_records_and_pages_all_neighbors() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture parses");
+        let entity_template = case.entities[0].clone();
+        let link_template = case.links[0].clone();
+        case.entities = (0..10_000)
+            .map(|index| Entity {
+                id: Uuid::from_u128(960_000 + index as u128),
+                name: format!("Hub Neighbor {index:05}"),
+                ..entity_template.clone()
+            })
+            .collect();
+        let hub = case.entities[0].id;
+        case.links = (0..100_000)
+            .map(|index| {
+                let target = 1 + index % (case.entities.len() - 1);
+                super::Link {
+                    from: hub,
+                    to: case.entities[target].id,
+                    connection_id: format!("HUB-RECORD-{index:06}"),
+                    label: "CONTACTS".into(),
+                    ..link_template.clone()
+                }
+            })
+            .collect();
+        let mut app = App::automation_context(case, "/tmp/selected-hub-linked-entities.case.json");
+        app.page = super::WorkspacePage::Chart;
+        app.selected = Some(hub);
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1_440.0, 2_400.0);
+        let started = std::time::Instant::now();
+        let initial =
+            render_headless_app_frame_at(&context, &mut app, &mut frame, 0.0, Vec::new(), viewport);
+        let initial_frame_ns = started.elapsed().as_nanos();
+        find_headless_text_rect(&initial, "LINKED ENTITIES · 9999")
+            .expect("selected hub exposes its complete unique-neighbor count");
+        assert_eq!(app.case.entities.len(), 10_000);
+        assert_eq!(app.case.links.len(), 100_000);
+        assert!(
+            !collect_headless_texts(&initial)
+                .iter()
+                .any(|text| text.starts_with("🔥"))
+        );
+        eprintln!(
+            "dense selected-hub frame: {initial_frame_ns} ns for 10k entities, 100k records, 9,999 unique neighbors"
+        );
+        let linked_rows = app
+            .linked_entity_panel_cache
+            .as_ref()
+            .expect("selected-hub frame prepares linked rows")
+            .rows
+            .clone();
+        assert_eq!(linked_rows.len(), 9_999);
+        assert_eq!(linked_rows.iter().map(|row| row.3).sum::<usize>(), 100_000);
+        let mut cached_frame_samples = Vec::new();
+        for sample in 0..5 {
+            let started = std::time::Instant::now();
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                (sample + 1) as f64 / 60.0,
+                Vec::new(),
+                viewport,
+            );
+            cached_frame_samples.push(started.elapsed().as_nanos());
+            assert!(find_headless_text_point(&shapes, "LINKED ENTITIES · 9999").is_some());
+            assert!(std::sync::Arc::ptr_eq(
+                &linked_rows,
+                &app.linked_entity_panel_cache
+                    .as_ref()
+                    .expect("graph-stable repaint retains linked rows")
+                    .rows
+            ));
+        }
+        cached_frame_samples.sort_unstable();
+        eprintln!(
+            "dense selected-hub cached frame median: {} ns",
+            cached_frame_samples[cached_frame_samples.len() / 2]
+        );
+        app.invalidate_network_groups();
+        assert!(app.linked_entity_panel_cache.is_none());
+        let rebuilt_rows = app.linked_entity_panel_rows(hub);
+        assert_eq!(rebuilt_rows.len(), 9_999);
+        assert!(!std::sync::Arc::ptr_eq(&linked_rows, &rebuilt_rows));
+
+        assert_eq!(super::linked_entity_page_range(9_999, 0, 25), 0..25);
+        assert_eq!(super::linked_entity_page_range(9_999, 1, 25), 25..50);
+        assert_eq!(
+            super::linked_entity_page_range(9_999, 399, 25),
+            9_975..9_999
+        );
+        assert_eq!(
+            super::linked_entity_page_range(9_999, usize::MAX, 25),
+            9_975..9_999
+        );
+        assert_eq!(super::linked_entity_page_range(0, 0, 25), 0..0);
     }
 
     #[test]
