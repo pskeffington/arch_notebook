@@ -30072,6 +30072,12 @@ impl eframe::App for App {
                         if let Some((origin, analysis)) = &network_proximity_analysis {
                             let origin = *origin;
                             let layers = &analysis.layers;
+                            let entity_names: HashMap<Uuid, &str> = self
+                                .case
+                                .entities
+                                .iter()
+                                .map(|entity| (entity.id, entity.name.as_str()))
+                                .collect();
                             if let Some(center) = self.case.entities.iter().find(|entity| entity.id == origin) {
                                 let reached_count: usize = layers.iter().map(Vec::len).sum();
                                 ui.label(egui::RichText::new(format!(
@@ -30080,41 +30086,53 @@ impl eframe::App for App {
                                     reached_count,
                                     count_with_noun(layers.len(), "hop layer", "hop layers"),
                                 )).small().color(muted));
-                                for (index, layer) in layers.iter().enumerate() {
-                                    let names = layer
-                                        .iter()
-                                        .take(3)
-                                        .filter_map(|id| self.case.entities.iter().find(|entity| entity.id == *id).map(|entity| entity.name.as_str()))
-                                        .collect::<Vec<_>>()
-                                        .join(" · ");
-                                    ui.horizontal(|ui| {
-                                        ui.label(format!(
-                                            "{} · {}",
-                                            count_with_noun(index + 1, "hop", "hops"),
-                                            count_with_noun(layer.len(), "entity", "entities"),
-                                        ));
-                                        if ui.small_button("Show layer").clicked() {
-                                            let mut fit_entities = Vec::with_capacity(layer.len() + 1);
-                                            fit_entities.push(origin);
-                                            fit_entities.extend(layer.iter().copied());
-                                            self.chart_fit_entities = Some(fit_entities);
-                                            self.chart_fit_path = None;
-                                            self.chart_focus_group = Some(layer.iter().copied().collect());
-                                            self.chart_focus = None;
-                                            self.chart_focus_link = None;
-                                            self.clear_path_result();
-                                            self.sql_source_focus = None;
-                                            self.selected = layer.first().copied();
-                                            self.selected_link = None;
-                                            self.page = WorkspacePage::Chart;
-                                            self.show_timeline = false;
+                                let mut requested_layer = None;
+                                egui::ScrollArea::vertical()
+                                    .id_salt(("geodesic_layer_rows", origin))
+                                    .max_height(220.0)
+                                    .show_rows(ui, 42.0, layers.len(), |ui, visible_layers| {
+                                        for index in visible_layers {
+                                            let Some(layer) = layers.get(index) else {
+                                                continue;
+                                            };
+                                            let names = layer
+                                                .iter()
+                                                .take(3)
+                                                .filter_map(|id| entity_names.get(id).copied())
+                                                .collect::<Vec<_>>()
+                                                .join(" · ");
+                                            ui.horizontal(|ui| {
+                                                ui.label(format!(
+                                                    "{} · {}",
+                                                    count_with_noun(index + 1, "hop", "hops"),
+                                                    count_with_noun(layer.len(), "entity", "entities"),
+                                                ));
+                                                if ui.small_button("Show layer").clicked() {
+                                                    requested_layer = Some(layer.clone());
+                                                }
+                                            });
+                                            ui.label(egui::RichText::new(if layer.len() > 3 {
+                                                format!("{names} · +{}", layer.len() - 3)
+                                            } else {
+                                                names
+                                            }).small().color(muted));
                                         }
                                     });
-                                    ui.label(egui::RichText::new(if layer.len() > 3 {
-                                        format!("{names} · +{}", layer.len() - 3)
-                                    } else {
-                                        names
-                                    }).small().color(muted));
+                                if let Some(layer) = requested_layer {
+                                    let mut fit_entities = Vec::with_capacity(layer.len() + 1);
+                                    fit_entities.push(origin);
+                                    fit_entities.extend(layer.iter().copied());
+                                    self.chart_fit_entities = Some(fit_entities);
+                                    self.chart_fit_path = None;
+                                    self.chart_focus_group = Some(layer.iter().copied().collect());
+                                    self.chart_focus = None;
+                                    self.chart_focus_link = None;
+                                    self.clear_path_result();
+                                    self.sql_source_focus = None;
+                                    self.selected = layer.first().copied();
+                                    self.selected_link = None;
+                                    self.page = WorkspacePage::Chart;
+                                    self.show_timeline = false;
                                 }
                             }
                         }
@@ -57191,6 +57209,89 @@ mod tests {
         ));
         app.invalidate_network_groups();
         assert!(app.connected_entity_counts_cache.is_none());
+    }
+
+    #[test]
+    fn geodesic_layer_rows_virtualize_deep_ten_thousand_entity_chain() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture parses");
+        case.entities = (0..10_000)
+            .map(|index| {
+                let mut entity = layout_entity(&format!("Deep Entity {index:05}"), "PERSON", false);
+                entity.id = Uuid::from_u128(940_000 + index as u128);
+                entity
+            })
+            .collect();
+        case.links.clear();
+        let origin = case.entities[0].id;
+        let layers = case.entities[1..]
+            .iter()
+            .map(|entity| vec![entity.id])
+            .collect();
+        let mut app = App::automation_context(case, "/tmp/geodesic-deep-chain.case.json");
+        app.page = super::WorkspacePage::Chart;
+        app.selected = Some(origin);
+        app.network_proximity_analysis = Some((
+            origin,
+            std::sync::Arc::new(super::proximity::Analysis {
+                layers,
+                ..super::proximity::Analysis::default()
+            }),
+        ));
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1_440.0, 1_600.0);
+        let initial =
+            render_headless_app_frame_at(&context, &mut app, &mut frame, 0.0, Vec::new(), viewport);
+        assert!(
+            collect_headless_texts(&initial)
+                .iter()
+                .any(|text| text.contains("9999 reachable entities across 9999 hop layers"))
+        );
+        let visible_actions = collect_headless_texts(&initial)
+            .iter()
+            .filter(|text| text.as_str() == "Show layer")
+            .count();
+        assert!(
+            visible_actions > 0 && visible_actions < 100,
+            "only visible hop rows should be built; got {visible_actions}"
+        );
+
+        let first_layer = find_headless_text_rect(&initial, "1 hop · 1 entity")
+            .expect("first geodesic layer is visible");
+        let scroll_point = egui::pos2(first_layer.center().x, first_layer.center().y + 20.0);
+        let mut tail = initial;
+        for step in 0..32 {
+            tail = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                (step + 1) as f64 / 60.0,
+                vec![
+                    egui::Event::PointerMoved(scroll_point),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -20_000.0),
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                viewport,
+            );
+            if find_headless_text_point(&tail, "9999 hops · 1 entity").is_some() {
+                break;
+            }
+        }
+        assert!(
+            find_headless_text_point(&tail, "9999 hops · 1 entity").is_some(),
+            "virtualized geodesic rows must scroll to the final hop"
+        );
+        let tail_actions = collect_headless_texts(&tail)
+            .iter()
+            .filter(|text| text.as_str() == "Show layer")
+            .count();
+        assert!(tail_actions > 0 && tail_actions < 100);
     }
 
     #[test]
