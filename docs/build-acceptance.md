@@ -1,6 +1,24 @@
 # Local build acceptance record
 
-## Synchronized installed build at current branch head — 2026-11-28
+## Current-branch launch readiness — 2026-11-29
+
+The product candidate is source `e27133d0df34e426ebbc91d12052c3a8b5ab9386`; the latest branch commit at this checkpoint is documentation-only `5d8d9582142f0562c9a4edc5228e2906f4a156b6`. Version remains `0.1.0`. Local build and repository hygiene gates pass, while exact-candidate hosted CI and release gates remain open.
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Rust unit suite | PASS | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`: 119 passed, 0 failed, 3 ignored. |
+| Formatting and workspace check | PASS | `cargo fmt --all -- --check` and `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline`: exit 0. |
+| Debug and optimized release builds | PASS | Locked offline builds exited 0. Optimized Linux binary SHA-256: `8d5734c80ae8138c8f948952a48dca52efc70a128fdb0ad5650210d205addd1a`. |
+| Packaging script syntax and whitespace | PASS | `bash -n` on the Linux/macOS installer and package scripts and `git diff --check`: exit 0. |
+| SQL automation and latest-run scalar-ID handoff | PASS | [IBM-SERIES-IMPORT-SCALAR-IDS-01](evidence/sql-automation/IBM-SERIES-IMPORT-SCALAR-IDS-01-20261129.md): fictional four-row export, latest successful run selection, populated endpoint IDs, unchanged case. |
+| Worktree | PASS | No tracked or untracked changes; ignored `target/` build cache retained. |
+| Exact-candidate hosted Linux/ARM64/macOS/Arch CI | BLOCKED | GitHub API/remote checks could not resolve `github.com` / `api.github.com`; the historical CI runs cited elsewhere target earlier commits. |
+| Integration into `main`, native interaction, IBM schema/application validation | NOT TESTED | These gates require remote/host/vendor environments not available in this local build pass. |
+| Tag, publication, macOS signing/notarization | NOT PERFORMED | Requires exact-candidate CI and explicit release-owner approval. |
+
+This record is a local launch-readiness checkpoint, not release approval. The remaining gates and handoff are listed in [RELEASING.md](../RELEASING.md#010-launch-readiness-checkpoint--2026-11-29).
+
+## Synchronized installed build — source c653f31 — 2026-11-28
 
 Rebuilt the current product branch and checked the installed current-user app. Product sources from `src`, `crates`, `assets`, `packaging`, and `scripts` are unchanged from `c653f31`; newer branch commits through `dac7300` contain documentation only. The release artifact and installed executable have the same digest, so the desktop launcher is synchronized with the branch's current product code.
 
