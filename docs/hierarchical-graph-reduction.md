@@ -43,10 +43,12 @@ Initial 10k sparse fixture: 10,000 nodes/30,000 relationship records; target ove
 
 ## Research basis and limits
 
-- Loukas, A. (2019). Graph Reduction with Spectral and Cut Guarantees. JMLR 20(116), 1–42. https://jmlr.org/papers/v20/18-680.html — multilevel contraction and approximation theory. Publisher abstract inspected; the proposed matching heuristic does not inherit the paper's guarantees without testing its assumptions.
+See [GRAPH-LIT-001: graph optimization literature and equation crosswalk](research/graph-optimization-equation-crosswalk.md) for nine primary papers, source equations E01–E10, project-derived formulas, validation limitations, and algorithm implementation order. Use this supplement to resolve counting conventions, spectral normalization, and evidence-preservation constraints before implementing COARSE-01.
+
+- Loukas, A. (2019). Graph Reduction with Spectral and Cut Guarantees. JMLR 20(116), 1–42. https://jmlr.org/papers/v20/18-680.html — multilevel contraction and approximation theory. Property 8 and Eq. (6)/Algorithm 2 inspected during GRAPH-LIT-001; the proposed matching heuristic does not inherit the paper's guarantees without testing its assumptions.
 - Traag, V. A., Waltman, L., & van Eck, N. J. (2019). From Louvain to Leiden: guaranteeing well-connected communities. Scientific Reports 9, 5233. https://doi.org/10.1038/s41598-019-41695-z — candidate community detection on a documented projection; connectivity results do not establish real-world affiliation.
 - Loukas, A., & Vandergheynst, P. (2018). Spectrally Approximating Large Graphs with Smaller Graphs. PMLR 80, 3237–3246. https://proceedings.mlr.press/v80/loukas18a.html — conditional spectral approximation research, not a guarantee for this implementation.
-- Arvind, V., Kobler, J., Rattan, G., & Verbitsky, O. (2017). Graph Isomorphism, Color Refinement, and Compactness. https://doi.org/10.1007/s00037-016-0147-6 — follow-up primary-source verification needed; color-refinement identity and limitation checked against the MathWorld Color Refinement entry. Exact page/equation crosswalk remains pending.
+- Arvind, V., Kobler, J., Rattan, G., & Verbitsky, O. (2017). Graph Isomorphism, Color Refinement, and Compactness. https://doi.org/10.1007/s00037-016-0147-6 — publisher and DBLP identity cross-checked; arXiv v3 §1 inspected. Final journal page crosswalk remains pending.
 - Existing vector UI literature matrix supplies GraphMaps, hybrid matrix views, layout evaluation and rendering context.
 
 Status: specification READY for implementation; no Rust changes, runtime tests, or performance results established by this documentation change.
