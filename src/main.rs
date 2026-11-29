@@ -1125,7 +1125,14 @@ struct LinkedEntityPanelCache {
 struct ProximityEntityNamesCache {
     chart_id: Uuid,
     graph_revision: u64,
-    names: std::sync::Arc<HashMap<Uuid, String>>,
+    names: std::sync::Arc<HashMap<Uuid, (String, String)>>,
+}
+
+#[derive(Clone)]
+struct BridgeIncidentRecordsCache {
+    chart_id: Uuid,
+    graph_revision: u64,
+    by_entity: HashMap<Uuid, std::sync::Arc<Vec<usize>>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1835,13 +1842,13 @@ fn proximity_map_node_hit_radius(member_count: usize, is_proxy: bool) -> f32 {
 
 fn proximity_group_sample_names(
     group: &proximity::ContactGroup,
-    entity_names: &HashMap<Uuid, String>,
+    entity_names: &HashMap<Uuid, (String, String)>,
 ) -> String {
     let names = group
         .members
         .iter()
         .take(2)
-        .filter_map(|id| entity_names.get(id).map(String::as_str))
+        .filter_map(|id| entity_names.get(id).map(|(name, _)| name.as_str()))
         .collect::<Vec<_>>();
     let remaining = group.members.len().saturating_sub(names.len());
     if remaining == 0 {
@@ -3123,6 +3130,7 @@ struct App {
     connected_entity_counts_cache: Option<ConnectedEntityCountsCache>,
     linked_entity_panel_cache: Option<LinkedEntityPanelCache>,
     proximity_entity_names_cache: Option<ProximityEntityNamesCache>,
+    bridge_incident_records_cache: Option<BridgeIncidentRecordsCache>,
     most_connected_measure: MostConnectedMeasure,
     most_connected_relationship: Option<String>,
     linked_search_depth: u8,
@@ -3854,6 +3862,7 @@ impl Default for App {
             connected_entity_counts_cache: None,
             linked_entity_panel_cache: None,
             proximity_entity_names_cache: None,
+            bridge_incident_records_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -5637,6 +5646,7 @@ impl App {
         self.connected_entity_counts_cache = None;
         self.linked_entity_panel_cache = None;
         self.proximity_entity_names_cache = None;
+        self.bridge_incident_records_cache = None;
         self.network_groups = None;
         self.community_analysis = None;
         self.selected_community_interaction = None;
@@ -5737,7 +5747,7 @@ impl App {
         rows
     }
 
-    fn proximity_entity_names(&mut self) -> std::sync::Arc<HashMap<Uuid, String>> {
+    fn proximity_entity_names(&mut self) -> std::sync::Arc<HashMap<Uuid, (String, String)>> {
         let cached = self.proximity_entity_names_cache.as_ref().filter(|cache| {
             cache.chart_id == self.case.active_chart_id
                 && cache.graph_revision == self.most_connected_graph_revision
@@ -5745,11 +5755,11 @@ impl App {
         if let Some(cache) = cached {
             return cache.names.clone();
         }
-        let names: std::sync::Arc<HashMap<Uuid, String>> = std::sync::Arc::new(
+        let names: std::sync::Arc<HashMap<Uuid, (String, String)>> = std::sync::Arc::new(
             self.case
                 .entities
                 .iter()
-                .map(|entity| (entity.id, entity.name.clone()))
+                .map(|entity| (entity.id, (entity.name.clone(), entity.kind.clone())))
                 .collect(),
         );
         self.proximity_entity_names_cache = Some(ProximityEntityNamesCache {
@@ -5758,6 +5768,38 @@ impl App {
             names: names.clone(),
         });
         names
+    }
+
+    fn bridge_incident_record_indices(&mut self, entity_id: Uuid) -> std::sync::Arc<Vec<usize>> {
+        let cache_is_current = self
+            .bridge_incident_records_cache
+            .as_ref()
+            .is_some_and(|cache| {
+                cache.chart_id == self.case.active_chart_id
+                    && cache.graph_revision == self.most_connected_graph_revision
+            });
+        if !cache_is_current {
+            let mut by_entity: HashMap<Uuid, Vec<usize>> = HashMap::new();
+            for (index, link) in self.case.links.iter().enumerate() {
+                by_entity.entry(link.from).or_default().push(index);
+                if link.to != link.from {
+                    by_entity.entry(link.to).or_default().push(index);
+                }
+            }
+            self.bridge_incident_records_cache = Some(BridgeIncidentRecordsCache {
+                chart_id: self.case.active_chart_id,
+                graph_revision: self.most_connected_graph_revision,
+                by_entity: by_entity
+                    .into_iter()
+                    .map(|(id, indices)| (id, std::sync::Arc::new(indices)))
+                    .collect(),
+            });
+        }
+        self.bridge_incident_records_cache
+            .as_ref()
+            .and_then(|cache| cache.by_entity.get(&entity_id))
+            .cloned()
+            .unwrap_or_else(|| std::sync::Arc::new(Vec::new()))
     }
 
     fn connection_table_cache_key(&self, scoped_entity: Option<Uuid>) -> ConnectionTableCacheKey {
@@ -6079,6 +6121,7 @@ impl App {
             connected_entity_counts_cache: None,
             linked_entity_panel_cache: None,
             proximity_entity_names_cache: None,
+            bridge_incident_records_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -30230,7 +30273,7 @@ impl eframe::App for App {
                                             let names = layer
                                                 .iter()
                                                 .take(3)
-                                                .filter_map(|id| entity_names.get(id).map(String::as_str))
+                                                .filter_map(|id| entity_names.get(id).map(|(name, _)| name.as_str()))
                                                 .collect::<Vec<_>>()
                                                 .join(" · ");
                                             ui.horizontal(|ui| {
@@ -30730,8 +30773,8 @@ impl eframe::App for App {
                                                     for record_row in rows {
                                                         let Some(link_index) = interaction.link_indices.get(record_row).copied() else { continue };
                                                         let Some(link) = self.case.links.get(link_index) else { continue };
-                                                        let from = entity_names.get(&link.from).map(String::as_str).unwrap_or("(missing)");
-                                                        let to = entity_names.get(&link.to).map(String::as_str).unwrap_or("(missing)");
+                                                        let from = entity_names.get(&link.from).map(|(name, kind)| format!("{name} · {kind}")).unwrap_or_else(|| "(missing)".into());
+                                                        let to = entity_names.get(&link.to).map(|(name, kind)| format!("{name} · {kind}")).unwrap_or_else(|| "(missing)".into());
                                                         if ui.selectable_label(false, format!("{} {} {}", from, if link.directed { "→" } else { "↔" }, to)).clicked() {
                                                             self.selected = Some(link.from);
                                                             self.selected_link = Some(link_index);
@@ -31199,80 +31242,79 @@ impl eframe::App for App {
                                 egui::CollapsingHeader::new("Inspect connection records")
                                 .id_salt(("network_bridge_records", entity_id))
                                 .show(ui, |ui| {
-                                    let incident_records: Vec<(usize, String, String)> = self
-                                        .case
-                                        .links
-                                        .iter()
-                                        .enumerate()
-                                        .filter(|(_, link)| {
-                                            link.from == *entity_id || link.to == *entity_id
-                                        })
-                                        .map(|(link_index, link)| {
-                                            let endpoint = |id| {
-                                                self.case
-                                                    .entities
-                                                    .iter()
-                                                    .find(|entity| entity.id == id)
-                                                    .map(|entity| format!("{} · {}", entity.name, entity.kind))
-                                                    .unwrap_or_else(|| "(missing entity)".into())
-                                            };
-                                            let (from, to, arrow) = if !link.directed {
-                                                (endpoint(link.from), endpoint(link.to), "↔")
-                                            } else if link.from == *entity_id {
-                                                (endpoint(link.from), endpoint(link.to), "→")
-                                            } else {
-                                                (endpoint(link.from), endpoint(link.to), "←")
-                                            };
-                                            let record_label = format!("{from} {arrow} {} {arrow} {to}", link.label);
-                                            let evidence = if link.source_reference.is_empty() {
-                                                "no evidence reference"
-                                            } else {
-                                                &link.source_reference
-                                            };
-                                            let notes = if link.source_notes.is_empty() {
-                                                "no source notes"
-                                            } else {
-                                                &link.source_notes
-                                            };
-                                            let details = format!(
-                                                "{} · confidence {} · ID {} · evidence {} · {}",
-                                                if link.date.is_empty() { "undated" } else { &link.date },
-                                                link.confidence,
-                                                if link.connection_id.is_empty() { "(none)" } else { &link.connection_id },
-                                                evidence,
-                                                notes,
-                                            );
-                                            (link_index, record_label, details)
-                                        })
-                                        .collect();
+                                    let incident_records =
+                                        self.bridge_incident_record_indices(*entity_id);
                                     ui.label(egui::RichText::new(format!(
                                         "{} links touch this entity; direction is shown but ignored for bridge detection.",
                                         incident_records.len()
                                     )).small().color(muted));
+                                    let entity_names = self.proximity_entity_names();
                                     egui::ScrollArea::vertical()
+                                        .id_salt(("network_bridge_record_rows", entity_id))
+                                        .auto_shrink([false, false])
                                         .max_height(120.0)
-                                        .show(ui, |ui| {
-                                            for (link_index, label, details) in &incident_records {
-                                                if ui
-                                                    .selectable_label(
-                                                        self.selected_link == Some(*link_index),
-                                                        label,
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.selected = None;
-                                                    self.selected_link = Some(*link_index);
-                                                    self.chart_focus = None;
-                                                    self.chart_focus_link = Some(*link_index);
-                                                    self.chart_focus_group = None;
-                                                    self.chart_fit_entities = None;
-                                                    self.chart_fit_path = None;
-                                                    self.clear_path_result();
-                                                    self.sql_source_focus = None;
-                                                    self.page = WorkspacePage::Chart;
-                                                    self.show_timeline = false;
-                                                }
-                                                ui.label(egui::RichText::new(details).small().color(muted));
+                                        .show_rows(ui, 38.0, incident_records.len(), |ui, rows| {
+                                            for row in rows {
+                                                let Some(link_index) = incident_records.get(row).copied() else {
+                                                    continue;
+                                                };
+                                                let Some(link) = self.case.links.get(link_index) else {
+                                                    continue;
+                                                };
+                                                let endpoint = |id| {
+                                                    entity_names
+                                                        .get(&id)
+                                                        .map(|(name, kind)| format!("{name} · {kind}"))
+                                                        .unwrap_or_else(|| "(missing entity)".into())
+                                                };
+                                                let (from, to, arrow) = if !link.directed {
+                                                    (endpoint(link.from), endpoint(link.to), "↔")
+                                                } else if link.from == *entity_id {
+                                                    (endpoint(link.from), endpoint(link.to), "→")
+                                                } else {
+                                                    (endpoint(link.from), endpoint(link.to), "←")
+                                                };
+                                                let record_label = format!("{from} {arrow} {} {arrow} {to}", link.label);
+                                                let evidence = if link.source_reference.is_empty() {
+                                                    "no evidence reference"
+                                                } else {
+                                                    &link.source_reference
+                                                };
+                                                let notes = if link.source_notes.is_empty() {
+                                                    "no source notes"
+                                                } else {
+                                                    &link.source_notes
+                                                };
+                                                let details = format!(
+                                                    "{} · confidence {} · ID {} · evidence {} · {}",
+                                                    if link.date.is_empty() { "undated" } else { &link.date },
+                                                    link.confidence,
+                                                    if link.connection_id.is_empty() { "(none)" } else { &link.connection_id },
+                                                    evidence,
+                                                    notes,
+                                                );
+                                                ui.push_id(("network_bridge_record", entity_id, link_index), |ui| {
+                                                    if ui
+                                                        .selectable_label(
+                                                            self.selected_link == Some(link_index),
+                                                            record_label,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.selected = None;
+                                                        self.selected_link = Some(link_index);
+                                                        self.chart_focus = None;
+                                                        self.chart_focus_link = Some(link_index);
+                                                        self.chart_focus_group = None;
+                                                        self.chart_fit_entities = None;
+                                                        self.chart_fit_path = None;
+                                                        self.clear_path_result();
+                                                        self.sql_source_focus = None;
+                                                        self.page = WorkspacePage::Chart;
+                                                        self.show_timeline = false;
+                                                    }
+                                                    ui.label(egui::RichText::new(details).small().color(muted));
+                                                });
                                             }
                                         });
                                 });
@@ -53795,11 +53837,11 @@ mod tests {
             map_viewport,
         );
         let selected_analysis = &app.network_proximity_analysis.as_ref().unwrap().1;
-        let entity_names: std::collections::HashMap<Uuid, String> = app
+        let entity_names: std::collections::HashMap<Uuid, (String, String)> = app
             .case
             .entities
             .iter()
-            .map(|entity| (entity.id, entity.name.clone()))
+            .map(|entity| (entity.id, (entity.name.clone(), entity.kind.clone())))
             .collect();
         let selected_summary = format!(
             "Selected G{} ({}) ↔ G{} ({}) · {} exact records",
@@ -57547,7 +57589,10 @@ mod tests {
         let first = app.proximity_entity_names();
         let second = app.proximity_entity_names();
         assert!(std::sync::Arc::ptr_eq(&first, &second));
-        assert_eq!(first.get(&entity_id), Some(&case.entities[0].name));
+        assert_eq!(
+            first.get(&entity_id).map(|(name, _)| name.as_str()),
+            Some(case.entities[0].name.as_str())
+        );
 
         case.entities[0].name = "Updated indexed name".into();
         app.case = case;
@@ -57555,9 +57600,49 @@ mod tests {
         let rebuilt = app.proximity_entity_names();
         assert!(!std::sync::Arc::ptr_eq(&first, &rebuilt));
         assert_eq!(
-            rebuilt.get(&entity_id).map(String::as_str),
+            rebuilt.get(&entity_id).map(|(name, _)| name.as_str()),
             Some("Updated indexed name")
         );
+    }
+
+    #[test]
+    fn bridge_record_index_handles_hundred_thousand_hub_links_and_invalidates() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture parses");
+        let entity_template = case.entities[0].clone();
+        let link_template = case.links[0].clone();
+        case.entities = (0..10_000)
+            .map(|index| Entity {
+                id: Uuid::from_u128(980_000 + index as u128),
+                name: format!("Bridge Neighbor {index:05}"),
+                ..entity_template.clone()
+            })
+            .collect();
+        let hub = case.entities[0].id;
+        case.links = (0..100_000)
+            .map(|index| {
+                let target = 1 + index % (case.entities.len() - 1);
+                super::Link {
+                    from: hub,
+                    to: case.entities[target].id,
+                    connection_id: format!("BRIDGE-RECORD-{index:06}"),
+                    ..link_template.clone()
+                }
+            })
+            .collect();
+        let mut app = App::automation_context(case, "/tmp/bridge-record-index.case.json");
+
+        let first = app.bridge_incident_record_indices(hub);
+        let second = app.bridge_incident_record_indices(hub);
+        assert_eq!(first.len(), 100_000);
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+
+        app.case.links.pop();
+        app.invalidate_network_groups();
+        let rebuilt = app.bridge_incident_record_indices(hub);
+        assert_eq!(rebuilt.len(), 99_999);
+        assert!(!std::sync::Arc::ptr_eq(&first, &rebuilt));
     }
 
     #[test]
