@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -16,6 +17,59 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BENCHMARK = "headless_chart_ui_and_egui_tessellation_cpu"
 TEST_NAME = "tests::benchmark_headless_chart_ui_and_tessellation_cpu"
+
+
+def run_streamed(
+    command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    label: str,
+    cargo_json: bool = False,
+) -> str:
+    """Run a long QA command while keeping its output visible and available for parsing."""
+    print(f"{label}…", file=sys.stderr, flush=True)
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    assert process.stdout is not None
+    output: list[str] = []
+    for line in process.stdout:
+        output.append(line)
+        if cargo_json and line.startswith("{"):
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                message = {}
+            reason = message.get("reason")
+            if reason == "compiler-message":
+                rendered = message.get("message", {}).get("rendered")
+                if rendered:
+                    print(rendered, end="", file=sys.stderr, flush=True)
+            elif reason == "compiler-artifact":
+                target = message.get("target", {})
+                if target.get("test") and target.get("name") == "arch-notebook":
+                    print("Built release benchmark test binary.", file=sys.stderr, flush=True)
+            elif reason == "build-finished":
+                print(
+                    f"Cargo build finished: {'PASS' if message.get('success') else 'FAIL'}.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        else:
+            print(line, end="", file=sys.stderr, flush=True)
+    return_code = process.wait()
+    if return_code:
+        print("Command failed; final output lines follow:", file=sys.stderr)
+        print("".join(output[-30:]), end="", file=sys.stderr, flush=True)
+        raise subprocess.CalledProcessError(return_code, command, output="".join(output))
+    return "".join(output)
 
 
 def find_report(output: str) -> dict:
@@ -68,7 +122,7 @@ def main() -> int:
 
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = str(args.target_dir.resolve())
-    build = subprocess.run(
+    build_output = run_streamed(
         [
             "cargo",
             "test",
@@ -80,12 +134,11 @@ def main() -> int:
         ],
         cwd=ROOT,
         env=env,
-        check=True,
-        capture_output=True,
-        text=True,
+        label="Building release benchmark test binary",
+        cargo_json=True,
     )
     test_binary = None
-    for line in build.stdout.splitlines():
+    for line in build_output.splitlines():
         try:
             message = json.loads(line)
         except json.JSONDecodeError:
@@ -128,6 +181,11 @@ def main() -> int:
                     pan_order = list(reversed(pan_settings))
                 fixture_index += 1
                 for pan_index, pan in enumerate(pan_order):
+                    print(
+                        f"Benchmarking {family} {size} entities at pan {pan[0]},{pan[1]}…",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     run_fixture = temp / f"{family}-{size}-pan-{pan[0]}-{pan[1]}.case.json"
                     case = json.loads(fixture.read_text(encoding="utf-8"))
                     case["active_chart_pan"] = list(pan)
@@ -141,7 +199,7 @@ def main() -> int:
                     case_env["ARCH_NOTEBOOK_CHART_RENDER_BENCH_CULL_FIRST"] = str(
                         (fixture_index + pan_index) % 2 == 0
                     ).lower()
-                    completed = subprocess.run(
+                    completed_output = run_streamed(
                         [
                             str(test_binary),
                             "--exact",
@@ -152,11 +210,9 @@ def main() -> int:
                         ],
                         cwd=ROOT,
                         env=case_env,
-                        check=True,
-                        capture_output=True,
-                        text=True,
+                        label=f"Running culling A/B for {family} {size}",
                     )
-                    report = find_report(completed.stdout + "\n" + completed.stderr)
+                    report = find_report(completed_output)
                     report["fixture_family"] = family
                     report["pan_points"] = list(pan)
                     variants = {variant["culling_enabled"]: variant for variant in report["variants"]}

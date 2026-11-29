@@ -27452,8 +27452,17 @@ impl eframe::App for App {
                             }
                         }
                         for e in &self.case.entities {
-                            let c=center(e); let entity_color=chart_conditional_attribute_color(&e.attributes, &self.case.labels).unwrap_or(e.color);let fill=egui::Color32::from_rgb(entity_color[0],entity_color[1],entity_color[2]);
+                            let c=center(e);
                             let r=egui::Rect::from_center_size(c,egui::vec2(142.0,56.0)*self.chart_zoom);
+                            if !chart_entity_paint_may_intersect_viewport(
+                                r,
+                                rect,
+                                self.chart_zoom,
+                                e.attributes.len(),
+                            ) {
+                                continue;
+                            }
+                            let entity_color=chart_conditional_attribute_color(&e.attributes, &self.case.labels).unwrap_or(e.color);let fill=egui::Color32::from_rgb(entity_color[0],entity_color[1],entity_color[2]);
                             let picked=self.selected_entities.contains(&e.id)
                                 || self.selected == Some(e.id);
                             let drawing_source = self.link_creation_from == Some(e.id);
@@ -33734,6 +33743,39 @@ fn connection_curve_control_bounds(
         include(start.lerp(end, 0.5) + normal * lane * 2.0);
     }
     egui::Rect::from_min_max(min, max)
+}
+
+/// Conservatively skips node painting when the card and its decorations are
+/// outside the chart viewport. The allowance covers entity glyphs, strokes,
+/// and the optional attribute rows painted below the card.
+fn chart_entity_paint_may_intersect_viewport(
+    card_bounds: egui::Rect,
+    viewport: egui::Rect,
+    zoom: f32,
+    attribute_count: usize,
+) -> bool {
+    if !zoom.is_finite()
+        || !card_bounds.min.x.is_finite()
+        || !card_bounds.min.y.is_finite()
+        || !card_bounds.max.x.is_finite()
+        || !card_bounds.max.y.is_finite()
+    {
+        return true;
+    }
+
+    let attribute_extension = if attribute_count > 0 {
+        36.0 * zoom.abs()
+    } else {
+        0.0
+    };
+    let paint_bounds = card_bounds.union(egui::Rect::from_min_max(
+        card_bounds.left_bottom(),
+        egui::pos2(
+            card_bounds.right(),
+            card_bounds.bottom() + attribute_extension,
+        ),
+    ));
+    paint_bounds.expand(4.0).intersects(viewport)
 }
 
 /// Conservatively keeps a routed record when its line or nearby chart
@@ -53778,7 +53820,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_chart_paint_culls_offscreen_relationship_labels() {
+    fn headless_chart_paint_culls_offscreen_relationships_and_entities() {
         fn count_relationship_labels(shapes: &[egui::epaint::ClippedShape]) -> usize {
             fn count(shape: &egui::epaint::Shape) -> usize {
                 match shape {
@@ -53837,6 +53879,9 @@ mod tests {
         let visible_shapes =
             render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
         let visible_relationship_labels = count_relationship_labels(&visible_shapes);
+        let visible_entity_text = collect_headless_texts(&visible_shapes);
+        assert!(visible_entity_text.iter().any(|text| text == "Source"));
+        assert!(visible_entity_text.iter().any(|text| text == "Target"));
 
         let drag_start = find_headless_text_point(&visible_shapes, "CONTACTS")
             .expect("visible relationship label provides a point inside the chart canvas");
@@ -53869,6 +53914,7 @@ mod tests {
             "headless drag should pan chart by the pointer delta; got {:?}",
             app.chart_pan
         );
+        app.selected = Some(Uuid::from_u128(1));
         let offscreen_shapes = render_headless_app_frame(
             &context,
             &mut app,
@@ -53877,10 +53923,19 @@ mod tests {
             vec![primary_button(drag_end, false)],
         );
         let offscreen_relationship_labels = count_relationship_labels(&offscreen_shapes);
+        let offscreen_entity_text = collect_headless_texts(&offscreen_shapes);
 
         assert!(
             visible_relationship_labels > offscreen_relationship_labels + 10,
             "visible relationships should emit more chart-label shapes before pan (visible={visible_relationship_labels}, panned={offscreen_relationship_labels})"
+        );
+        assert!(!offscreen_entity_text.iter().any(|text| text == "Source"));
+        assert!(!offscreen_entity_text.iter().any(|text| text == "Target"));
+        assert_eq!(app.case.entities.len(), 2, "culling must retain chart data");
+        assert_eq!(
+            app.selected,
+            Some(Uuid::from_u128(1)),
+            "selection remains intact"
         );
     }
 
