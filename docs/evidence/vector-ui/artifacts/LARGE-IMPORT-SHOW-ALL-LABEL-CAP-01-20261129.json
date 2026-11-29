@@ -570,7 +570,7 @@
     "svg_and_png_assets_match_repository": true
   },
   "current_source_path_pane_release_ui_probe": {
-    "source_commit": "6d26b116f3dd6841512fd0e765bc2cc73f37df84",
+    "source_commit": "2f808d73f00ff4ccd6b47519733b9c6c532957ce",
     "synthetic_10k_100k": {
       "fixture_sha256": "8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8",
       "entities": 10000,
@@ -583,19 +583,19 @@
           "clipped_shapes": 20350,
           "mesh_vertices": 94350,
           "mesh_indices": 152895,
-          "frame_median_ns": 79592815,
-          "tessellation_median_ns": 1433238
+          "frame_median_ns": 84480901,
+          "tessellation_median_ns": 1264326
         },
         {
           "culling_enabled": false,
           "clipped_shapes": 20350,
           "mesh_vertices": 94350,
           "mesh_indices": 152895,
-          "frame_median_ns": 80800087,
-          "tessellation_median_ns": 1150920
+          "frame_median_ns": 83803948,
+          "tessellation_median_ns": 1239675
         }
       ],
-      "pick_median_ns": 3566,
+      "pick_median_ns": 3628,
       "result": "PASS"
     },
     "clinton_2813_6173": {
@@ -611,19 +611,19 @@
           "clipped_shapes": 5982,
           "mesh_vertices": 36216,
           "mesh_indices": 65097,
-          "frame_median_ns": 17202954,
-          "tessellation_median_ns": 894383
+          "frame_median_ns": 18278215,
+          "tessellation_median_ns": 972325
         },
         {
           "culling_enabled": false,
           "clipped_shapes": 5982,
           "mesh_vertices": 36216,
           "mesh_indices": 65097,
-          "frame_median_ns": 16856188,
-          "tessellation_median_ns": 945475
+          "frame_median_ns": 18231247,
+          "tessellation_median_ns": 1023237
         }
       ],
-      "pick_median_ns": 4714,
+      "pick_median_ns": 2865,
       "result": "PASS"
     },
     "clinton_topology": {
@@ -636,17 +636,23 @@
         23,
         3
       ],
-      "topology_frame_median_ns": 17535122,
-      "hidden_topology_frame_median_ns": 17408316,
-      "topology_tessellation_median_ns": 455131,
-      "hidden_topology_tessellation_median_ns": 384860
+      "topology_frame_median_ns": 18150338,
+      "hidden_topology_frame_median_ns": 17571970,
+      "topology_tessellation_median_ns": 464694,
+      "hidden_topology_tessellation_median_ns": 387972
     },
-    "release_binary_sha256": "60db1a53975476d53c27669374af870f2e8d381d45b3a29ef13fddfe235d593d",
+    "release_binary_sha256": "dec26a73adc3ac56f40f14867f1bf30345db22723f8313c866f076a936e602c2",
     "isolated_installer_acceptance": "PASS",
     "installer_acceptance_report_sha256": "1155de22a47fa26b557b40bf61a058b594e871c931f51f3b4da5e487ba186a77",
     "limitations": [
       "headless UI and CPU tessellation; excludes GPU, compositor, native input latency, and FPS",
       "Clinton evidence contains aggregate values and fixture hash only"
-    ]
+    ],
+    "isolated_installer_acceptance_report_sha256": "f29fbbab6cfc368f7a97a8bfa93d820a16ec8b25cfced53be8a0dfc25fb4e62e",
+    "raw_log_sha256": {
+      "synthetic_10k_100k": "bc0eb1cdacb6429e72850896a94960be38f2ef8bd4743d3d82f0197716981df1",
+      "clinton": "6df983ebad52b00831cb8fa2bab8ceff0359b585022a40cabfe289df5e3a6ad6",
+      "clinton_topology": "c8d2fa54e9367c5590283cb1721cf278aeca6c82b2b5cb1845c43eb3c72072eb"
+    }
   }
 }
