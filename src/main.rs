@@ -2994,6 +2994,7 @@ struct App {
     chart_link_overlap_cycle: usize,
     page: WorkspacePage,
     entity_sort: EntitySort,
+    chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Vec<usize>)>,
     most_connected_measure: MostConnectedMeasure,
     most_connected_relationship: Option<String>,
     linked_search_depth: u8,
@@ -3485,6 +3486,13 @@ enum EntitySort {
     Connections,
 }
 
+fn compare_casefolded(first: &str, second: &str) -> std::cmp::Ordering {
+    first
+        .chars()
+        .flat_map(char::to_lowercase)
+        .cmp(second.chars().flat_map(char::to_lowercase))
+}
+
 #[derive(Default, PartialEq, Clone, Copy)]
 enum ChartSearchScope {
     #[default]
@@ -3709,6 +3717,7 @@ impl Default for App {
             chart_link_overlap_cycle: 0,
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
+            chart_entity_order_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -4085,6 +4094,52 @@ fn demo_case() -> CaseFile {
 }
 
 impl App {
+    fn sorted_chart_entity_indices(&mut self) -> Vec<usize> {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for entity in &self.case.entities {
+            std::hash::Hash::hash(&entity.id, &mut hasher);
+            std::hash::Hash::hash(&entity.name, &mut hasher);
+            std::hash::Hash::hash(&entity.kind, &mut hasher);
+        }
+        let fingerprint = std::hash::Hasher::finish(&hasher);
+        if let Some((chart_id, sort, cached_fingerprint, indices)) = &self.chart_entity_order_cache
+            && *chart_id == self.case.active_chart_id
+            && *sort == self.entity_sort
+            && *cached_fingerprint == fingerprint
+        {
+            return indices.clone();
+        }
+
+        let mut indices: Vec<usize> = (0..self.case.entities.len()).collect();
+        match self.entity_sort {
+            EntitySort::Name => indices.sort_by(|left, right| {
+                compare_casefolded(
+                    &self.case.entities[*left].name,
+                    &self.case.entities[*right].name,
+                )
+            }),
+            EntitySort::Type => indices.sort_by(|left, right| {
+                compare_casefolded(
+                    &self.case.entities[*left].kind,
+                    &self.case.entities[*right].kind,
+                )
+                .then_with(|| {
+                    self.case.entities[*left]
+                        .name
+                        .cmp(&self.case.entities[*right].name)
+                })
+            }),
+            EntitySort::Connections => {}
+        }
+        self.chart_entity_order_cache = Some((
+            self.case.active_chart_id,
+            self.entity_sort,
+            fingerprint,
+            indices.clone(),
+        ));
+        indices
+    }
+
     fn new_saved_sql_search_draft(&self, id: Uuid) -> Result<SavedSqlSearch, String> {
         saved_sql_search_from_draft(
             id,
@@ -5448,6 +5503,7 @@ impl App {
             chart_link_overlap_cycle: 0,
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
+            chart_entity_order_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -16142,6 +16198,12 @@ fn theme_line_event_assignments(
     entities: &[Entity],
     links: &[Link],
 ) -> (Vec<Uuid>, HashMap<Uuid, Vec<Uuid>>) {
+    if !entities
+        .iter()
+        .any(|entity| entity.representation == EntityRepresentation::ThemeLine)
+    {
+        return (Vec::new(), HashMap::new());
+    }
     let entity_by_id: HashMap<Uuid, &Entity> =
         entities.iter().map(|entity| (entity.id, entity)).collect();
     let mut theme_lines: Vec<Uuid> = entities
@@ -22488,22 +22550,36 @@ impl eframe::App for App {
                                 .map(|entity| (entity.id, entity.name.clone()))
                                 .collect()
                         };
-                        let mut sorted: Vec<(usize, &Entity, String, String)> = self.case.entities.iter()
-                            .filter(|_| search_entities)
-                            .filter_map(|entity| {
-                                let rank = if query_terms.is_empty() {
-                                    0
-                                } else {
-                                    let searchable = entity_search_index.get(&entity.id)?;
-                                    if !chart_search_text_matches(searchable, &query_terms) {
-                                        return None;
-                                    }
-                                    chart_search_rank(&entity.name.to_lowercase(), searchable, &query_lower, &query_terms)
-                                };
-                                Some((rank, entity, entity.name.to_lowercase(), entity.kind.to_lowercase()))
-                            })
-                            .collect();
-                        sorted.sort_by(|(rank_a,a,name_a,kind_a),(rank_b,b,name_b,kind_b)| {
+                        let use_cached_order = query_terms.is_empty()
+                            && search_entities
+                            && self.entity_sort != EntitySort::Connections;
+                        let cached_indices = use_cached_order
+                            .then(|| self.sorted_chart_entity_indices());
+                        let mut sorted: Vec<(usize, &Entity, String, String)> = if let Some(indices) = cached_indices {
+                            indices
+                                .into_iter()
+                                .filter_map(|index| self.case.entities.get(index))
+                                .map(|entity| (0, entity, String::new(), String::new()))
+                                .collect()
+                        } else {
+                            self.case.entities.iter()
+                                .filter(|_| search_entities)
+                                .filter_map(|entity| {
+                                    let rank = if query_terms.is_empty() {
+                                        0
+                                    } else {
+                                        let searchable = entity_search_index.get(&entity.id)?;
+                                        if !chart_search_text_matches(searchable, &query_terms) {
+                                            return None;
+                                        }
+                                        chart_search_rank(&entity.name.to_lowercase(), searchable, &query_lower, &query_terms)
+                                    };
+                                    Some((rank, entity, entity.name.to_lowercase(), entity.kind.to_lowercase()))
+                                })
+                                .collect()
+                        };
+                        if !use_cached_order {
+                            sorted.sort_by(|(rank_a,a,name_a,kind_a),(rank_b,b,name_b,kind_b)| {
                             if !query_terms.is_empty() {
                                 let rank_order = rank_b.cmp(rank_a);
                                 if rank_order != std::cmp::Ordering::Equal {
@@ -22515,7 +22591,8 @@ impl eframe::App for App {
                                 EntitySort::Type=>kind_a.cmp(kind_b).then_with(||a.name.cmp(&b.name)),
                                 EntitySort::Connections=>connected_counts.get(&b.id).copied().unwrap_or_default().cmp(&connected_counts.get(&a.id).copied().unwrap_or_default()),
                             }
-                        });
+                            });
+                        }
                         egui::ScrollArea::vertical().show(ui,|ui| {
                             let entity_matches = sorted.len();
                             if query_terms.is_empty()
@@ -26481,12 +26558,17 @@ impl eframe::App for App {
                             link_lanes: _,
                             entity_positions,
                             route_lanes,
-                        } = chart_vector_geometry_with_coordinates(
+                        } = chart_vector_geometry_with_coordinates_and_detail(
                             &self.case,
                             rect,
                             chart_zoom,
                             chart_pan,
                             coordinates,
+                            !dense_chart_mode
+                                || dense_chart_detail_mode
+                                || !self.path_link_result.is_empty()
+                                || self.sql_source_focus.is_some()
+                                || self.chart_focus_group.is_some(),
                         );
                         let hovered_entity_id = response.hover_pos().and_then(|pointer| {
                             chart_entity_at_position_with_mode(
@@ -26662,7 +26744,28 @@ impl eframe::App for App {
                         } else {
                             AUTO_RELATIONSHIP_LABEL_LIMIT + 1
                         });
-                        for (link_index, link) in self.case.links.iter().enumerate() {
+                        let dense_unfocused_overview = dense_chart_mode
+                            && !dense_chart_detail_mode
+                            && path_link_indices.is_empty()
+                            && self.sql_source_focus.is_none()
+                            && self.chart_focus_group.is_none();
+                        let visible_link_indices = if dense_unfocused_overview {
+                            let mut indices =
+                                chart_dense_relationship_sample_indices(self.case.links.len());
+                            if let Some(selected_link) = self.selected_link
+                                && selected_link < self.case.links.len()
+                                && !indices.contains(&selected_link)
+                            {
+                                indices.push(selected_link);
+                            }
+                            indices
+                        } else {
+                            (0..self.case.links.len()).collect()
+                        };
+                        for link_index in visible_link_indices {
+                            let Some(link) = self.case.links.get(link_index) else {
+                                continue;
+                            };
                             if let (Some(&a_index), Some(&b_index)) =
                                 (entity_indices.get(&link.from), entity_indices.get(&link.to))
                             {
@@ -26675,19 +26778,6 @@ impl eframe::App for App {
                                     &link.attributes,
                                     &self.case.labels,
                                 );
-                                if dense_chart_mode
-                                    && !dense_chart_detail_mode
-                                    && !chart_dense_relationship_is_sampled(
-                                        link_index,
-                                        self.case.links.len(),
-                                    )
-                                    && self.selected_link != Some(link_index)
-                                    && !in_path
-                                    && !in_source
-                                    && !in_group
-                                {
-                                    continue;
-                                }
                                 let points = connection_curve_points(
                                     ca,
                                     cb,
@@ -27301,15 +27391,15 @@ impl eframe::App for App {
                         );
                         let navigator_started = Instant::now();
                         let map_point = |entity: &Entity| chart_navigator_map_point(entity, navigator_map, coordinates);
-                        for (link_index, link) in self.case.links.iter().enumerate() {
-                            if dense_chart_mode
-                                && !chart_dense_relationship_is_sampled(
-                                    link_index,
-                                    self.case.links.len(),
-                                )
-                            {
+                        let navigator_link_indices = if dense_chart_mode {
+                            chart_dense_relationship_sample_indices(self.case.links.len())
+                        } else {
+                            (0..self.case.links.len()).collect()
+                        };
+                        for link_index in navigator_link_indices {
+                            let Some(link) = self.case.links.get(link_index) else {
                                 continue;
-                            }
+                            };
                             if let (Some(from), Some(to)) = (
                                 entity_indices
                                     .get(&link.from)
@@ -32400,15 +32490,36 @@ fn chart_vector_geometry_with_coordinates(
     pan: egui::Vec2,
     coordinates: ChartCoordinateMap,
 ) -> ChartVectorGeometry {
+    chart_vector_geometry_with_coordinates_and_detail(case, rect, zoom, pan, coordinates, true)
+}
+
+fn chart_vector_geometry_with_coordinates_and_detail(
+    case: &CaseFile,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    coordinates: ChartCoordinateMap,
+    include_all_routes: bool,
+) -> ChartVectorGeometry {
     let transform = ChartTransform::with_coordinates(rect, zoom, pan, coordinates);
     let center = |entity: &Entity| transform.normalized_to_screen(entity.x, entity.y);
-    let link_lanes = link_lane_offsets(case);
+    let included_links: Vec<usize> = if include_all_routes {
+        (0..case.links.len()).collect()
+    } else {
+        chart_dense_relationship_sample_indices(case.links.len())
+    };
+    let link_lanes = link_lane_offsets_for_indices(case, &included_links);
     let entity_positions: HashMap<Uuid, egui::Pos2> = case
         .entities
         .iter()
         .map(|entity| (entity.id, center(entity)))
         .collect();
-    let route_lanes = geometric_link_lane_offsets(case, &entity_positions, &link_lanes);
+    let route_lanes = geometric_link_lane_offsets_for_indices(
+        case,
+        &entity_positions,
+        &link_lanes,
+        &included_links,
+    );
     ChartVectorGeometry {
         link_lanes,
         entity_positions,
@@ -32475,16 +32586,14 @@ fn chart_should_simplify_relationship_routes(link_count: usize) -> bool {
     link_count > DENSE_CHART_RELATIONSHIP_LIMIT
 }
 
-fn chart_dense_relationship_is_sampled(link_index: usize, link_count: usize) -> bool {
-    if link_count <= DENSE_CHART_ROUTE_SAMPLE_LIMIT {
-        return true;
+fn chart_dense_relationship_sample_indices(link_count: usize) -> Vec<usize> {
+    let count = link_count.min(DENSE_CHART_ROUTE_SAMPLE_LIMIT);
+    if count == 0 {
+        return Vec::new();
     }
-    let stride = link_count.div_ceil(DENSE_CHART_ROUTE_SAMPLE_LIMIT) as u64;
-    let mut hash = (link_index as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
-    hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    hash ^= hash >> 31;
-    hash % stride == 0
+    (0..count)
+        .map(|sample| sample.saturating_mul(link_count) / count)
+        .collect()
 }
 
 fn chart_simplifies_relationship_route(
@@ -32819,7 +32928,13 @@ fn benchmark_community_layout(
     }))
 }
 
+#[cfg(test)]
 fn link_lane_offsets(case: &CaseFile) -> Vec<f32> {
+    let included_links = (0..case.links.len()).collect::<Vec<_>>();
+    link_lane_offsets_for_indices(case, &included_links)
+}
+
+fn link_lane_offsets_for_indices(case: &CaseFile, included_links: &[usize]) -> Vec<f32> {
     let links = &case.links;
     // Keep the common unique-edge case allocation-light: only allocate a
     // per-pair vector after a second record actually uses that pair. UUIDs
@@ -32827,7 +32942,10 @@ fn link_lane_offsets(case: &CaseFile) -> Vec<f32> {
     // entity names and external IDs on every chart frame.
     let mut first_record_by_pair: HashMap<(Uuid, Uuid), usize> = HashMap::new();
     let mut duplicate_groups: HashMap<(Uuid, Uuid), Vec<usize>> = HashMap::new();
-    for (index, link) in links.iter().enumerate() {
+    for index in included_links.iter().copied() {
+        let Some(link) = links.get(index) else {
+            continue;
+        };
         let pair = if link.from <= link.to {
             (link.from, link.to)
         } else {
@@ -32889,10 +33007,21 @@ fn link_lane_offsets(case: &CaseFile) -> Vec<f32> {
     offsets
 }
 
+#[cfg(test)]
 fn geometric_link_lane_offsets(
     case: &CaseFile,
     entity_positions: &HashMap<Uuid, egui::Pos2>,
     ordinary_lanes: &[f32],
+) -> Vec<f32> {
+    let included_links = (0..case.links.len()).collect::<Vec<_>>();
+    geometric_link_lane_offsets_for_indices(case, entity_positions, ordinary_lanes, &included_links)
+}
+
+fn geometric_link_lane_offsets_for_indices(
+    case: &CaseFile,
+    entity_positions: &HashMap<Uuid, egui::Pos2>,
+    ordinary_lanes: &[f32],
+    included_links: &[usize],
 ) -> Vec<f32> {
     let coordinate_key = |value: f32| if value == 0.0 { 0 } else { value.to_bits() };
     let point_key = |point: egui::Pos2| (coordinate_key(point.x), coordinate_key(point.y));
@@ -32914,7 +33043,10 @@ fn geometric_link_lane_offsets(
     }
 
     let mut groups: HashMap<((u32, u32), (u32, u32)), Vec<usize>> = HashMap::new();
-    for (index, link) in case.links.iter().enumerate() {
+    for index in included_links.iter().copied() {
+        let Some(link) = case.links.get(index) else {
+            continue;
+        };
         let (Some(start), Some(end)) = (
             entity_positions.get(&link.from),
             entity_positions.get(&link.to),
@@ -50504,7 +50636,7 @@ mod tests {
                 "culling_order": culling_order,
                 "sample_order": "culling variants alternate order within each warmup and measurement pair",
                 "variants": variants,
-                "scope": "headless full-app egui frame build and egui CPU tessellation; variants use the same deterministic fictional chart, viewport, zoom, and pan, toggling only the production relationship-route culling branch; excludes GPU, compositor, presentation, input-to-display latency, and FPS"
+                "scope": "headless full-app egui frame build and egui CPU tessellation on the same deterministic fictional chart, viewport, zoom, and pan; the dense overview sample bounds routes before the route-culling toggle, so both variants have identical draw output and this fixture does not measure the culling branch difference; excludes GPU, compositor, presentation, input-to-display latency, and FPS"
             }))
             .expect("serialize benchmark report")
         );
@@ -51207,6 +51339,48 @@ mod tests {
                 .into_iter()
                 .filter(|text| text.contains("这是一段"))
                 .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn chart_entity_order_cache_rebuilds_for_name_and_kind_edits() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/entity-order-cache.case.json");
+        app.entity_sort = super::EntitySort::Name;
+        let original_order = app.sorted_chart_entity_indices();
+        let original_names: Vec<_> = original_order
+            .iter()
+            .map(|index| app.case.entities[*index].name.clone())
+            .collect();
+        assert!(
+            original_names
+                .windows(2)
+                .all(|pair| { super::compare_casefolded(&pair[0], &pair[1]).is_le() })
+        );
+
+        app.case.entities[0].name = "000 cache invalidation".into();
+        let updated_order = app.sorted_chart_entity_indices();
+        assert_eq!(
+            app.case.entities[updated_order[0]].name,
+            "000 cache invalidation"
+        );
+
+        app.entity_sort = super::EntitySort::Type;
+        let type_order = app.sorted_chart_entity_indices();
+        assert!(type_order.windows(2).all(|pair| {
+            let first = &app.case.entities[pair[0]];
+            let second = &app.case.entities[pair[1]];
+            super::compare_casefolded(&first.kind, &second.kind)
+                .then_with(|| first.name.cmp(&second.name))
+                .is_le()
+        }));
+        app.case.entities[0].kind = "000 changed type".into();
+        let changed_type_order = app.sorted_chart_entity_indices();
+        assert_eq!(
+            app.case.entities[changed_type_order[0]].kind,
+            "000 changed type"
         );
     }
 
@@ -52731,21 +52905,13 @@ mod tests {
         ));
         assert!(!super::chart_should_simplify_relationship_routes(2_000));
         assert!(super::chart_should_simplify_relationship_routes(2_001));
-        let sampled_records: Vec<_> = (0..100_000)
-            .filter(|index| super::chart_dense_relationship_is_sampled(*index, 100_000))
-            .collect();
-        assert!(
-            (10..=40).contains(&sampled_records.len()),
-            "sampled count {}",
-            sampled_records.len()
-        );
+        let sampled_records = super::chart_dense_relationship_sample_indices(100_000);
+        assert_eq!(sampled_records.len(), super::DENSE_CHART_ROUTE_SAMPLE_LIMIT);
         assert_eq!(
             sampled_records,
-            (0..100_000)
-                .filter(|index| super::chart_dense_relationship_is_sampled(*index, 100_000))
-                .collect::<Vec<_>>()
+            super::chart_dense_relationship_sample_indices(100_000)
         );
-        assert!(super::chart_dense_relationship_is_sampled(37, 24));
+        assert!(super::chart_dense_relationship_sample_indices(600).contains(&25));
         assert!(super::chart_simplifies_relationship_route(
             6_173, false, false
         ));
