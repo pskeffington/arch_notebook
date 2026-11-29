@@ -1104,6 +1104,13 @@ struct ConnectionTableCache {
     groups: Option<std::sync::Arc<Vec<ConnectionGroup>>>,
 }
 
+#[derive(Clone)]
+struct ConnectedEntityCountsCache {
+    chart_id: Uuid,
+    graph_revision: u64,
+    counts: std::sync::Arc<HashMap<Uuid, usize>>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct ConnectionFact {
     key: String,
@@ -3098,6 +3105,7 @@ struct App {
     chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Vec<usize>)>,
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
     most_connected_graph_revision: u64,
+    connected_entity_counts_cache: Option<ConnectedEntityCountsCache>,
     most_connected_measure: MostConnectedMeasure,
     most_connected_relationship: Option<String>,
     linked_search_depth: u8,
@@ -3826,6 +3834,7 @@ impl Default for App {
             chart_entity_order_cache: None,
             most_connected_analysis_cache: None,
             most_connected_graph_revision: 0,
+            connected_entity_counts_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -5606,6 +5615,7 @@ impl App {
     fn invalidate_network_groups(&mut self) {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
         self.connections_table_cache = None;
+        self.connected_entity_counts_cache = None;
         self.network_groups = None;
         self.community_analysis = None;
         self.selected_community_interaction = None;
@@ -5616,6 +5626,23 @@ impl App {
         self.analysis_method_card = None;
         self.chart_focus_group = None;
         self.clear_path_result();
+    }
+
+    fn connected_entity_counts(&mut self) -> std::sync::Arc<HashMap<Uuid, usize>> {
+        let cached = self.connected_entity_counts_cache.as_ref().filter(|cache| {
+            cache.chart_id == self.case.active_chart_id
+                && cache.graph_revision == self.most_connected_graph_revision
+        });
+        if let Some(cache) = cached {
+            return cache.counts.clone();
+        }
+        let counts = std::sync::Arc::new(connected_entity_counts(&self.case));
+        self.connected_entity_counts_cache = Some(ConnectedEntityCountsCache {
+            chart_id: self.case.active_chart_id,
+            graph_revision: self.most_connected_graph_revision,
+            counts: counts.clone(),
+        });
+        counts
     }
 
     fn connection_table_cache_key(&self, scoped_entity: Option<Uuid>) -> ConnectionTableCacheKey {
@@ -5934,6 +5961,7 @@ impl App {
             chart_entity_order_cache: None,
             most_connected_analysis_cache: None,
             most_connected_graph_revision: 0,
+            connected_entity_counts_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -21938,9 +21966,9 @@ impl eframe::App for App {
             && self.entity_sort == EntitySort::Connections)
             || (self.page == WorkspacePage::Data && self.data_mode == DataMode::Entities);
         let connected_counts = if needs_connected_counts {
-            connected_entity_counts(&self.case)
+            self.connected_entity_counts()
         } else {
-            HashMap::new()
+            std::sync::Arc::new(HashMap::new())
         };
         let network_groups = self.network_groups.clone();
         let community_analysis = self.community_analysis.clone();
@@ -27030,16 +27058,136 @@ impl eframe::App for App {
                                 });
                             }
                             if self.data_mode==DataMode::Entities {
-                                egui::ScrollArea::both().show(ui,|ui|egui::Grid::new("entities_table").striped(true).show(ui,|ui|{
-                                    for h in ["ENTITY","TYPE","NOTES","CONNECTIONS","ALIASES","MERGED RECORDS","ATTRIBUTES"]{ui.label(egui::RichText::new(h).small().strong().color(cyan));}ui.end_row();
-                                    let mut entities:Vec<&Entity>=self.case.entities.iter().collect();
-                                    if let Some(source_filter) = self.data_source_filter.as_deref() {
-                                        let source_entities = source_entity_ids(&self.case, source_filter);
-                                        entities.retain(|entity| source_entities.contains(&entity.id));
+                                let mut entities: Vec<&Entity> = self
+                                    .case
+                                    .entities
+                                    .iter()
+                                    .filter(|entity| entity_matches_search(entity, &self.data_query))
+                                    .collect();
+                                if let Some(source_filter) = self.data_source_filter.as_deref() {
+                                    let source_entities = source_entity_ids(&self.case, source_filter);
+                                    entities.retain(|entity| source_entities.contains(&entity.id));
+                                }
+                                match self.entity_sort {
+                                    EntitySort::Name => {
+                                        entities.sort_by_cached_key(|entity| entity.name.to_lowercase())
                                     }
-                                    entities.sort_by(|a,b|match self.entity_sort{EntitySort::Name=>a.name.to_lowercase().cmp(&b.name.to_lowercase()),EntitySort::Type=>a.kind.to_lowercase().cmp(&b.kind.to_lowercase()),EntitySort::Connections=>connected_counts.get(&b.id).copied().unwrap_or_default().cmp(&connected_counts.get(&a.id).copied().unwrap_or_default())});
-                                    for entity in entities{if !entity_matches_search(entity, &self.data_query){continue;}let selected=self.selected_entities.contains(&entity.id);if ui.selectable_label(selected,&entity.name).clicked(){self.selected_entities.clear();self.selected_entities.insert(entity.id);self.selected=Some(entity.id);self.selected_link=None;}ui.label(&entity.kind);ui.label(&entity.detail);let connection_count=connected_counts.get(&entity.id).copied().unwrap_or_default();if ui.selectable_label(false,connection_count.to_string()).on_hover_text("Open this entity's connections").clicked(){self.selected_entities.clear();self.selected_entities.insert(entity.id);self.selected=Some(entity.id);self.selected_link=None;self.connections_for_selected=true;self.data_mode=DataMode::Relationships;}ui.label(entity.aliases.join(" · "));ui.label(entity.merged_records.len().to_string());ui.label(entity.attributes.iter().map(|(k,v)|format!("{k}: {v}")).collect::<Vec<_>>().join(" · ")).on_hover_text(entity_attribute_provenance(entity, &self.case.snapshots));ui.end_row();}
-                                }));
+                                    EntitySort::Type => {
+                                        entities.sort_by_cached_key(|entity| entity.kind.to_lowercase())
+                                    }
+                                    EntitySort::Connections => entities.sort_by_cached_key(|entity| {
+                                        std::cmp::Reverse(
+                                            connected_counts.get(&entity.id).copied().unwrap_or_default(),
+                                        )
+                                    }),
+                                }
+                                ui.label(format!("{} entity records", entities.len()));
+                                egui::ScrollArea::both().auto_shrink([false, false]).show_rows(
+                                    ui,
+                                    28.0,
+                                    entities.len(),
+                                    |ui, visible_rows| {
+                                        egui::Grid::new("entities_table")
+                                            .striped(true)
+                                            .min_col_width(72.0)
+                                            .show(ui, |ui| {
+                                                for heading in [
+                                                    "ENTITY",
+                                                    "TYPE",
+                                                    "NOTES",
+                                                    "CONNECTIONS",
+                                                    "ALIASES",
+                                                    "MERGED RECORDS",
+                                                    "ATTRIBUTES",
+                                                ] {
+                                                    ui.label(
+                                                        egui::RichText::new(heading)
+                                                            .small()
+                                                            .strong()
+                                                            .color(cyan),
+                                                    );
+                                                }
+                                                ui.end_row();
+                                                for row in visible_rows {
+                                                    let Some(entity) = entities.get(row).copied() else {
+                                                        continue;
+                                                    };
+                                                    let selected =
+                                                        self.selected_entities.contains(&entity.id);
+                                                    if ui
+                                                        .add_sized(
+                                                            [150.0, 22.0],
+                                                            egui::Button::new(&entity.name)
+                                                                .selected(selected)
+                                                                .truncate(),
+                                                        )
+                                                        .on_hover_text(&entity.name)
+                                                        .clicked()
+                                                    {
+                                                        self.selected_entities.clear();
+                                                        self.selected_entities.insert(entity.id);
+                                                        self.selected = Some(entity.id);
+                                                        self.selected_link = None;
+                                                    }
+                                                    ui.add_sized(
+                                                        [110.0, 22.0],
+                                                        egui::Label::new(&entity.kind).truncate(),
+                                                    )
+                                                    .on_hover_text(&entity.kind);
+                                                    ui.add_sized(
+                                                        [180.0, 22.0],
+                                                        egui::Label::new(&entity.detail).truncate(),
+                                                    )
+                                                    .on_hover_text(&entity.detail);
+                                                    let connection_count = connected_counts
+                                                        .get(&entity.id)
+                                                        .copied()
+                                                        .unwrap_or_default();
+                                                    if ui
+                                                        .add_sized(
+                                                            [90.0, 22.0],
+                                                            egui::Button::new(
+                                                                connection_count.to_string(),
+                                                            )
+                                                            .selected(false)
+                                                            .truncate(),
+                                                        )
+                                                        .on_hover_text("Open this entity's connections")
+                                                        .clicked()
+                                                    {
+                                                        self.selected_entities.clear();
+                                                        self.selected_entities.insert(entity.id);
+                                                        self.selected = Some(entity.id);
+                                                        self.selected_link = None;
+                                                        self.connections_for_selected = true;
+                                                        self.data_mode = DataMode::Relationships;
+                                                    }
+                                                    let aliases = entity.aliases.join(" · ");
+                                                    ui.add_sized(
+                                                        [160.0, 22.0],
+                                                        egui::Label::new(&aliases).truncate(),
+                                                    )
+                                                    .on_hover_text(&aliases);
+                                                    ui.label(entity.merged_records.len().to_string());
+                                                    let attributes = entity
+                                                        .attributes
+                                                        .iter()
+                                                        .map(|(key, value)| format!("{key}: {value}"))
+                                                        .collect::<Vec<_>>()
+                                                        .join(" · ");
+                                                    ui.add_sized(
+                                                        [180.0, 22.0],
+                                                        egui::Label::new(&attributes).truncate(),
+                                                    )
+                                                    .on_hover_text(entity_attribute_provenance(
+                                                        entity,
+                                                        &self.case.snapshots,
+                                                    ));
+                                                    ui.end_row();
+                                                }
+                                            });
+                                    },
+                                );
                                 return;
                             }
                             if self.connections_for_selected && self.selected.is_none_or(|id|!self.case.entities.iter().any(|entity|entity.id==id)){self.connections_for_selected=false;}
@@ -56808,6 +56956,16 @@ mod tests {
                 from: case.entities[(index % 5_000) * 2].id,
                 to: case.entities[(index % 5_000) * 2 + 1].id,
                 connection_id: format!("PAIR-{index:06}"),
+                date: if index % 2 == 0 {
+                    "2025-01-02".into()
+                } else {
+                    "2025-01-03".into()
+                },
+                ingest_source: Some(if index % 2 == 0 {
+                    "source-a".into()
+                } else {
+                    "source-b".into()
+                }),
                 ..link_template.clone()
             })
             .collect();
@@ -56911,6 +57069,36 @@ mod tests {
         app.invalidate_network_groups();
         assert!(app.connections_table_cache.is_none());
 
+        app.link_sort = super::LinkSort::RecordId;
+        let (sorted_rows, _) = app.prepare_connection_table_rows(None);
+        assert_eq!(app.case.links[sorted_rows[0]].connection_id, "PAIR-000000");
+        assert!(!std::sync::Arc::ptr_eq(&cached_rows, &sorted_rows));
+
+        let scoped_entity = app.case.entities[2].id;
+        app.connections_for_selected = true;
+        app.selected = Some(scoped_entity);
+        let (scoped_rows, _) = app.prepare_connection_table_rows(Some(scoped_entity));
+        assert_eq!(scoped_rows.len(), 20);
+        app.data_source_filter = Some("source-b".into());
+        let (source_rows, _) = app.prepare_connection_table_rows(Some(scoped_entity));
+        assert_eq!(source_rows.len(), 20);
+        app.connections_pair_filter = Some((app.case.entities[2].id, app.case.entities[3].id));
+        app.connections_within_timeline_range = true;
+        let january_third =
+            super::parse_iso_date_ordinal("2025-01-03").expect("synthetic date parses");
+        app.timeline_range = Some((january_third, january_third));
+        let (filtered_rows, _) = app.prepare_connection_table_rows(Some(scoped_entity));
+        assert_eq!(filtered_rows.len(), 20);
+
+        app.connections_pair_filter = None;
+        app.connections_for_selected = false;
+        app.selected = None;
+        app.data_source_filter = None;
+        app.connections_within_timeline_range = false;
+        app.timeline_range = None;
+        app.link_sort = super::LinkSort::Date;
+        app.invalidate_network_groups();
+
         assert!(find_headless_text_point(&overview, "View 20 records").is_some());
         let mut click_time = 8.0 / 60.0;
         let _ = click_headless_text(
@@ -56938,6 +57126,71 @@ mod tests {
                 .any(|text| text.contains("20 link records"))
         );
         assert!(find_headless_text_point(&pair_records, "Clear pair filter").is_some());
+
+        app.data_mode = super::DataMode::Entities;
+        app.connections_pair_filter = None;
+        let entities_view_time = click_time + 2.0 / 60.0;
+        let entities_view = render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            entities_view_time,
+            Vec::new(),
+        );
+        let entity_text = collect_headless_texts(&entities_view);
+        assert!(
+            entity_text
+                .iter()
+                .any(|text| text.contains("10000 entity records"))
+        );
+        let visible_entities = entity_text
+            .iter()
+            .filter(|text| text.starts_with("Stress Entity"))
+            .count();
+        assert!(
+            visible_entities > 0 && visible_entities < 100,
+            "only viewport entity rows should paint; got {visible_entities}"
+        );
+        let cached_degrees = app
+            .connected_entity_counts_cache
+            .as_ref()
+            .expect("entity table prepares degree counts")
+            .counts
+            .clone();
+        let mut entity_tail = Vec::new();
+        for step in 0..32 {
+            entity_tail = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                entities_view_time + (step + 1) as f64 / 60.0,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(900.0, 700.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -20_000.0),
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                egui::vec2(1440.0, 900.0),
+            );
+            if find_headless_text_point(&entity_tail, "Stress Entity 09999").is_some() {
+                break;
+            }
+        }
+        assert!(
+            find_headless_text_point(&entity_tail, "Stress Entity 09999").is_some(),
+            "virtualized entity table must scroll to the last of 10,000 entities"
+        );
+        assert!(std::sync::Arc::ptr_eq(
+            &cached_degrees,
+            &app.connected_entity_counts_cache
+                .as_ref()
+                .expect("degree cache is reused during scrolling")
+                .counts
+        ));
+        app.invalidate_network_groups();
+        assert!(app.connected_entity_counts_cache.is_none());
     }
 
     #[test]
