@@ -46,6 +46,26 @@ class GuiQaSafetyTests(unittest.TestCase):
         self.assertEqual(sum(link["label"] == "INTERNAL CONTACT" for link in fixture["links"]), 18)
         self.assertEqual(sum(link["label"] == "CROSS-GROUP CONTACT" for link in fixture["links"]), 4)
 
+    def test_community_review_fixture_rejects_non_string_entity_ids_cleanly(self):
+        path = TOOLS.parents[1] / "fixtures/chart/community-review.case.json"
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+        fixture["entities"][0]["id"] = []
+        with tempfile.TemporaryDirectory() as temporary:
+            malformed_path = pathlib.Path(temporary) / "malformed.case.json"
+            malformed_path.write_text(json.dumps(fixture), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "entity IDs must be strings"):
+                runner.valid_community_fixture(malformed_path)
+
+    def test_community_review_fixture_rejects_non_string_endpoints_cleanly(self):
+        path = TOOLS.parents[1] / "fixtures/chart/community-review.case.json"
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+        fixture["links"][0]["from"] = []
+        with tempfile.TemporaryDirectory() as temporary:
+            malformed_path = pathlib.Path(temporary) / "malformed.case.json"
+            malformed_path.write_text(json.dumps(fixture), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "endpoints must be strings"):
+                runner.valid_community_fixture(malformed_path)
+
     def test_community_review_fixture_generator_matches_committed_hash(self):
         root = TOOLS.parents[1]
         manifest = json.loads((root / "fixtures/chart/manifest.json").read_text(encoding="utf-8"))

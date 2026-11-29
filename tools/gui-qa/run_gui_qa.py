@@ -38,11 +38,19 @@ def valid_community_fixture(path: pathlib.Path) -> dict:
     fixture = valid_fixture(path, 12, 22)
     if any(not isinstance(item, dict) for item in fixture["entities"] + fixture["links"]):
         raise ValueError("community fixture entities and links must be objects")
-    entity_ids = {item.get("id") for item in fixture["entities"]}
-    if len(entity_ids) != 12 or any(not isinstance(item, str) for item in entity_ids):
+    raw_entity_ids = [item.get("id") for item in fixture["entities"]]
+    if any(not isinstance(entity_id, str) for entity_id in raw_entity_ids):
+        raise ValueError("community fixture entity IDs must be strings")
+    entity_ids = set(raw_entity_ids)
+    if len(entity_ids) != 12:
         raise ValueError("community fixture entity IDs must be unique strings")
-    if any(link.get("from") not in entity_ids or link.get("to") not in entity_ids for link in fixture["links"]):
-        raise ValueError("community fixture contains an unresolved endpoint")
+    for link in fixture["links"]:
+        source = link.get("from")
+        target = link.get("to")
+        if not isinstance(source, str) or not isinstance(target, str):
+            raise ValueError("community fixture endpoints must be strings")
+        if source not in entity_ids or target not in entity_ids:
+            raise ValueError("community fixture contains an unresolved endpoint")
     internal = [link for link in fixture["links"] if link.get("label") == "INTERNAL CONTACT"]
     bridges = [link for link in fixture["links"] if link.get("label") == "CROSS-GROUP CONTACT"]
     if len(internal) != 18 or len(bridges) != 4 or sum(bool(link.get("directed")) for link in bridges) != 3:
