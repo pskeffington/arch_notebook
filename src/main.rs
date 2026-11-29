@@ -1121,6 +1121,13 @@ struct LinkedEntityPanelCache {
     rows: std::sync::Arc<LinkedEntityPanelRows>,
 }
 
+#[derive(Clone)]
+struct ProximityEntityNamesCache {
+    chart_id: Uuid,
+    graph_revision: u64,
+    names: std::sync::Arc<HashMap<Uuid, String>>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct ConnectionFact {
     key: String,
@@ -1826,17 +1833,15 @@ fn proximity_map_node_hit_radius(member_count: usize, is_proxy: bool) -> f32 {
     proximity_map_node_radius(member_count) + if is_proxy { 7.0 } else { 4.0 }
 }
 
-fn proximity_group_sample_names(group: &proximity::ContactGroup, entities: &[Entity]) -> String {
+fn proximity_group_sample_names(
+    group: &proximity::ContactGroup,
+    entity_names: &HashMap<Uuid, String>,
+) -> String {
     let names = group
         .members
         .iter()
         .take(2)
-        .filter_map(|id| {
-            entities
-                .iter()
-                .find(|entity| entity.id == *id)
-                .map(|entity| entity.name.as_str())
-        })
+        .filter_map(|id| entity_names.get(id).map(String::as_str))
         .collect::<Vec<_>>();
     let remaining = group.members.len().saturating_sub(names.len());
     if remaining == 0 {
@@ -3117,6 +3122,7 @@ struct App {
     most_connected_graph_revision: u64,
     connected_entity_counts_cache: Option<ConnectedEntityCountsCache>,
     linked_entity_panel_cache: Option<LinkedEntityPanelCache>,
+    proximity_entity_names_cache: Option<ProximityEntityNamesCache>,
     most_connected_measure: MostConnectedMeasure,
     most_connected_relationship: Option<String>,
     linked_search_depth: u8,
@@ -3847,6 +3853,7 @@ impl Default for App {
             most_connected_graph_revision: 0,
             connected_entity_counts_cache: None,
             linked_entity_panel_cache: None,
+            proximity_entity_names_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -5629,6 +5636,7 @@ impl App {
         self.connections_table_cache = None;
         self.connected_entity_counts_cache = None;
         self.linked_entity_panel_cache = None;
+        self.proximity_entity_names_cache = None;
         self.network_groups = None;
         self.community_analysis = None;
         self.selected_community_interaction = None;
@@ -5727,6 +5735,29 @@ impl App {
             rows: rows.clone(),
         });
         rows
+    }
+
+    fn proximity_entity_names(&mut self) -> std::sync::Arc<HashMap<Uuid, String>> {
+        let cached = self.proximity_entity_names_cache.as_ref().filter(|cache| {
+            cache.chart_id == self.case.active_chart_id
+                && cache.graph_revision == self.most_connected_graph_revision
+        });
+        if let Some(cache) = cached {
+            return cache.names.clone();
+        }
+        let names: std::sync::Arc<HashMap<Uuid, String>> = std::sync::Arc::new(
+            self.case
+                .entities
+                .iter()
+                .map(|entity| (entity.id, entity.name.clone()))
+                .collect(),
+        );
+        self.proximity_entity_names_cache = Some(ProximityEntityNamesCache {
+            chart_id: self.case.active_chart_id,
+            graph_revision: self.most_connected_graph_revision,
+            names: names.clone(),
+        });
+        names
     }
 
     fn connection_table_cache_key(&self, scoped_entity: Option<Uuid>) -> ConnectionTableCacheKey {
@@ -6047,6 +6078,7 @@ impl App {
             most_connected_graph_revision: 0,
             connected_entity_counts_cache: None,
             linked_entity_panel_cache: None,
+            proximity_entity_names_cache: None,
             most_connected_measure: MostConnectedMeasure::default(),
             most_connected_relationship: None,
             linked_search_depth: 2,
@@ -30177,12 +30209,7 @@ impl eframe::App for App {
                         if let Some((origin, analysis)) = &network_proximity_analysis {
                             let origin = *origin;
                             let layers = &analysis.layers;
-                            let entity_names: HashMap<Uuid, &str> = self
-                                .case
-                                .entities
-                                .iter()
-                                .map(|entity| (entity.id, entity.name.as_str()))
-                                .collect();
+                            let entity_names = self.proximity_entity_names();
                             if let Some(center) = self.case.entities.iter().find(|entity| entity.id == origin) {
                                 let reached_count: usize = layers.iter().map(Vec::len).sum();
                                 ui.label(egui::RichText::new(format!(
@@ -30203,7 +30230,7 @@ impl eframe::App for App {
                                             let names = layer
                                                 .iter()
                                                 .take(3)
-                                                .filter_map(|id| entity_names.get(id).copied())
+                                                .filter_map(|id| entity_names.get(id).map(String::as_str))
                                                 .collect::<Vec<_>>()
                                                 .join(" · ");
                                             ui.horizontal(|ui| {
@@ -30244,6 +30271,7 @@ impl eframe::App for App {
                         if let Some((analysis_origin, analysis)) = &network_proximity_analysis
                             && Some(*analysis_origin) == geodesic_origin
                         {
+                            let entity_names = self.proximity_entity_names();
                             ui.add_space(8.0);
                             ui.label(egui::RichText::new("CONTACT GROUPS BY HOP").size(9.0).strong().color(cyan));
                             ui.label(egui::RichText::new(format!(
@@ -30547,7 +30575,7 @@ impl eframe::App for App {
                                         ).on_hover_text(format!(
                                             "G{} · {} · hop {} · {} · {}",
                                             group_index + 1,
-                                            proximity_group_sample_names(group, &self.case.entities),
+                                            proximity_group_sample_names(group, &entity_names),
                                             group.hop_distance,
                                             count_with_noun(group.members.len(), "entity", "entities"),
                                             count_with_noun(group.internal_record_count, "internal record", "internal records"),
@@ -30576,7 +30604,7 @@ impl eframe::App for App {
                                 format!(
                                     "G{} · {} · hop {} · {} · {} internal records",
                                     group_index + 1,
-                                    proximity_group_sample_names(group, &self.case.entities),
+                                    proximity_group_sample_names(group, &entity_names),
                                     group.hop_distance,
                                     count_with_noun(group.members.len(), "entity", "entities"),
                                     group.internal_record_count,
@@ -30638,7 +30666,7 @@ impl eframe::App for App {
                                 ui.label(egui::RichText::new(format!(
                                     "GROUP G{} CONTACTS · {} · hop {} · {} · {}",
                                     group_index + 1,
-                                    proximity_group_sample_names(group, &self.case.entities),
+                                    proximity_group_sample_names(group, &entity_names),
                                     group.hop_distance,
                                     count_with_noun(group.members.len(), "entity", "entities"),
                                     count_with_noun(analysis.expanded_map_interaction_indices[group_index].len(), "contact group", "contact groups"),
@@ -30657,7 +30685,7 @@ impl eframe::App for App {
                                             };
                                             let other_group_names = proximity_group_sample_names(
                                                 &analysis.groups[other_group],
-                                                &self.case.entities,
+                                                &entity_names,
                                             );
                                             let key = (interaction.first_group, interaction.second_group);
                                             let selected = self.selected_proximity_interaction == Some(key);
@@ -30672,7 +30700,7 @@ impl eframe::App for App {
                                                     interaction.second_to_first_record_count,
                                                     interaction.undirected_record_count,
                                                 )).selected(selected).truncate()
-                                            ).on_hover_text(format!("G{} · {}", other_group + 1, proximity_group_sample_names(&analysis.groups[other_group], &self.case.entities)))
+                                            ).on_hover_text(format!("G{} · {}", other_group + 1, proximity_group_sample_names(&analysis.groups[other_group], &entity_names)))
                                             }).inner.clicked() {
                                                 self.selected_proximity_interaction = Some(key);
                                             }
@@ -30690,9 +30718,9 @@ impl eframe::App for App {
                                             ui.label(format!(
                                                 "Selected G{} ({}) ↔ G{} ({}) · {} exact records",
                                                 interaction.first_group + 1,
-                                                proximity_group_sample_names(&analysis.groups[interaction.first_group], &self.case.entities),
+                                                proximity_group_sample_names(&analysis.groups[interaction.first_group], &entity_names),
                                                 interaction.second_group + 1,
-                                                proximity_group_sample_names(&analysis.groups[interaction.second_group], &self.case.entities),
+                                                proximity_group_sample_names(&analysis.groups[interaction.second_group], &entity_names),
                                                 interaction.link_indices.len(),
                                             ));
                                             egui::ScrollArea::vertical()
@@ -30765,7 +30793,7 @@ impl eframe::App for App {
                                                     count_with_noun(group.members.len(), "entity", "entities"),
                                                     count_with_noun(group.internal_record_count, "internal record", "internal records"),
                                                 ),
-                                            ).on_hover_text(proximity_group_sample_names(group, &self.case.entities))
+                                            ).on_hover_text(proximity_group_sample_names(group, &entity_names))
                                             }).inner.clicked() {
                                                 self.selected_proximity_group = Some(index);
                                                 self.selected_proximity_interaction = None;
@@ -30797,11 +30825,11 @@ impl eframe::App for App {
                                             let key = (interaction.first_group, interaction.second_group);
                                             let first_group_names = proximity_group_sample_names(
                                                 &analysis.groups[interaction.first_group],
-                                                &self.case.entities,
+                                                &entity_names,
                                             );
                                             let second_group_names = proximity_group_sample_names(
                                                 &analysis.groups[interaction.second_group],
-                                                &self.case.entities,
+                                                &entity_names,
                                             );
                                             let label = format!(
                                                 "G{} ↔ G{} · {} / {} · →{} ←{} ↔{}",
@@ -53767,17 +53795,23 @@ mod tests {
             map_viewport,
         );
         let selected_analysis = &app.network_proximity_analysis.as_ref().unwrap().1;
+        let entity_names: std::collections::HashMap<Uuid, String> = app
+            .case
+            .entities
+            .iter()
+            .map(|entity| (entity.id, entity.name.clone()))
+            .collect();
         let selected_summary = format!(
             "Selected G{} ({}) ↔ G{} ({}) · {} exact records",
             first_map_interaction.0 + 1,
             super::proximity_group_sample_names(
                 &selected_analysis.groups[first_map_interaction.0],
-                &app.case.entities,
+                &entity_names,
             ),
             first_map_interaction.1 + 1,
             super::proximity_group_sample_names(
                 &selected_analysis.groups[first_map_interaction.1],
-                &app.case.entities,
+                &entity_names,
             ),
             selected_record_count,
         );
@@ -57500,6 +57534,30 @@ mod tests {
             9_975..9_999
         );
         assert_eq!(super::linked_entity_page_range(0, 0, 25), 0..0);
+    }
+
+    #[test]
+    fn proximity_entity_name_index_is_reused_and_invalidated_with_graph() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture parses");
+        let entity_id = case.entities[0].id;
+        let mut app = App::automation_context(case.clone(), "/tmp/proximity-name-cache.case.json");
+
+        let first = app.proximity_entity_names();
+        let second = app.proximity_entity_names();
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+        assert_eq!(first.get(&entity_id), Some(&case.entities[0].name));
+
+        case.entities[0].name = "Updated indexed name".into();
+        app.case = case;
+        app.invalidate_network_groups();
+        let rebuilt = app.proximity_entity_names();
+        assert!(!std::sync::Arc::ptr_eq(&first, &rebuilt));
+        assert_eq!(
+            rebuilt.get(&entity_id).map(String::as_str),
+            Some("Updated indexed name")
+        );
     }
 
     #[test]
