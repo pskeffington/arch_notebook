@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "source_commit": "7b4aea8449c6aaff8ba0a5c15ac77319aac3f069",
+  "benchmark": "clinton_case_topology_map_renders_at_real_corpus_scale",
+  "fixture": {
+    "entities": 2813,
+    "relationship_records": 6173,
+    "reachable_entities": 2128,
+    "hop_columns": 10,
+    "sampled_groups": 48,
+    "sampled_contact_pairs": 47,
+    "represented_records": 1315,
+    "aggregate_crossings_before_after": [23, 3]
+  },
+  "viewport_points": { "width": 1440, "height": 1600 },
+  "warmup_runs_per_variant": 5,
+  "iterations_per_variant": 20,
+  "sample_order": "variant order alternates for each matched pair",
+  "scope": "matched full production Chart frame, toggling whether previously computed sampled topology is displayed; excludes topology analysis computation, GPU, compositor, input-to-display latency, and FPS",
+  "without_topology": {
+    "clipped_shapes": 6046,
+    "tessellated_primitives": 25,
+    "frame_build_ns": {
+      "min": 70366830,
+      "median": 70724697,
+      "mean": 71043809,
+      "p95": 72249675,
+      "max": 72822996
+    },
+    "cpu_tessellation_ns": {
+      "min": 2131433,
+      "median": 2148498,
+      "mean": 2319431,
+      "p95": 2505714,
+      "max": 2515413
+    }
+  },
+  "with_topology": {
+    "clipped_shapes": 6392,
+    "tessellated_primitives": 20,
+    "frame_build_ns": {
+      "min": 74177569,
+      "median": 74375131,
+      "mean": 74675696,
+      "p95": 76268412,
+      "max": 76308688
+    },
+    "cpu_tessellation_ns": {
+      "min": 3178686,
+      "median": 3233235,
+      "mean": 3228326,
+      "p95": 3246722,
+      "max": 3408130
+    }
+  }
+}

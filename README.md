@@ -1,8 +1,8 @@
 # Arch Notebook
 
-**Topology scale follow-up (2026-11-29):** Fixed the deep-hop summary pane’s repeated `groups × hops` repaint scan. Hop totals now compute once with cached topology analysis, and the 190 px summary virtualizes visible rows. A 10,000-entity deep-chain analysis and 10,000-row production UI test pass; the UI renders ten rows and reaches the final hop. The retained Clinton corpus topology and Analysis-pane tests also pass on the current source. The full Rust suite passes (128 passed, 0 failed, 3 ignored). Native topology input review remains open. See [topology summary scale QA](docs/evidence/vector-ui/PROXIMITY-HOP-SUMMARY-SCALE-01-20261129.md).
+**Topology scale and responsiveness follow-up (2026-11-29):** Fixed the deep-hop summary pane’s repeated `groups × hops` repaint scan, virtualized its 10,000-row summary, and moved topology analysis off the UI thread. While a 10,000-entity deep-chain topology runs, the chart continues rendering; stale results are discarded when chart data or the analyst selection changes. The retained Clinton topology and Analysis-pane tests pass. The full Rust suite passes (131 passed, 0 failed, 3 ignored). Release launcher acceptance passes; native pointer review remains blocked. See [topology summary scale QA](docs/evidence/vector-ui/PROXIMITY-HOP-SUMMARY-SCALE-01-20261129.md).
 
-The release build with this fix is installed in the reopen launcher. The installed executable matches the build, and the menu/Desktop entries and icon checks pass; see [launcher acceptance](docs/evidence/deployment/LOCAL-INSTALL-25-deep-topology-refresh-20261129.md).
+The release build with this fix is installed in the reopen launcher. The installed executable matches the build, and the menu/Desktop entries and icon checks pass; see [launcher acceptance](docs/evidence/deployment/LOCAL-INSTALL-26-async-topology-20261129.md).
 
 [![Build](https://github.com/pskeffington/arch_notebook/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/pskeffington/arch_notebook/actions/workflows/build.yml)
 

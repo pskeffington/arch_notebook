@@ -1,0 +1,33 @@
+{
+  "acceptance": "PASS",
+  "source_commit": "7b4aea8449c6aaff8ba0a5c15ac77319aac3f069",
+  "version": "0.1.0",
+  "release_binary_sha256": "67f6064a53f5a9d14766da27160085e9c9485b485cde2b92f3930ba2bc0daaef",
+  "installed_binary_sha256": "67f6064a53f5a9d14766da27160085e9c9485b485cde2b92f3930ba2bc0daaef",
+  "isolated_installer_acceptance": "PASS",
+  "installer_report_sha256": "558b2a7a95d2d6f275b8c34d817ed63d0a509f58333297d868147d5b8e82e672",
+  "checks": {
+    "installer_exit_code": 0,
+    "desktop_menu_and_shortcut_identical": true,
+    "desktop_shortcut_mode": "0o755",
+    "desktop_file_validation": "PASS",
+    "installed_binary_matches_release": true,
+    "svg_icon_matches_package": true,
+    "png_icon_matches_package": true,
+    "sql_automation_helper_matches_package": true,
+    "case_mime_definition_matches_package": true,
+    "version_json": {
+      "name": "arch-notebook",
+      "schema_version": 1,
+      "version": "0.1.0"
+    }
+  },
+  "native_fixture_launch": {
+    "result": "PASS_LIMITED_SCOPE",
+    "fixture": "fixtures/chart/correctness.case.json",
+    "window": "Arch Notebook · Link Analysis",
+    "geometry": "1440x900",
+    "screenshot_capture": "BLOCKED: Spectacle aborted with exit 134; ImageMagick import could not open X server",
+    "pointer_input": "BLOCKED: xdotool could not create new xdo instance"
+  }
+}
