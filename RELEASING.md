@@ -26,6 +26,12 @@ The current source adds a fictional 2,813-entity starburst topology regression a
 
 The optimized candidate from source `b25f5ae` is now installed for the current Linux user, with binary, launcher, desktop shortcut, SVG/PNG icons, MIME definition, and automation helper synchronized. Isolated install acceptance passes. Native visual inspection remains open because X11 `:0` is inaccessible and the Wayland launch exits in Winit with `Connection(NoCompositor)`; this is not a release or IBM compatibility approval. See [LOCAL-INSTALL-18](docs/evidence/deployment/LOCAL-INSTALL-18-current-topology-labels-20261128.md).
 
+## 0.1.0 launch-readiness checkpoint — 2026-11-29
+
+The synchronized feature-branch candidate `e27133d0df34e426ebbc91d12052c3a8b5ab9386` is still version `0.1.0`; this checkpoint does not create a release tag or publish artifacts. Local formatting, locked offline check/debug/release builds, installer/package script syntax, and `git diff --check` pass. The optimized Linux binary SHA-256 is `8d5734c80ae8138c8f948952a48dca52efc70a128fdb0ad5650210d205addd1a`. The worktree has no tracked or untracked changes; the only ignored repository artifact is the 171 MB `target/` cache, retained for local builds. Existing PNGs are tracked visual acceptance evidence.
+
+Launch readiness is **BLOCKED** pending exact-candidate cross-platform CI/package results, integration onto `main`, review of native interaction and open IBM interoperability gaps, and explicit release-owner approval. GitHub API and remote tag/head checks were unavailable during this checkpoint because `github.com` / `api.github.com` DNS could not resolve. No version bump, tag, archive-share move, deployment, or public release was performed. Resume with remote synchronization, verify exact-head CI across Linux x86_64/ARM64, Arch Linux, and macOS Intel/Apple Silicon, then complete the `Publish a version` steps above only after owner authorization.
+
 ## Publish a version
 
 1. Set the new semantic version in `Cargo.toml` and update user-facing release notes.
