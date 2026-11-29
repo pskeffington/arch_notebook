@@ -1077,10 +1077,31 @@ fn community_layout_restore_matches(
             })
 }
 
+#[derive(Clone)]
 struct ConnectionGroup {
     first: Uuid,
     second: Uuid,
     link_indices: Vec<usize>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ConnectionTableCacheKey {
+    chart_id: Uuid,
+    graph_revision: u64,
+    data_query: String,
+    data_source_filter: Option<String>,
+    scoped_entity: Option<Uuid>,
+    timeline_filter: bool,
+    timeline_range: Option<(i64, i64)>,
+    pair_filter: Option<(Uuid, Uuid)>,
+    sort: LinkSort,
+}
+
+#[derive(Clone)]
+struct ConnectionTableCache {
+    key: ConnectionTableCacheKey,
+    indices: std::sync::Arc<Vec<usize>>,
+    groups: Option<std::sync::Arc<Vec<ConnectionGroup>>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -3088,6 +3109,7 @@ struct App {
     link_sort: LinkSort,
     link_table_view: LinkTableView,
     connections_pair_filter: Option<(Uuid, Uuid)>,
+    connections_table_cache: Option<ConnectionTableCache>,
     data_query: String,
     data_source_filter: Option<String>,
     connections_for_selected: bool,
@@ -3604,7 +3626,7 @@ enum LayoutMode {
     CommunityForce,
 }
 
-#[derive(PartialEq, Clone, Copy)]
+#[derive(PartialEq, Eq, Clone, Copy)]
 enum LinkSort {
     RecordId,
     Source,
@@ -3815,6 +3837,7 @@ impl Default for App {
             link_sort: LinkSort::Date,
             link_table_view: LinkTableView::Connections,
             connections_pair_filter: None,
+            connections_table_cache: None,
             data_query: String::new(),
             data_source_filter: None,
             connections_for_selected: false,
@@ -5582,6 +5605,7 @@ impl App {
 
     fn invalidate_network_groups(&mut self) {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
+        self.connections_table_cache = None;
         self.network_groups = None;
         self.community_analysis = None;
         self.selected_community_interaction = None;
@@ -5592,6 +5616,135 @@ impl App {
         self.analysis_method_card = None;
         self.chart_focus_group = None;
         self.clear_path_result();
+    }
+
+    fn connection_table_cache_key(&self, scoped_entity: Option<Uuid>) -> ConnectionTableCacheKey {
+        ConnectionTableCacheKey {
+            chart_id: self.case.active_chart_id,
+            graph_revision: self.most_connected_graph_revision,
+            data_query: self.data_query.clone(),
+            data_source_filter: self.data_source_filter.clone(),
+            scoped_entity,
+            timeline_filter: self.connections_within_timeline_range,
+            timeline_range: self.timeline_range,
+            pair_filter: self.connections_pair_filter,
+            sort: self.link_sort,
+        }
+    }
+
+    fn prepare_connection_table_rows(
+        &mut self,
+        scoped_entity: Option<Uuid>,
+    ) -> (
+        std::sync::Arc<Vec<usize>>,
+        Option<std::sync::Arc<Vec<ConnectionGroup>>>,
+    ) {
+        let key = self.connection_table_cache_key(scoped_entity);
+        let cache_matches = self
+            .connections_table_cache
+            .as_ref()
+            .is_some_and(|cache| cache.key == key);
+        if cache_matches {
+            let needs_groups = self.link_table_view == LinkTableView::Connections
+                && self
+                    .connections_table_cache
+                    .as_ref()
+                    .is_some_and(|cache| cache.groups.is_none());
+            if needs_groups {
+                let indices = self
+                    .connections_table_cache
+                    .as_ref()
+                    .expect("matching connection table cache")
+                    .indices
+                    .clone();
+                let mut groups =
+                    grouped_connections(&self.case.entities, &self.case.links, &indices);
+                sort_connection_groups(
+                    &mut groups,
+                    &self.case.links,
+                    &self.case.entities,
+                    self.link_sort,
+                );
+                let groups = std::sync::Arc::new(groups);
+                if let Some(cache) = self.connections_table_cache.as_mut() {
+                    cache.groups = Some(groups.clone());
+                }
+                return (indices, Some(groups));
+            }
+            let cache = self
+                .connections_table_cache
+                .as_ref()
+                .expect("matching connection table cache");
+            return (cache.indices.clone(), cache.groups.clone());
+        }
+
+        let entity_search_index: HashMap<Uuid, String> = if self.data_query.trim().is_empty() {
+            HashMap::new()
+        } else {
+            self.case
+                .entities
+                .iter()
+                .map(|entity| (entity.id, entity_search_text(entity).to_lowercase()))
+                .collect()
+        };
+        let data_search_terms = chart_search_terms(&self.data_query);
+        let mut indices: Vec<usize> = (0..self.case.links.len())
+            .filter(|index| {
+                let link = &self.case.links[*index];
+                if scoped_entity.is_some_and(|id| link.from != id && link.to != id) {
+                    return false;
+                }
+                if self
+                    .data_source_filter
+                    .as_deref()
+                    .is_some_and(|source| link.ingest_source.as_deref() != Some(source))
+                {
+                    return false;
+                }
+                if self.connections_within_timeline_range {
+                    let Some((start, end)) = self.timeline_range else {
+                        return false;
+                    };
+                    if !parse_iso_date_ordinal(&link.date)
+                        .is_some_and(|date| (start..=end).contains(&date))
+                    {
+                        return false;
+                    }
+                }
+                if let Some((first, second)) = self.connections_pair_filter
+                    && !((link.from == first && link.to == second)
+                        || (link.from == second && link.to == first))
+                {
+                    return false;
+                }
+                link_matches_search(link, &entity_search_index, &data_search_terms)
+            })
+            .collect();
+        sort_connection_indices(
+            &mut indices,
+            &self.case.links,
+            &self.case.entities,
+            self.link_sort,
+        );
+        let indices = std::sync::Arc::new(indices);
+        let groups = if self.link_table_view == LinkTableView::Connections {
+            let mut groups = grouped_connections(&self.case.entities, &self.case.links, &indices);
+            sort_connection_groups(
+                &mut groups,
+                &self.case.links,
+                &self.case.entities,
+                self.link_sort,
+            );
+            Some(std::sync::Arc::new(groups))
+        } else {
+            None
+        };
+        self.connections_table_cache = Some(ConnectionTableCache {
+            key,
+            indices: indices.clone(),
+            groups: groups.clone(),
+        });
+        (indices, groups)
     }
 
     fn most_connected_analysis(&mut self) -> MostConnectedAnalysisCache {
@@ -5792,6 +5945,7 @@ impl App {
             link_sort: LinkSort::Date,
             link_table_view: LinkTableView::Connections,
             connections_pair_filter: None,
+            connections_table_cache: None,
             data_query: String::new(),
             data_source_filter: None,
             connections_for_selected: false,
@@ -15972,6 +16126,136 @@ fn grouped_connections(
     groups
 }
 
+fn sort_connection_groups(
+    groups: &mut [ConnectionGroup],
+    links: &[Link],
+    entities: &[Entity],
+    sort: LinkSort,
+) {
+    let entity_names: HashMap<Uuid, String> = entities
+        .iter()
+        .map(|entity| (entity.id, entity.name.to_lowercase()))
+        .collect();
+    let link_text = |group: &ConnectionGroup, field: fn(&Link) -> &str| {
+        group
+            .link_indices
+            .iter()
+            .filter_map(|index| links.get(*index).map(field))
+            .map(str::to_lowercase)
+            .min()
+            .unwrap_or_default()
+    };
+    match sort {
+        LinkSort::RecordId => groups.sort_by_cached_key(|group| {
+            (
+                link_text(group, |link| &link.connection_id),
+                group.first,
+                group.second,
+            )
+        }),
+        LinkSort::Source => groups.sort_by_cached_key(|group| {
+            (
+                entity_names.get(&group.first).cloned().unwrap_or_default(),
+                group.first,
+                group.second,
+            )
+        }),
+        LinkSort::Date => groups.sort_by_cached_key(|group| {
+            (
+                link_text(group, |link| &link.date),
+                group.first,
+                group.second,
+            )
+        }),
+        LinkSort::Relationship => groups.sort_by_cached_key(|group| {
+            (
+                link_text(group, |link| &link.label),
+                group.first,
+                group.second,
+            )
+        }),
+        LinkSort::Target => groups.sort_by_cached_key(|group| {
+            (
+                entity_names.get(&group.second).cloned().unwrap_or_default(),
+                group.first,
+                group.second,
+            )
+        }),
+        LinkSort::Confidence => groups.sort_by_cached_key(|group| {
+            (
+                std::cmp::Reverse(
+                    group
+                        .link_indices
+                        .iter()
+                        .filter_map(|index| links.get(*index).map(|link| link.confidence))
+                        .max(),
+                ),
+                group.first,
+                group.second,
+            )
+        }),
+        LinkSort::SourceReference => groups.sort_by_cached_key(|group| {
+            (
+                link_text(group, |link| &link.source_reference),
+                group.first,
+                group.second,
+            )
+        }),
+    }
+}
+
+fn sort_connection_indices(
+    indices: &mut [usize],
+    links: &[Link],
+    entities: &[Entity],
+    sort: LinkSort,
+) {
+    let entity_names: HashMap<Uuid, String> = entities
+        .iter()
+        .map(|entity| (entity.id, entity.name.to_lowercase()))
+        .collect();
+    let tie_break = |index: usize| {
+        let link = &links[index];
+        (link.connection_id.clone(), link.from, link.to)
+    };
+    match sort {
+        LinkSort::RecordId => indices.sort_by_cached_key(|index| {
+            let link = &links[*index];
+            (link.connection_id.to_lowercase(), tie_break(*index))
+        }),
+        LinkSort::Source => indices.sort_by_cached_key(|index| {
+            let link = &links[*index];
+            (
+                entity_names.get(&link.from).cloned().unwrap_or_default(),
+                tie_break(*index),
+            )
+        }),
+        LinkSort::Date => indices.sort_by_cached_key(|index| {
+            let link = &links[*index];
+            (link.date.clone(), tie_break(*index))
+        }),
+        LinkSort::Relationship => indices.sort_by_cached_key(|index| {
+            let link = &links[*index];
+            (link.label.to_lowercase(), tie_break(*index))
+        }),
+        LinkSort::Target => indices.sort_by_cached_key(|index| {
+            let link = &links[*index];
+            (
+                entity_names.get(&link.to).cloned().unwrap_or_default(),
+                tie_break(*index),
+            )
+        }),
+        LinkSort::Confidence => indices.sort_by_cached_key(|index| {
+            let link = &links[*index];
+            (std::cmp::Reverse(link.confidence), tie_break(*index))
+        }),
+        LinkSort::SourceReference => indices.sort_by_cached_key(|index| {
+            let link = &links[*index];
+            (link.source_reference.to_lowercase(), tie_break(*index))
+        }),
+    }
+}
+
 fn connected_entity_counts(case: &CaseFile) -> HashMap<Uuid, usize> {
     connected_entity_counts_for_relationship(case, None)
 }
@@ -21650,12 +21934,14 @@ impl eframe::App for App {
             }
         }
 
-        let connected_counts =
-            if self.page == WorkspacePage::Chart && self.entity_sort != EntitySort::Connections {
-                HashMap::new()
-            } else {
-                connected_entity_counts(&self.case)
-            };
+        let needs_connected_counts = (self.page == WorkspacePage::Chart
+            && self.entity_sort == EntitySort::Connections)
+            || (self.page == WorkspacePage::Data && self.data_mode == DataMode::Entities);
+        let connected_counts = if needs_connected_counts {
+            connected_entity_counts(&self.case)
+        } else {
+            HashMap::new()
+        };
         let network_groups = self.network_groups.clone();
         let community_analysis = self.community_analysis.clone();
         let network_bridges = self.network_bridges.clone();
@@ -26759,46 +27045,7 @@ impl eframe::App for App {
                             if self.connections_for_selected && self.selected.is_none_or(|id|!self.case.entities.iter().any(|entity|entity.id==id)){self.connections_for_selected=false;}
                             let scoped_to=self.connections_for_selected.then_some(self.selected).flatten();
                             let entity_names:HashMap<Uuid,(String,String)>=self.case.entities.iter().map(|entity|(entity.id,(entity.name.clone(),entity.kind.clone()))).collect();
-                            let entity_search_index: HashMap<Uuid, String> = if self.data_query.trim().is_empty() {
-                                HashMap::new()
-                            } else {
-                                self.case.entities.iter()
-                                    .map(|entity| (entity.id, entity_search_text(entity).to_lowercase()))
-                                    .collect()
-                            };
-                            let data_search_terms = chart_search_terms(&self.data_query);
-                            let mut indices:Vec<usize>=(0..self.case.links.len()).collect();
-                            indices.retain(|i| {
-                                let link = &self.case.links[*i];
-                                if scoped_to.is_some_and(|id| link.from != id && link.to != id) {
-                                    return false;
-                                }
-                                if self
-                                    .data_source_filter
-                                    .as_deref()
-                                    .is_some_and(|source| link.ingest_source.as_deref() != Some(source))
-                                {
-                                    return false;
-                                }
-                                if self.connections_within_timeline_range {
-                                    let Some((start, end)) = self.timeline_range else {
-                                        return false;
-                                    };
-                                    if !parse_iso_date_ordinal(&link.date)
-                                        .is_some_and(|date| (start..=end).contains(&date))
-                                    {
-                                        return false;
-                                    }
-                                }
-                                if let Some((first, second)) = self.connections_pair_filter
-                                    && !((link.from == first && link.to == second)
-                                        || (link.from == second && link.to == first))
-                                {
-                                    return false;
-                                }
-                                link_matches_search(link, &entity_search_index, &data_search_terms)
-                            });
-                            indices.sort_by(|a,b|{let a=&self.case.links[*a];let b=&self.case.links[*b];let from=|link:&Link|entity_names.get(&link.from).map(|(name,_)|name.to_lowercase()).unwrap_or_default();let to=|link:&Link|entity_names.get(&link.to).map(|(name,_)|name.to_lowercase()).unwrap_or_default();match self.link_sort {LinkSort::RecordId=>a.connection_id.to_lowercase().cmp(&b.connection_id.to_lowercase()),LinkSort::Source=>from(a).cmp(&from(b)),LinkSort::Date=>a.date.cmp(&b.date),LinkSort::Relationship=>a.label.to_lowercase().cmp(&b.label.to_lowercase()),LinkSort::Target=>to(a).cmp(&to(b)),LinkSort::Confidence=>b.confidence.cmp(&a.confidence),LinkSort::SourceReference=>a.source_reference.to_lowercase().cmp(&b.source_reference.to_lowercase())}.then_with(||a.connection_id.cmp(&b.connection_id)).then_with(||a.from.cmp(&b.from)).then_with(||a.to.cmp(&b.to))});
+                            let (indices, cached_groups) = self.prepare_connection_table_rows(scoped_to);
                             ui.horizontal(|ui|{ui.label(format!("{} link records",indices.len()));if let Some(id)=scoped_to{if let Some(entity)=self.case.entities.iter().find(|entity|entity.id==id){ui.label(format!("Connected to {} · {}",entity.name,entity.kind));}}ui.label("Select a row to inspect; use View on chart to locate its endpoints.");});
                             if self.connections_pair_filter.is_some() {
                                 ui.horizontal(|ui| {
@@ -26811,22 +27058,9 @@ impl eframe::App for App {
                             }
                             ui.horizontal(|ui|{ui.selectable_value(&mut self.link_table_view,LinkTableView::Connections,"Connections");ui.selectable_value(&mut self.link_table_view,LinkTableView::LinkRecords,"Link records");});
                             if self.link_table_view==LinkTableView::Connections{
-                                let mut groups=grouped_connections(&self.case.entities,&self.case.links,&indices);
+                                let groups = cached_groups
+                                    .expect("Connections view prepares its grouped row cache");
                                 ui.label(format!("{} entity-pair connections",groups.len()));
-                                groups.sort_by(|a,b|{
-                                    let entity_name=|id:Uuid|entity_names.get(&id).map(|(name,_)|name.to_lowercase()).unwrap_or_default();
-                                    let link_text=|group:&ConnectionGroup,field:fn(&Link)->&str|group.link_indices.iter().filter_map(|index|self.case.links.get(*index).map(field)).map(str::to_lowercase).min().unwrap_or_default();
-                                    let comparison=match self.link_sort{
-                                        LinkSort::RecordId=>link_text(a,|link|&link.connection_id).cmp(&link_text(b,|link|&link.connection_id)),
-                                        LinkSort::Source=>entity_name(a.first).cmp(&entity_name(b.first)),
-                                        LinkSort::Date=>link_text(a,|link|&link.date).cmp(&link_text(b,|link|&link.date)),
-                                        LinkSort::Relationship=>link_text(a,|link|&link.label).cmp(&link_text(b,|link|&link.label)),
-                                        LinkSort::Target=>entity_name(a.second).cmp(&entity_name(b.second)),
-                                        LinkSort::Confidence=>a.link_indices.iter().filter_map(|index|self.case.links.get(*index).map(|link|link.confidence)).max().cmp(&b.link_indices.iter().filter_map(|index|self.case.links.get(*index).map(|link|link.confidence)).max()).reverse(),
-                                        LinkSort::SourceReference=>link_text(a,|link|&link.source_reference).cmp(&link_text(b,|link|&link.source_reference)),
-                                    };
-                                    comparison.then_with(||a.first.cmp(&b.first)).then_with(||a.second.cmp(&b.second))
-                                });
                                 egui::ScrollArea::both().auto_shrink([false, false]).show_rows(
                                     ui,
                                     34.0,
@@ -56562,18 +56796,18 @@ mod tests {
                 .expect("correctness fixture parses");
         let entity_template = case.entities[0].clone();
         let link_template = case.links[0].clone();
-        case.entities = (0..4_000)
+        case.entities = (0..10_000)
             .map(|index| Entity {
                 id: Uuid::from_u128(920_000 + index as u128),
                 name: format!("Stress Entity {index:05}"),
                 ..entity_template.clone()
             })
             .collect();
-        case.links = (0..2_000)
+        case.links = (0..100_000)
             .map(|index| super::Link {
-                from: case.entities[index * 2].id,
-                to: case.entities[index * 2 + 1].id,
-                connection_id: format!("PAIR-{index:05}"),
+                from: case.entities[(index % 5_000) * 2].id,
+                to: case.entities[(index % 5_000) * 2 + 1].id,
+                connection_id: format!("PAIR-{index:06}"),
                 ..link_template.clone()
             })
             .collect();
@@ -56585,35 +56819,106 @@ mod tests {
         app.link_table_view = super::LinkTableView::Connections;
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
+        let overview_started = std::time::Instant::now();
         let overview = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let overview_frame_ns = overview_started.elapsed().as_nanos();
         let overview_text = collect_headless_texts(&overview);
         assert!(
             overview_text
                 .iter()
-                .any(|text| text.contains("2000 link records"))
+                .any(|text| text.contains("100000 link records"))
         );
         assert!(
             overview_text
                 .iter()
-                .any(|text| text.contains("2000 entity-pair connections"))
+                .any(|text| text.contains("5000 entity-pair connections"))
         );
         let visible_pairs = overview_text
             .iter()
-            .filter(|text| text.starts_with("View 1 records"))
+            .filter(|text| text.starts_with("View 20 records"))
             .count();
         assert!(
             visible_pairs > 0 && visible_pairs < 100,
             "only viewport connection pairs should be built; got {visible_pairs}"
         );
+        eprintln!(
+            "dense Connections frame build: {overview_frame_ns} ns for 10k entities, 100k records, 5k pairs, {visible_pairs} visible pair actions"
+        );
 
-        assert!(find_headless_text_point(&overview, "View 1 records").is_some());
-        let mut click_time = 1.0 / 60.0;
+        let cached_rows = app
+            .connections_table_cache
+            .as_ref()
+            .expect("overview prepared its cache")
+            .indices
+            .clone();
+        let mut cached_frame_samples = Vec::new();
+        for sample in 0..5 {
+            let started = std::time::Instant::now();
+            let frame_shapes = render_headless_app_frame(
+                &context,
+                &mut app,
+                &mut frame,
+                (sample + 1) as f64 / 60.0,
+                Vec::new(),
+            );
+            cached_frame_samples.push(started.elapsed().as_nanos());
+            assert!(find_headless_text_point(&frame_shapes, "View 20 records").is_some());
+        }
+        cached_frame_samples.sort_unstable();
+        let cached_median_ns = cached_frame_samples[cached_frame_samples.len() / 2];
+        assert!(std::sync::Arc::ptr_eq(
+            &cached_rows,
+            &app.connections_table_cache
+                .as_ref()
+                .expect("cache is retained between repaint frames")
+                .indices
+        ));
+        eprintln!("dense Connections cached frame median: {cached_median_ns} ns over five frames");
+
+        app.data_query = "PAIR-000001".into();
+        let filtered =
+            render_headless_app_frame(&context, &mut app, &mut frame, 6.0 / 60.0, Vec::new());
+        assert!(
+            collect_headless_texts(&filtered)
+                .iter()
+                .any(|text| text.contains("1 link records"))
+        );
+        let filtered_rows = app
+            .connections_table_cache
+            .as_ref()
+            .expect("search query builds a new cache entry")
+            .indices
+            .clone();
+        assert_eq!(filtered_rows.len(), 1);
+        assert!(!std::sync::Arc::ptr_eq(&cached_rows, &filtered_rows));
+
+        app.data_query.clear();
+        let restored =
+            render_headless_app_frame(&context, &mut app, &mut frame, 7.0 / 60.0, Vec::new());
+        assert!(
+            collect_headless_texts(&restored)
+                .iter()
+                .any(|text| text.contains("100000 link records"))
+        );
+        assert_eq!(
+            app.connections_table_cache
+                .as_ref()
+                .expect("cleared query rebuilds full index")
+                .indices
+                .len(),
+            100_000
+        );
+        app.invalidate_network_groups();
+        assert!(app.connections_table_cache.is_none());
+
+        assert!(find_headless_text_point(&overview, "View 20 records").is_some());
+        let mut click_time = 8.0 / 60.0;
         let _ = click_headless_text(
             &context,
             &mut app,
             &mut frame,
             &mut click_time,
-            "View 1 records",
+            "View 20 records",
         );
         assert!(matches!(
             app.link_table_view,
@@ -56630,7 +56935,7 @@ mod tests {
         assert!(
             collect_headless_texts(&pair_records)
                 .iter()
-                .any(|text| text.contains("1 link records"))
+                .any(|text| text.contains("20 link records"))
         );
         assert!(find_headless_text_point(&pair_records, "Clear pair filter").is_some());
     }
