@@ -7,7 +7,10 @@
     "sha256": "8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8",
     "entities": 10000,
     "relationships": 100000,
-    "viewport_points": [1440, 900]
+    "viewport_points": [
+      1440,
+      900
+    ]
   },
   "profile": "debug",
   "samples_per_variant": 1,
@@ -178,5 +181,27 @@
     "single debug-profile sample per variant; timings are not robust performance estimates",
     "CPU update and tessellation only; GPU, compositor, presentation, input-to-display latency and FPS were not measured",
     "both route-culling variants have identical draw output because the dense overview sample bounds routes before the route-culling toggle"
-  ]
+  ],
+  "dense_route_picking_probe": {
+    "dataset_label": "synthetic 10k/100k navigation and pick stress",
+    "fixture_sha256": "8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8",
+    "entities": 10000,
+    "relationships": 100000,
+    "visible_route_candidates": 24,
+    "nearby_routes_for_pointer": 2,
+    "repeated_pick_samples": 30,
+    "pick_scan_ns": {
+      "min": 53489,
+      "median": 114933,
+      "mean": 102428,
+      "p95": 129692,
+      "max": 130663
+    },
+    "outcome": "PASS; route cycling and nearest-route picking inspect only rendered route indices; sampled route resolves and unrendered routes are excluded",
+    "command": "ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE=/tmp/arch-notebook-dense-10k.case.json ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL=synthetic 10k/100k navigation and pick stress ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS=1 ARCH_NOTEBOOK_CHART_RENDER_BENCH_WARMUPS=0 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture",
+    "limitations": [
+      "synthetic case; debug-profile headless measurement",
+      "no GPU, compositor, physical input, or input-to-display latency measurement"
+    ]
+  }
 }

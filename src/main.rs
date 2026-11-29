@@ -26785,7 +26785,7 @@ impl eframe::App for App {
                         } else {
                             AUTO_RELATIONSHIP_LABEL_LIMIT + 1
                         });
-                        for link_index in visible_link_indices {
+                        for &link_index in &visible_link_indices {
                             let Some(link) = self.case.links.get(link_index) else {
                                 continue;
                             };
@@ -27540,11 +27540,12 @@ impl eframe::App for App {
                                         .contains(pos)
                                 }).map(|label| label.id)).flatten();
                                 let cycle_candidates = if entity.is_none() && chart_label.is_none() {
-                                    chart_link_cycle_candidates(
+                                    chart_link_cycle_candidates_from_indices(
                                         &self.case,
                                         positions,
                                         &entity_indices,
                                         &route_lanes,
+                                        &visible_link_indices,
                                         pos,
                                         self.chart_zoom,
                                     )
@@ -27707,8 +27708,9 @@ impl eframe::App for App {
                                 }).map(|label| label.id) {
                                     self.select_chart_label(label_id);
                                 } else {
-                                    if let Some(index) = nearest_link_index_at_position(
+                                    if let Some(index) = nearest_link_index_at_indices(
                                         &self.case.links,
+                                        &visible_link_indices,
                                         &entity_positions,
                                         &route_lanes,
                                         pos,
@@ -32584,11 +32586,32 @@ fn chart_link_cycle_candidates(
     pointer: egui::Pos2,
     zoom: f32,
 ) -> Vec<usize> {
-    let mut nearby_links: Vec<(usize, f32)> = case
-        .links
+    let candidate_indices: Vec<usize> = (0..case.links.len()).collect();
+    chart_link_cycle_candidates_from_indices(
+        case,
+        positions,
+        entity_indices,
+        route_lanes,
+        &candidate_indices,
+        pointer,
+        zoom,
+    )
+}
+
+fn chart_link_cycle_candidates_from_indices(
+    case: &CaseFile,
+    positions: &HashMap<Uuid, egui::Pos2>,
+    entity_indices: &HashMap<Uuid, usize>,
+    route_lanes: &[f32],
+    candidate_indices: &[usize],
+    pointer: egui::Pos2,
+    zoom: f32,
+) -> Vec<usize> {
+    let mut nearby_links: Vec<(usize, f32)> = candidate_indices
         .iter()
-        .enumerate()
-        .filter_map(|(index, link)| {
+        .copied()
+        .filter_map(|index| {
+            let link = case.links.get(index)?;
             let from = case.entities.get(*entity_indices.get(&link.from)?)?;
             let to = case.entities.get(*entity_indices.get(&link.to)?)?;
             let from_pos = positions[&from.id];
@@ -33452,6 +33475,7 @@ fn polyline_distance(point: egui::Pos2, points: &[egui::Pos2]) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+#[cfg(test)]
 fn nearest_link_index_at_position(
     links: &[Link],
     entity_positions: &HashMap<Uuid, egui::Pos2>,
@@ -33460,10 +33484,32 @@ fn nearest_link_index_at_position(
     zoom: f32,
     maximum_distance: f32,
 ) -> Option<usize> {
-    links
+    let candidate_indices: Vec<usize> = (0..links.len()).collect();
+    nearest_link_index_at_indices(
+        links,
+        &candidate_indices,
+        entity_positions,
+        lanes,
+        pointer,
+        zoom,
+        maximum_distance,
+    )
+}
+
+fn nearest_link_index_at_indices(
+    links: &[Link],
+    candidate_indices: &[usize],
+    entity_positions: &HashMap<Uuid, egui::Pos2>,
+    lanes: &[f32],
+    pointer: egui::Pos2,
+    zoom: f32,
+    maximum_distance: f32,
+) -> Option<usize> {
+    candidate_indices
         .iter()
-        .enumerate()
-        .filter_map(|(index, link)| {
+        .copied()
+        .filter_map(|index| {
+            let link = links.get(index)?;
             let from = *entity_positions.get(&link.from)?;
             let to = *entity_positions.get(&link.to)?;
             let lane = *lanes.get(index)?;
@@ -50789,6 +50835,86 @@ mod tests {
                 })
             })
             .collect::<Vec<_>>();
+        let pick_app = &apps[0];
+        let focus_route_indices: Vec<usize> = if focus_mode == "all-entities-group" {
+            (0..pick_app.case.links.len()).collect()
+        } else {
+            Vec::new()
+        };
+        let pick_route_indices =
+            if super::chart_should_simplify_relationship_routes(pick_app.case.links.len())
+                && !super::chart_all_labels_use_full_routes(
+                    pick_app.case.links.len(),
+                    pick_app.show_all_relationship_labels,
+                )
+            {
+                super::chart_dense_relationship_view_indices(
+                    pick_app.case.links.len(),
+                    pick_app.chart_zoom,
+                    &focus_route_indices,
+                    pick_app.selected_link,
+                )
+            } else {
+                (0..pick_app.case.links.len()).collect()
+            };
+        let pick_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        let pick_coordinates = super::ChartCoordinateMap::for_case(&pick_app.case);
+        let pick_geometry = super::chart_vector_geometry_with_coordinates_and_routes(
+            &pick_app.case,
+            pick_rect,
+            pick_app.chart_zoom,
+            pick_app.chart_pan,
+            pick_coordinates,
+            &pick_route_indices,
+        );
+        let pick_entity_indices = super::chart_entity_indices(&pick_app.case);
+        let pick_route_index = *pick_route_indices
+            .first()
+            .expect("benchmark chart has a rendered route");
+        let pick_link = &pick_app.case.links[pick_route_index];
+        let pick_from = pick_geometry.entity_positions[&pick_link.from];
+        let pick_to = pick_geometry.entity_positions[&pick_link.to];
+        let pick_points = super::connection_curve_points(
+            pick_from,
+            pick_to,
+            pick_geometry.route_lanes[pick_route_index] * pick_app.chart_zoom,
+            pick_link.from == pick_link.to,
+        );
+        let pick_pointer = pick_points[pick_points.len() / 2];
+        let mut pick_samples = Vec::with_capacity(30);
+        let mut pick_candidate_count = 0usize;
+        for _ in 0..30 {
+            let pick_started = Instant::now();
+            let candidates = super::chart_link_cycle_candidates_from_indices(
+                &pick_app.case,
+                &pick_geometry.entity_positions,
+                &pick_entity_indices,
+                &pick_geometry.route_lanes,
+                &pick_route_indices,
+                pick_pointer,
+                pick_app.chart_zoom,
+            );
+            pick_samples.push(pick_started.elapsed().as_nanos());
+            assert!(
+                candidates.contains(&pick_route_index),
+                "a rendered route remains pickable"
+            );
+            assert!(
+                candidates
+                    .iter()
+                    .all(|index| pick_route_indices.contains(index)),
+                "picking returns only rendered routes"
+            );
+            pick_candidate_count = candidates.len();
+        }
+        let picking_probe = serde_json::json!({
+            "visible_route_candidates": pick_route_indices.len(),
+            "nearby_routes_for_pointer": pick_candidate_count,
+            "selected_test_route_index": pick_route_index,
+            "repeated_pick_samples": pick_samples.len(),
+            "pick_scan": super::duration_summary(&pick_samples),
+            "outcome": "PASS; only currently rendered route indices are considered and the selected test route resolves",
+        });
         super::DISABLE_CHART_ROUTE_CULLING_FOR_BENCHMARK
             .store(false, std::sync::atomic::Ordering::Relaxed);
 
@@ -50807,6 +50933,7 @@ mod tests {
                 "culling_order": culling_order,
                 "sample_order": "culling variants alternate order within each warmup and measurement pair",
                 "variants": variants,
+                "picking_probe": picking_probe,
                 "scope": "headless full-app egui frame build and egui CPU tessellation on the same input chart, viewport, zoom, and pan; opt-in show-all-labels and whole-chart-group-focus modes exercise dense overview bounds; focused records are prioritized within the zoom-sized route sample; both culling variants have identical dense draw output because the sample is selected before that toggle; excludes GPU, compositor, presentation, input-to-display latency, and FPS"
             }))
             .expect("serialize benchmark report")
@@ -53216,6 +53343,101 @@ mod tests {
         assert!(
             sparse_view_labels_reappeared,
             "Auto should show labels again when a pan/zoom leaves at most 36 visible routes"
+        );
+    }
+
+    #[test]
+    fn dense_route_picking_is_limited_to_rendered_sample_and_keeps_selected_link() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let from = Uuid::from_u128(81_001);
+        let to = Uuid::from_u128(81_002);
+        case.entities = vec![
+            Entity {
+                id: from,
+                x: 0.25,
+                y: 0.5,
+                ..layout_entity("Source", "PERSON", false)
+            },
+            Entity {
+                id: to,
+                x: 0.75,
+                y: 0.5,
+                ..layout_entity("Target", "PERSON", false)
+            },
+        ];
+        case.links = (0..2_001)
+            .map(|index| super::Link {
+                from,
+                to,
+                connection_id: format!("dense-pick-{index:04}"),
+                label: "CONTACTS".into(),
+                date: String::new(),
+                confidence: 2,
+                directed: false,
+                notes: String::new(),
+                source_notes: String::new(),
+                source_reference: String::new(),
+                ingest_source: None,
+                attributes: Vec::new(),
+            })
+            .collect();
+
+        let selected_link = 2_000;
+        let visible_indices = super::chart_dense_relationship_view_indices(
+            case.links.len(),
+            1.0,
+            &[],
+            Some(selected_link),
+        );
+        assert_eq!(visible_indices.len(), super::DENSE_CHART_ROUTE_SAMPLE_LIMIT);
+        assert!(visible_indices.contains(&selected_link));
+
+        let from_position = egui::pos2(200.0, 300.0);
+        let to_position = egui::pos2(700.0, 300.0);
+        let positions = std::collections::HashMap::from([(from, from_position), (to, to_position)]);
+        let entity_indices = super::chart_entity_indices(&case);
+        let ordinary_lanes = super::link_lane_offsets_for_indices(&case, &visible_indices);
+        let route_lanes = super::geometric_link_lane_offsets_for_indices(
+            &case,
+            &positions,
+            &ordinary_lanes,
+            &visible_indices,
+        );
+        let route = super::connection_curve_points(
+            from_position,
+            to_position,
+            route_lanes[selected_link],
+            false,
+        );
+        let pointer = route[8];
+        let candidates = super::chart_link_cycle_candidates_from_indices(
+            &case,
+            &positions,
+            &entity_indices,
+            &route_lanes,
+            &visible_indices,
+            pointer,
+            1.0,
+        );
+        assert!(candidates.contains(&selected_link));
+        assert!(
+            candidates
+                .iter()
+                .all(|index| visible_indices.contains(index))
+        );
+        assert_eq!(
+            super::nearest_link_index_at_indices(
+                &case.links,
+                &visible_indices,
+                &positions,
+                &route_lanes,
+                pointer,
+                1.0,
+                22.0,
+            ),
+            Some(selected_link)
         );
     }
 

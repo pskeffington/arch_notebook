@@ -19,6 +19,8 @@ A second stress pass found that whole-chart group focus bypassed the same sample
 
 The opt-in headless benchmark gained a show-all switch and a zero-warmup-safe sample counter so this branch can be stressed and reproduced. These controls exist only in the test build.
 
+The dense overview also used to scan all 100,000 relationship records for route click cycling and nearest-route picking, including routes omitted from the rendered sample. Both interactions now receive the rendered route indices and scan only those routes. A 10k/100k probe confirmed that the pointer resolves to the test route, returns only sampled routes, and returns two nearby candidates from a 24-route sample. Thirty debug-profile scans had a 114.9 μs median. A focused regression with 2,001 parallel links confirms that the selected link remains in the render and pick sample.
+
 ## Acceptance
 
 | Check | Result | Evidence |
@@ -28,10 +30,12 @@ The opt-in headless benchmark gained a show-all switch and a zero-warmup-safe sa
 | Retained Clinton case with explicit all-label request | **PASS, bounded overview** | 2,813 entities / 6,173 relationships; both variants render 5,982 shapes, 36,162 vertices and 64,881 indices. Single debug-profile sample per variant: frame update 131.3 ms / 122.3 ms and CPU tessellation 3.1 ms / 2.9 ms. The report stores only aggregate counts/timings and the case SHA-256; no case content is included. |
 | 10k/100k whole-chart group focus before repair | **FAIL reproduced** | Both culling variants: 956,919 shapes and 22,235,354 vertices; frame build 4.615 s / 4.351 s and CPU tessellation 4.148 s / 3.102 s. Single sample per variant. |
 | 10k/100k whole-chart group focus after repair | **PASS, focused routes bounded** | Both variants render 20,459 shapes, 94,934 vertices and 154,965 indices; frame build 800.3 ms / 824.0 ms and CPU tessellation 9.2 ms / 6.0 ms. Focused and selected routes are sampled within the 24-route 1× budget. |
+| 10k/100k route click cycling and nearest-route picking | **PASS, sampled routes only** | 24 route candidates; 30 repeated pick probes resolved the test route and returned only rendered routes. Median scan 114.9 μs, p95 129.7 μs. The 2,001-parallel-link selected-route regression passes. |
 | Retained Clinton topology regressions | **PASS** | `clinton_case_topology` with the local case path: 2 passed. The production analysis pane represents 1,315 records across 48 groups / 47 contact pairs; sampled crossings fall 23→3. Its 20-sample median frame is 99.4 ms with the topology view shown and 91.8 ms without it. |
 | Full Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`, exit 0: 122 passed, 0 failed, 3 ignored. |
 | Locked offline application check | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline`, exit 0. |
 | Rust formatting and whitespace | **PASS** | `cargo fmt --all` and `git diff --check`, exit 0. |
+| Dense route picking regression | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline dense_route_picking_is_limited_to_rendered_sample_and_keeps_selected_link -- --nocapture`, exit 0. |
 | Current-source optimized release test build | **BLOCKED** | Two release-profile benchmark rebuild attempts timed out at 120 s and 180 s during test-binary compilation, before running the benchmark. No optimized binary was produced for this source change. |
 | GPU, compositor, input-to-display latency, native chart interaction | **NOT MEASURED / BLOCKED** | Headless egui CPU benchmark only; no current-source native interaction trace or GPU presentation metric. |
 
@@ -70,7 +74,7 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target \
   benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture
 ```
 
-Raw before/after, Clinton, and large-group focus measurements: [`LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json`](artifacts/LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json), SHA-256 `0f29492314714b1e2fc7882c4f30e50d439bd5a825b74d36cba8723ae1b691a3`.
+Raw before/after, Clinton, large-group focus, and dense-picking measurements: [`LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json`](artifacts/LARGE-IMPORT-SHOW-ALL-LABEL-CAP-01-20261129.json), SHA-256 `09373f1e4c4e95a8cc65decd1c710714160b8c40541456f420419127504cdc22`.
 
 ## Result and next action
 
