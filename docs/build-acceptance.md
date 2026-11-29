@@ -1,5 +1,9 @@
 # Local build acceptance record
 
+## Large import and topology QA — 2026-11-29
+
+Source `dd7c8956a1b2866377942fde351418379e01dc77` passed local synthetic scale and SQL acceptance. The 10,000-entity/100,000-link dense chart completed the production CPU geometry and community-layout benchmarks, and the 7,121-row joined-header capture/replay preserved every row with zero skips. Full detail, fixture hashes, timings, and open real-corpus/native-UI gates are recorded in [LARGE-IMPORT-TOPOLOGY-QA-01](evidence/vector-ui/LARGE-IMPORT-TOPOLOGY-QA-01-20261129.md). The retained Clinton case was unavailable for a fresh run; this evidence does not claim current-source Clinton acceptance or interactive desktop acceptance.
+
 ## First-release documentation preparation — 2026-11-29
 
 Prepared the first-release walkthrough and unapproved release-notes draft on the synchronized feature branch, starting from `f3a0b43e9a41b3d5a4e027d7f2eccce43650a3c4`.
