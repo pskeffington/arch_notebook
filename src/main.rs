@@ -1016,6 +1016,30 @@ struct ProximityAnalysisWorkerResult {
     analysis: proximity::Analysis,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PathAnalysisCriteria {
+    chart_id: Uuid,
+    graph_revision: u64,
+    start: Uuid,
+    goal: Uuid,
+    follow_directions: bool,
+    time_flow: PathTimeFlow,
+    timeline_range: Option<(i64, i64)>,
+}
+
+#[derive(Clone)]
+struct PathSearchLink {
+    from: Uuid,
+    to: Uuid,
+    directed: bool,
+    date: String,
+}
+
+struct PathAnalysisWorkerResult {
+    criteria: PathAnalysisCriteria,
+    path: Option<(Vec<Uuid>, Vec<usize>)>,
+}
+
 fn proximity_analysis_snapshot_matches(
     chart_id: Uuid,
     active_chart_id: Uuid,
@@ -3168,6 +3192,7 @@ struct App {
     path_timeline_range: Option<(i64, i64)>,
     path_result: Vec<Uuid>,
     path_link_result: Vec<usize>,
+    path_analysis_worker: Option<Receiver<PathAnalysisWorkerResult>>,
     case_path: String,
     case_path_input: String,
     saved_case_json: Option<String>,
@@ -3901,6 +3926,7 @@ impl Default for App {
             path_timeline_range: None,
             path_result: Vec::new(),
             path_link_result: Vec::new(),
+            path_analysis_worker: None,
             case_path: case_path.clone(),
             case_path_input: case_path,
             saved_case_json,
@@ -5095,6 +5121,7 @@ impl App {
         };
         self.sql_validation_preview = None;
         self.proximity_analysis_worker = None;
+        self.path_analysis_worker = None;
         self.sql_seed_page_offset = 0;
         self.sync_active_chart_viewport();
         let target = self.case.chart_tabs.remove(position);
@@ -6192,6 +6219,7 @@ impl App {
             path_timeline_range: None,
             path_result: Vec::new(),
             path_link_result: Vec::new(),
+            path_analysis_worker: None,
             case_path: case_path.to_owned(),
             case_path_input: case_path.to_owned(),
             saved_case_json,
@@ -15313,6 +15341,7 @@ impl App {
     }
 
     fn clear_path_result(&mut self) {
+        self.path_analysis_worker = None;
         self.path_result.clear();
         self.path_link_result.clear();
         self.chart_fit_path = None;
@@ -15320,6 +15349,9 @@ impl App {
     }
 
     fn analyze_path(&mut self) {
+        if self.path_analysis_worker.is_some() {
+            return;
+        }
         self.chart_focus_group = None;
         let Some(start) = self.path_start else {
             self.status = "CHOOSE A START ENTITY".into();
@@ -15333,50 +15365,82 @@ impl App {
             .path_use_timeline_range
             .then_some(self.timeline_range)
             .flatten();
-        let path = shortest_path(
-            &self.case,
+        let criteria = PathAnalysisCriteria {
+            chart_id: self.case.active_chart_id,
+            graph_revision: self.most_connected_graph_revision,
             start,
-            end,
-            self.path_follow_directions,
-            self.path_time_flow,
+            goal: end,
+            follow_directions: self.path_follow_directions,
+            time_flow: self.path_time_flow,
             timeline_range,
-        );
-        (self.path_result, self.path_link_result) =
-            path.unwrap_or_else(|| (Vec::new(), Vec::new()));
-        self.path_timeline_range = timeline_range;
-        let time_flow_label = match self.path_time_flow {
-            PathTimeFlow::Any => "",
-            PathTimeFlow::Forward => " · FORWARD IN TIME",
-            PathTimeFlow::Backward => " · BACKWARD IN TIME",
         };
-        let timeline_range_label = if timeline_range.is_some() {
-            " · ACTIVE TIMELINE RANGE"
-        } else {
-            ""
-        };
-        if self.path_result.is_empty() {
-            self.status = format!(
-                "NO CONNECTION PATH FOUND{}{}{}",
-                if self.path_follow_directions {
-                    " · FOLLOWING LINK DIRECTIONS"
-                } else {
-                    ""
-                },
-                time_flow_label,
-                timeline_range_label,
+        let entity_ids = self
+            .case
+            .entities
+            .iter()
+            .map(|entity| entity.id)
+            .collect::<Vec<_>>();
+        let links = self
+            .case
+            .links
+            .iter()
+            .map(|link| PathSearchLink {
+                from: link.from,
+                to: link.to,
+                directed: link.directed,
+                date: link.date.clone(),
+            })
+            .collect::<Vec<_>>();
+        let (sender, receiver) = mpsc::channel();
+        self.path_analysis_worker = Some(receiver);
+        self.status = "SHORTEST PATH SEARCH RUNNING · CHART REMAINS RESPONSIVE".into();
+        thread::spawn(move || {
+            let path = shortest_path_snapshot(
+                &entity_ids,
+                &links,
+                criteria.start,
+                criteria.goal,
+                criteria.follow_directions,
+                criteria.time_flow,
+                criteria.timeline_range,
             );
-        } else {
-            self.status = format!(
-                "PATH FOUND · {} ENTITIES{}{}{}",
-                self.path_result.len(),
-                if self.path_follow_directions {
-                    " · LINK DIRECTIONS FOLLOWED"
-                } else {
-                    " · LINK DIRECTIONS IGNORED"
-                },
-                time_flow_label,
-                timeline_range_label,
-            );
+            let _ = sender.send(PathAnalysisWorkerResult { criteria, path });
+        });
+    }
+
+    fn poll_path_analysis_worker(&mut self, ctx: &egui::Context) {
+        let result = self.path_analysis_worker.as_ref().map(Receiver::try_recv);
+        match result {
+            Some(Ok(result)) => {
+                self.path_analysis_worker = None;
+                let current = PathAnalysisCriteria {
+                    chart_id: self.case.active_chart_id,
+                    graph_revision: self.most_connected_graph_revision,
+                    start: self.path_start.unwrap_or_default(),
+                    goal: self.path_end.unwrap_or_default(),
+                    follow_directions: self.path_follow_directions,
+                    time_flow: self.path_time_flow,
+                    timeline_range: self
+                        .path_use_timeline_range
+                        .then_some(self.timeline_range)
+                        .flatten(),
+                };
+                if result.criteria != current {
+                    return;
+                }
+                (self.path_result, self.path_link_result) =
+                    result.path.unwrap_or_else(|| (Vec::new(), Vec::new()));
+                self.path_timeline_range = result.criteria.timeline_range;
+                self.status = shortest_path_status(result.criteria, self.path_result.len());
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.path_analysis_worker = None;
+                self.status = "SHORTEST PATH SEARCH FAILED · WORKER STOPPED".into();
+            }
+            Some(Err(mpsc::TryRecvError::Empty)) => {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            None => {}
         }
     }
 
@@ -21179,6 +21243,7 @@ fn automation_regression_summary(case: &CaseFile, current_index: usize) -> Strin
     }
 }
 
+#[cfg(test)]
 fn shortest_path(
     case: &CaseFile,
     start: Uuid,
@@ -21187,14 +21252,47 @@ fn shortest_path(
     time_flow: PathTimeFlow,
     timeline_range: Option<(i64, i64)>,
 ) -> Option<(Vec<Uuid>, Vec<usize>)> {
-    if !case.entities.iter().any(|entity| entity.id == start)
-        || !case.entities.iter().any(|entity| entity.id == goal)
-    {
+    let entity_ids = case
+        .entities
+        .iter()
+        .map(|entity| entity.id)
+        .collect::<Vec<_>>();
+    let links = case
+        .links
+        .iter()
+        .map(|link| PathSearchLink {
+            from: link.from,
+            to: link.to,
+            directed: link.directed,
+            date: link.date.clone(),
+        })
+        .collect::<Vec<_>>();
+    shortest_path_snapshot(
+        &entity_ids,
+        &links,
+        start,
+        goal,
+        follow_directions,
+        time_flow,
+        timeline_range,
+    )
+}
+
+fn shortest_path_snapshot(
+    entity_ids: &[Uuid],
+    links: &[PathSearchLink],
+    start: Uuid,
+    goal: Uuid,
+    follow_directions: bool,
+    time_flow: PathTimeFlow,
+    timeline_range: Option<(i64, i64)>,
+) -> Option<(Vec<Uuid>, Vec<usize>)> {
+    let entity_ids: HashSet<Uuid> = entity_ids.iter().copied().collect();
+    if !entity_ids.contains(&start) || !entity_ids.contains(&goal) {
         return None;
     }
     let mut adjacency: HashMap<Uuid, Vec<(Uuid, Option<i64>, usize)>> = HashMap::new();
-    let entity_ids: HashSet<Uuid> = case.entities.iter().map(|entity| entity.id).collect();
-    for (link_index, link) in case.links.iter().enumerate() {
+    for (link_index, link) in links.iter().enumerate() {
         if !entity_ids.contains(&link.from) || !entity_ids.contains(&link.to) {
             continue;
         }
@@ -21278,6 +21376,42 @@ fn shortest_path(
     Some((path, path_links))
 }
 
+fn shortest_path_status(criteria: PathAnalysisCriteria, path_len: usize) -> String {
+    let time_flow_label = match criteria.time_flow {
+        PathTimeFlow::Any => "",
+        PathTimeFlow::Forward => " · FORWARD IN TIME",
+        PathTimeFlow::Backward => " · BACKWARD IN TIME",
+    };
+    let timeline_range_label = if criteria.timeline_range.is_some() {
+        " · ACTIVE TIMELINE RANGE"
+    } else {
+        ""
+    };
+    if path_len == 0 {
+        format!(
+            "NO CONNECTION PATH FOUND{}{}{}",
+            if criteria.follow_directions {
+                " · FOLLOWING LINK DIRECTIONS"
+            } else {
+                ""
+            },
+            time_flow_label,
+            timeline_range_label,
+        )
+    } else {
+        format!(
+            "PATH FOUND · {path_len} ENTITIES{}{}{}",
+            if criteria.follow_directions {
+                " · LINK DIRECTIONS FOLLOWED"
+            } else {
+                " · LINK DIRECTIONS IGNORED"
+            },
+            time_flow_label,
+            timeline_range_label,
+        )
+    }
+}
+
 fn path_record_exclusion_reason(
     link: &Link,
     from: Uuid,
@@ -21326,6 +21460,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll_community_layout_worker(ctx);
         self.poll_proximity_analysis_worker(ctx);
+        self.poll_path_analysis_worker(ctx);
         self.poll_external_case_update();
         if ctx.input(|input| input.viewport().close_requested())
             && (self.automation_worker.is_some()
@@ -31531,7 +31666,17 @@ impl eframe::App for App {
                                 "No active chart timeline range",
                             ).small().color(muted));
                         }
-                        if ui.button("Analyze path").clicked() {
+                        if ui
+                            .add_enabled(
+                                self.path_analysis_worker.is_none(),
+                                egui::Button::new(if self.path_analysis_worker.is_some() {
+                                    "Searching path…"
+                                } else {
+                                    "Analyze path"
+                                }),
+                            )
+                            .clicked()
+                        {
                             self.analyze_path();
                         }
                         ui.add(egui::TextEdit::singleline(&mut self.saved_path_name)
@@ -50466,12 +50611,14 @@ mod tests {
         AnalysisPacketDisclosure, App, AutomationBatchCheckpoint, AutomationBatchJobSelection,
         AutomationJob, AutomationJobCheckpoint, AutomationParameterOverrides, CaseFile,
         ChartDocument, ConnectionFact, ConnectionSnapshot, Entity, EntityRepresentation,
-        ImportFilterOperator, ImportTransformOperation, ImportValueTransform, Uuid,
-        analysis_filter_display, analysis_filter_visible_chars, apply_import_value_transforms,
-        canonical_connection, compare_snapshots, compile_import_value_transforms,
-        entity_type_layout_positions, export_analysis_packet_cli, grid_layout_dimensions,
-        import_filter_matches, sql_seed_identities_for_entity, sql_seed_identity_label,
+        ImportFilterOperator, ImportTransformOperation, ImportValueTransform, PathAnalysisCriteria,
+        PathAnalysisWorkerResult, Uuid, analysis_filter_display, analysis_filter_visible_chars,
+        apply_import_value_transforms, canonical_connection, compare_snapshots,
+        compile_import_value_transforms, entity_type_layout_positions, export_analysis_packet_cli,
+        grid_layout_dimensions, import_filter_matches, sql_seed_identities_for_entity,
+        sql_seed_identity_label,
     };
+    use std::sync::mpsc;
 
     #[test]
     fn schedule_status_summary_distinguishes_dispatch_times_and_unavailable_values() {
@@ -52762,6 +52909,123 @@ mod tests {
         assert_eq!(*measured_origin, origin);
         assert_eq!(analysis.groups.len(), ENTITY_COUNT);
         assert_eq!(analysis.hop_summaries.len(), ENTITY_COUNT);
+    }
+
+    #[test]
+    fn large_shortest_path_search_runs_off_the_chart_update_path() {
+        const ENTITY_COUNT: usize = 10_000;
+        const LINK_COUNT: usize = 100_000;
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        case.entities = (0..ENTITY_COUNT)
+            .map(|index| {
+                let mut entity = layout_entity(&format!("Path entity {index:05}"), "PERSON", false);
+                entity.id = Uuid::from_u128(index as u128 + 1);
+                entity
+            })
+            .collect();
+        let template_link = case.links[0].clone();
+        case.links = (0..LINK_COUNT)
+            .map(|index| {
+                let mut link = template_link.clone();
+                let from = index % (ENTITY_COUNT - 1);
+                link.from = Uuid::from_u128(from as u128 + 1);
+                link.to = Uuid::from_u128(from as u128 + 2);
+                link.directed = true;
+                link
+            })
+            .collect();
+        let start = case.entities[0].id;
+        let goal = case.entities[ENTITY_COUNT - 1].id;
+        let mut app = App::automation_context(case, "/tmp/deep-path-worker.case.json");
+        app.path_start = Some(start);
+        app.path_end = Some(goal);
+
+        app.analyze_path();
+        assert!(app.path_analysis_worker.is_some());
+        assert!(app.path_result.is_empty());
+        assert!(app.status.contains("CHART REMAINS RESPONSIVE"));
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(
+            !shapes.is_empty(),
+            "chart frame renders while path search runs"
+        );
+
+        let result = app
+            .path_analysis_worker
+            .take()
+            .expect("path action starts a background worker")
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("100k-link path search completes within 30 seconds");
+        assert_eq!(
+            result.path.as_ref().map(|(nodes, _)| nodes.len()),
+            Some(ENTITY_COUNT)
+        );
+        assert_eq!(
+            result.path.as_ref().map(|(_, links)| links.len()),
+            Some(ENTITY_COUNT - 1)
+        );
+        let (sender, receiver) = mpsc::channel();
+        sender.send(result).expect("receiver is available");
+        app.path_analysis_worker = Some(receiver);
+        app.poll_path_analysis_worker(&context);
+        assert_eq!(app.path_result.len(), ENTITY_COUNT);
+        assert_eq!(app.path_link_result.len(), ENTITY_COUNT - 1);
+    }
+
+    #[test]
+    fn path_worker_rejects_results_for_changed_graph_or_criteria() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let start = case.entities[0].id;
+        let goal = case.entities[1].id;
+        let mut app = App::automation_context(case.clone(), "/tmp/stale-path-worker.case.json");
+        app.path_start = Some(start);
+        app.path_end = Some(goal);
+        let criteria = PathAnalysisCriteria {
+            chart_id: case.active_chart_id,
+            graph_revision: app.most_connected_graph_revision,
+            start,
+            goal,
+            follow_directions: app.path_follow_directions,
+            time_flow: app.path_time_flow,
+            timeline_range: None,
+        };
+        let result = PathAnalysisWorkerResult {
+            criteria,
+            path: Some((vec![start, goal], vec![0])),
+        };
+        let (sender, receiver) = mpsc::channel();
+        sender.send(result).expect("receiver is available");
+        app.path_analysis_worker = Some(receiver);
+        app.most_connected_graph_revision = app.most_connected_graph_revision.wrapping_add(1);
+        app.poll_path_analysis_worker(&egui::Context::default());
+        assert!(
+            app.path_result.is_empty(),
+            "stale graph result is discarded"
+        );
+        assert!(app.path_link_result.is_empty());
+
+        app.most_connected_graph_revision = criteria.graph_revision;
+        let (sender, receiver) = mpsc::channel();
+        sender
+            .send(PathAnalysisWorkerResult {
+                criteria,
+                path: Some((vec![start, goal], vec![0])),
+            })
+            .expect("receiver is available");
+        app.path_analysis_worker = Some(receiver);
+        app.path_end = Some(case.entities[2].id);
+        app.poll_path_analysis_worker(&egui::Context::default());
+        assert!(
+            app.path_result.is_empty(),
+            "stale endpoint result is discarded"
+        );
     }
 
     #[test]
