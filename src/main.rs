@@ -31654,19 +31654,19 @@ impl eframe::App for App {
                                 let step_page_count = step_count.div_ceil(PATH_STEP_PAGE_SIZE);
                                 step_page = step_page.min(step_page_count.saturating_sub(1));
                                 ui.horizontal(|ui| {
-                                    if ui.add_enabled(step_page > 0, egui::Button::new("First")).clicked() {
+                                    if ui.add_enabled(step_page > 0, egui::Button::new("S«")).on_hover_text("First path-step page").clicked() {
                                         step_page = 0;
                                     }
-                                    if ui.add_enabled(step_page > 0, egui::Button::new("Previous")).clicked() {
+                                    if ui.add_enabled(step_page > 0, egui::Button::new("S‹")).on_hover_text("Previous path-step page").clicked() {
                                         step_page = step_page.saturating_sub(1);
                                     }
                                     let visible_steps = linked_entity_page_range(step_count, step_page, PATH_STEP_PAGE_SIZE);
                                     let first = visible_steps.start + usize::from(!visible_steps.is_empty());
                                     ui.label(format!("Steps {first}–{} of {step_count}", visible_steps.end));
-                                    if ui.add_enabled(step_page + 1 < step_page_count, egui::Button::new("Next")).clicked() {
+                                    if ui.add_enabled(step_page + 1 < step_page_count, egui::Button::new("S›")).on_hover_text("Next path-step page").clicked() {
                                         step_page += 1;
                                     }
-                                    if ui.add_enabled(step_page + 1 < step_page_count, egui::Button::new("Last")).clicked() {
+                                    if ui.add_enabled(step_page + 1 < step_page_count, egui::Button::new("S»")).on_hover_text("Last path-step page").clicked() {
                                         step_page = step_page_count.saturating_sub(1);
                                     }
                                 });
@@ -31697,19 +31697,19 @@ impl eframe::App for App {
                                         let record_page_count = record_indices.len().div_ceil(PATH_RECORD_PAGE_SIZE);
                                         record_page = record_page.min(record_page_count.saturating_sub(1));
                                         ui.horizontal(|ui| {
-                                            if ui.add_enabled(record_page > 0, egui::Button::new("First")).clicked() {
+                                            if ui.add_enabled(record_page > 0, egui::Button::new("R«")).on_hover_text("First relationship-record page").clicked() {
                                                 record_page = 0;
                                             }
-                                            if ui.add_enabled(record_page > 0, egui::Button::new("Previous")).clicked() {
+                                            if ui.add_enabled(record_page > 0, egui::Button::new("R‹")).on_hover_text("Previous relationship-record page").clicked() {
                                                 record_page = record_page.saturating_sub(1);
                                             }
                                             let visible_records = linked_entity_page_range(record_indices.len(), record_page, PATH_RECORD_PAGE_SIZE);
                                             let first = visible_records.start + usize::from(!visible_records.is_empty());
                                             ui.label(format!("Records {first}–{} of {}", visible_records.end, record_indices.len()));
-                                            if ui.add_enabled(record_page + 1 < record_page_count, egui::Button::new("Next")).clicked() {
+                                            if ui.add_enabled(record_page + 1 < record_page_count, egui::Button::new("R›")).on_hover_text("Next relationship-record page").clicked() {
                                                 record_page += 1;
                                             }
-                                            if ui.add_enabled(record_page + 1 < record_page_count, egui::Button::new("Last")).clicked() {
+                                            if ui.add_enabled(record_page + 1 < record_page_count, egui::Button::new("R»")).on_hover_text("Last relationship-record page").clicked() {
                                                 record_page = record_page_count.saturating_sub(1);
                                             }
                                         });
@@ -57836,25 +57836,42 @@ mod tests {
             })
             .collect();
         let from = case.entities[0].id;
-        let to = case.entities[1].id;
-        case.links = (0..100_000)
-            .map(|index| super::Link {
-                from: if index % 2 == 0 { from } else { to },
-                to: if index % 2 == 0 { to } else { from },
+        let mut case_path = vec![from];
+        case_path.extend(
+            case.entities
+                .iter()
+                .skip(1)
+                .take(22)
+                .map(|entity| entity.id),
+        );
+        let mut links = Vec::with_capacity(100_000);
+        for step in 0..case_path.len() - 1 {
+            links.push(super::Link {
+                from: case_path[step],
+                to: case_path[step + 1],
+                connection_id: format!("PATH-UI-STEP-{step:02}-TRAVERSED"),
+                ..link_template.clone()
+            });
+        }
+        for index in 0..100_000 - links.len() {
+            links.push(super::Link {
+                from: if index % 2 == 0 { from } else { case_path[1] },
+                to: if index % 2 == 0 { case_path[1] } else { from },
                 connection_id: format!("PATH-UI-RECORD-{index:06}"),
                 ..link_template.clone()
-            })
-            .collect();
+            });
+        }
+        case.links = links;
         let mut app = App::automation_context(case, "/tmp/path-record-ui.case.json");
         app.page = super::WorkspacePage::Chart;
-        app.path_result = vec![from, to];
-        app.path_link_result = vec![0];
+        app.path_result = case_path;
+        app.path_link_result = (0..app.path_result.len() - 1).collect();
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let viewport = egui::vec2(1_440.0, 4_000.0);
         let initial =
             render_headless_app_frame_at(&context, &mut app, &mut frame, 0.0, Vec::new(), viewport);
-        let section = find_headless_text_point(&initial, "Connection records for 1 path steps")
+        let section = find_headless_text_point(&initial, "Connection records for 22 path steps")
             .expect("path records section is visible");
         render_headless_app_frame_at(
             &context,
@@ -57925,11 +57942,14 @@ mod tests {
             }],
             viewport,
         );
+        time += 2.0 / 60.0;
         let texts = collect_headless_texts(&opened);
+        assert!(texts.iter().any(|text| text == "S»"));
+        assert!(texts.iter().any(|text| text == "R»"));
         assert!(
             texts
                 .iter()
-                .any(|text| text.contains("Records 1–10 of 100000"))
+                .any(|text| text.contains("Records 1–10 of 99979"))
         );
         let visible_record_details = texts
             .iter()
@@ -57938,6 +57958,60 @@ mod tests {
         assert!(
             visible_record_details <= 10,
             "the path inspector should emit no more than one record page; got {visible_record_details}"
+        );
+
+        let record_page_id = egui::Id::new(("path_record_page", app.case.active_chart_id, 0));
+        context.data_mut(|data| data.insert_temp(record_page_id, 9_997usize));
+        time += 1.0 / 60.0;
+        let last_record_page = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let last_record_page_texts = collect_headless_texts(&last_record_page);
+        assert!(
+            last_record_page_texts
+                .iter()
+                .any(|text| text.contains("Records 99971–99979 of 99979")),
+            "unexpected last record page: {last_record_page_texts:?}"
+        );
+        let last_record_row = scroll_headless_until_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            "PATH-UI-RECORD-099977",
+            egui::pos2(1_320.0, 800.0),
+        );
+        assert!(
+            collect_headless_texts(&last_record_row)
+                .iter()
+                .any(|text| text.contains("PATH-UI-RECORD-099977"))
+        );
+        let step_page_id = egui::Id::new(("path_record_step_page", app.case.active_chart_id));
+        context.data_mut(|data| data.insert_temp(step_page_id, 2usize));
+        time += 1.0 / 60.0;
+        let final_step_page = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let final_step_texts = collect_headless_texts(&final_step_page);
+        assert!(
+            final_step_texts
+                .iter()
+                .any(|text| text.contains("Steps 21–22 of 22"))
+        );
+        assert!(
+            final_step_texts
+                .iter()
+                .any(|text| text.contains("STEP 22 · Path UI Endpoint 00021"))
         );
     }
 
