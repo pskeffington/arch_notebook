@@ -1,6 +1,6 @@
 {
   "clinton_corpus_processing": {
-    "acceptance_report_sha256": "97254460392c346e3c199dc67204e1ce153bdbeb48e5d5ae9af92053e57bc83d",
+    "acceptance_report_sha256": "9176aba51fd55d87eb29bd526fbaa28b7e15d3e5e0ede0b6dff3098e5c9832db",
     "case_sha256": "6143c16d3f66964991f80184d6e2a4d165553bf9443ac3cb6bfbeea930fa255b",
     "communities": 643,
     "cross_community_contact_rows": 945,
@@ -33,7 +33,13 @@
     "sample_text_sha256": "2784962256cc3ebe81b5f26d02bd395a2432e3d3f967820e07b4249e446f097f",
     "sampled_extracted_characters": 17277,
     "sampled_pdf_pages": 10,
-    "status": "BLOCKED_GPU_UNAVAILABLE"
+    "status": "BLOCKED_GPU_UNAVAILABLE",
+    "runtime_recheck": {
+      "device_nodes_available": false,
+      "ollama_client": "0.40.18",
+      "ollama_local_server_probe": "BLOCKED_BY_SESSION_SOCKET_PERMISSION",
+      "new_inference_attempted": false
+    }
   },
   "clinton_qwen_structural_review": {
     "model": "qwen3.5:9b",
@@ -47,14 +53,16 @@
   },
   "created_utc": "2026-11-29",
   "current_source_refresh": {
-    "acceptance_report": "CLINTON-CORPUS-QA-AEF-20261129.json",
-    "acceptance_report_sha256": "97254460392c346e3c199dc67204e1ce153bdbeb48e5d5ae9af92053e57bc83d",
+    "acceptance_report": "CLINTON-CORPUS-QA-232484A-20261129.json",
+    "acceptance_report_sha256": "9176aba51fd55d87eb29bd526fbaa28b7e15d3e5e0ede0b6dff3098e5c9832db",
+    "binary_sha256": "b183d83fba7aed86e1ec132518a09bc03b2b7cc859b2ae030f968cb5e6586376",
     "human_content_review": "NOT_RUN",
     "qwen_analysis": "NOT_RUN",
-    "source_commit": "b9146d77fb4baa5ca75d3608f2a40431049a44e3"
+    "source_commit": "232484aca497c80fc2c1dd09750aef3dccd1532a",
+    "result": "PASS_BOUNDED"
   },
-  "product_source_commit": "b9146d77fb4baa5ca75d3608f2a40431049a44e3",
-  "release_binary_sha256": "bf3ecc1128778b98727cf6d7af32d2e3ee834bf661d40d89c0e0f38a87712efb",
+  "product_source_commit": "232484aca497c80fc2c1dd09750aef3dccd1532a",
+  "release_binary_sha256": "b183d83fba7aed86e1ec132518a09bc03b2b7cc859b2ae030f968cb5e6586376",
   "schema": "arch-notebook-clinton-qwen-evidence-ledger/v1",
   "separate_nara_ten_document_qwen_batch": {
     "all_candidates_require_human_review": true,

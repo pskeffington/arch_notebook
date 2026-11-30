@@ -4,11 +4,11 @@
 
 - **Task / owner:** Validate the current Clinton corpus processing result and reconcile Qwen evidence without conflating separate datasets; implementation session.
 - **Repository / branch:** `pskeffington/arch_notebook` / `codex/ui-00-chart-nested-conditions`.
-- **Product source:** `d4fcd553ac753b45df2bf34934328c2a6ea40b83`.
-- **Current release binary SHA-256:** `bf3ecc1128778b98727cf6d7af32d2e3ee834bf661d40d89c0e0f38a87712efb`.
+- **Product source (current branch):** `232484aca497c80fc2c1dd09750aef3dccd1532a`.
+- **Current release binary SHA-256:** `b183d83fba7aed86e1ec132518a09bc03b2b7cc859b2ae030f968cb5e6586376`.
 - **Data boundary:** The current corpus acceptance reads the retained PDF, case, and SQLite source; it writes only an aggregate report and temporary default-redacted packet. No row-level values or model text are included here.
 
-**Current-source refresh (2026-11-29):** The same binary hash was rebuilt and revalidated from repository commit `b9146d77fb4baa5ca75d3608f2a40431049a44e3`. Read-only SQL replay, aggregate topology counts, redacted packet checks, and source immutability all remain **PASS** with the counts below. The refreshed aggregate report is [`CLINTON-CORPUS-QA-AEF-20261129.json`](CLINTON-CORPUS-QA-AEF-20261129.json), SHA-256 `97254460392c346e3c199dc67204e1ce153bdbeb48e5d5ae9af92053e57bc83d`. It explicitly reports `qwen_analysis: NOT RUN` and `human_content_review: NOT RUN`; it is not a new Qwen content result.
+**Current-branch acceptance refresh (2026-11-29):** The read-only Clinton acceptance harness was rerun against release binary `b183d83f…` built from current branch commit `232484aca497c80fc2c1dd09750aef3dccd1532a`. SQL preflight/replay, aggregate topology, default-redacted packet bounds, and input immutability all **PASS**. The aggregate-only report is [`CLINTON-CORPUS-QA-232484A-20261129.json`](CLINTON-CORPUS-QA-232484A-20261129.json), SHA-256 `9176aba51fd55d87eb29bd526fbaa28b7e15d3e5e0ede0b6dff3098e5c9832db`. It records `qwen_analysis: NOT RUN` and `human_content_review: NOT RUN`; it is not a new Qwen content result.
 
 ## Clinton corpus processing
 
@@ -23,7 +23,7 @@
 | PDF extraction completeness | NOT ESTABLISHED | This run validates saved SQL snapshots and graph export. It does not re-extract or validate all 7,121 PDF pages. |
 | Human content review | NOT RUN | No human review was part of this run. |
 
-Aggregate JSON: [`CLINTON-CORPUS-QA-D4-20261129.json`](CLINTON-CORPUS-QA-D4-20261129.json), SHA-256 `97254460392c346e3c199dc67204e1ce153bdbeb48e5d5ae9af92053e57bc83d`. The refreshed combined machine-readable [Clinton/Qwen evidence ledger](artifacts/CLINTON-CORPUS-QWEN-EVIDENCE-LEDGER-01-20261129.json) has SHA-256 `62d69f4e3ed0227e463957ca24b88f821a2e17ff66e460e961a6f876d233d8d7` and now points to product source `b9146d77fb4baa5ca75d3608f2a40431049a44e3`. Both contain aggregate counts, artifact digests, and gate outcomes only.
+The refreshed combined machine-readable [Clinton/Qwen evidence ledger](artifacts/CLINTON-CORPUS-QWEN-EVIDENCE-LEDGER-01-20261129.json) has SHA-256 `09e882e0a4ce5f92e350c837daeda9aa915ad9f78578fce90e38900b3823b1b1` and points to product source `232484aca497c80fc2c1dd09750aef3dccd1532a` and release binary `b183d83f…`. The report and ledger contain aggregate counts, artifact digests, and gate outcomes only.
 
 ## Qwen evidence reconciliation
 
@@ -35,14 +35,14 @@ The repository contains three distinct Qwen evidence scopes. They must not be su
 
 This reconciliation independently checked the committed ten-document ledger against its candidate JSONL: ten unique case IDs; all outputs marked complete and review-required; 9/10 valid JSON; five quote-check passes; all five candidate source hashes match; all five candidates remain review-required. Artifact hashes match the previously recorded values. This check validates ledger consistency and string traceability, not claim entailment or factual accuracy.
 
-At this execution, `/dev/dri` and `/dev/kfd` are absent and `llama-completion` is not on `PATH`; no new Qwen inference was attempted. A GPU-backed Clinton content run remains **BLOCKED** pending a host context that exposes a supported GPU backend. Do not interpret host-wide GPU monitor activity as model-offload evidence.
+At this recheck, `/dev/dri` and `/dev/kfd` are absent. Ollama client `0.40.18` is installed, but its probe of `127.0.0.1:11434` is blocked by the session socket-permission boundary; no local inference server or supported GPU backend was available, and no new Qwen inference was attempted. Clinton content inference remains **BLOCKED**. Do not interpret host-wide GPU monitor activity as model-offload evidence.
 
 ## Commands and evidence
 
-- `TMPDIR=/home/sysadmin/.cache/arch-notebook-build-tmp CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target cargo build --release --locked --offline` — exit 0; source `d4fcd55`.
+- `TMPDIR=/home/sysadmin/.cache/arch-notebook-build-tmp CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target cargo build --release --locked --offline` — exit 0; current source `232484a`; binary SHA-256 `b183d83fba7aed86e1ec132518a09bc03b2b7cc859b2ae030f968cb5e6586376`.
 - `/home/sysadmin/.cache/arch-notebook-qa-target/release/arch-notebook --version --json` — exit 0; version `0.1.0`.
-- `python3 scripts/test-clinton-corpus-acceptance.py --binary /home/sysadmin/.cache/arch-notebook-qa-target/release/arch-notebook --pdf /home/sysadmin/Research.Databases/TRANSCRIBE/hillary-clinton-emails-august-31-release.pdf --case /home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json --database /home/sysadmin/Research.Databases/TRANSCRIBE/clinton-email-analysis.sqlite --report /tmp/CLINTON-CORPUS-QA-D4-20261129.json` — exit 0.
+- `python3 scripts/test-clinton-corpus-acceptance.py --binary /home/sysadmin/.cache/arch-notebook-qa-target/release/arch-notebook --pdf /home/sysadmin/Research.Databases/TRANSCRIBE/hillary-clinton-emails-august-31-release.pdf --case /home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json --database /home/sysadmin/Research.Databases/TRANSCRIBE/clinton-email-analysis.sqlite --report /home/sysadmin/.cache/CLINTON-CORPUS-QA-current-232484a.json` — exit 0; aggregate report committed as [`CLINTON-CORPUS-QA-232484A-20261129.json`](CLINTON-CORPUS-QA-232484A-20261129.json), SHA-256 `9176aba51fd55d87eb29bd526fbaa28b7e15d3e5e0ede0b6dff3098e5c9832db`.
 - Read-only Python consistency check over `political-records-qa/artifacts/qwen-validation.json` and `qwen-reviewed-candidates.jsonl` — exit 0; result summarized above.
-- `/dev/dri` and `/dev/kfd` visibility check — both absent; no new inference attempted.
+- `/dev/dri` and `/dev/kfd` visibility check — both absent. `/home/sysadmin/.local/bin/ollama ps` and `ollama list` — client reports no running instance; connection to local API is denied by the session socket-permission boundary. No inference attempted.
 
 **Overall:** Clinton saved-SQL and redacted topology processing **PASS**. Qwen ledger consistency **PASS** for the separate ten-document NARA batch. Clinton Qwen PDF content inference **BLOCKED**; PDF completeness, semantic accuracy, and human approval remain open.
