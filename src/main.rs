@@ -9,7 +9,7 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -1326,7 +1326,7 @@ enum MostConnectedMeasure {
 #[derive(PartialEq, Clone, Copy)]
 enum LayoutMode {
     Connectivity,
-    Hierarchy,
+    Condensation,
     Grid,
 }
 
@@ -7778,72 +7778,50 @@ impl App {
                     };
                 }
             }
-            LayoutMode::Hierarchy => {
-                let degrees = connected_entity_counts(&self.case);
-                let mut seeds: Vec<Uuid> =
-                    self.case.entities.iter().map(|entity| entity.id).collect();
-                seeds.sort_by_key(|id| {
-                    (
-                        std::cmp::Reverse(degrees.get(id).copied().unwrap_or(0)),
-                        *id,
-                    )
-                });
-                let mut adjacency: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-                for link in &self.case.links {
-                    if link.from != link.to {
-                        adjacency.entry(link.from).or_default().push(link.to);
-                        adjacency.entry(link.to).or_default().push(link.from);
-                    }
-                }
-                for neighbors in adjacency.values_mut() {
-                    neighbors.sort_unstable();
-                    neighbors.dedup();
-                }
-                let mut visited = HashSet::new();
-                let mut components = Vec::new();
-                for seed in seeds {
-                    if !visited.insert(seed) {
-                        continue;
-                    }
-                    let mut levels = vec![vec![seed]];
-                    let mut queue = VecDeque::from([(seed, 0usize)]);
-                    while let Some((current, depth)) = queue.pop_front() {
-                        for neighbor in adjacency.get(&current).into_iter().flatten() {
-                            if visited.insert(*neighbor) {
-                                if levels.len() <= depth + 1 {
-                                    levels.push(Vec::new());
-                                }
-                                levels[depth + 1].push(*neighbor);
-                                queue.push_back((*neighbor, depth + 1));
-                            }
-                        }
-                    }
-                    for level in &mut levels {
-                        level.sort_unstable();
-                    }
-                    components.push(levels);
-                }
-                let component_width = 0.9 / components.len() as f32;
-                for (component_index, levels) in components.iter().enumerate() {
-                    let left = 0.05 + component_index as f32 * component_width;
-                    for (depth, level) in levels.iter().enumerate() {
-                        let x = if levels.len() == 1 {
-                            left + component_width / 2.0
+            LayoutMode::Condensation => {
+                let layers = condensation_layout_layers(&self.case);
+                let layer_count = layers.len();
+                for (layer_index, components) in layers.iter().enumerate() {
+                    let x = if layer_count == 1 {
+                        0.5
+                    } else {
+                        0.08 + layer_index as f32 * 0.84 / (layer_count - 1) as f32
+                    };
+                    let component_count = components.len();
+                    let row_gap = if component_count <= 1 {
+                        0.84
+                    } else {
+                        0.84 / (component_count - 1) as f32
+                    };
+                    let layer_gap = if layer_count <= 1 {
+                        0.84
+                    } else {
+                        0.84 / (layer_count - 1) as f32
+                    };
+                    for (component_index, members) in components.iter().enumerate() {
+                        let y = if component_count == 1 {
+                            0.5
                         } else {
-                            left + depth as f32 * component_width / (levels.len() - 1) as f32
+                            0.08 + component_index as f32 * row_gap
                         };
-                        for (rank, id) in level.iter().enumerate() {
-                            let y = if level.len() == 1 {
-                                0.5
-                            } else {
-                                0.1 + rank as f32 * 0.8 / (level.len() - 1) as f32
-                            };
+                        let radius = if members.len() <= 1 {
+                            0.0
+                        } else {
+                            (row_gap.min(layer_gap) * 0.22)
+                                .min(0.08 / (members.len() as f32).sqrt())
+                        };
+                        for (member_index, id) in members.iter().enumerate() {
+                            let angle = std::f32::consts::TAU * member_index as f32
+                                / members.len() as f32
+                                - std::f32::consts::FRAC_PI_2;
                             if let Some(index) = entity_positions
                                 .get(id)
                                 .filter(|index| !self.case.entities[**index].position_locked)
                             {
-                                self.case.entities[*index].x = x;
-                                self.case.entities[*index].y = y;
+                                self.case.entities[*index].x = (x + angle.cos() * radius)
+                                    .clamp(0.03, 0.97);
+                                self.case.entities[*index].y = (y + angle.sin() * radius)
+                                    .clamp(0.03, 0.97);
                             }
                         }
                     }
@@ -7859,7 +7837,7 @@ impl App {
         self.chart_focus_group = None;
         let layout_label = match self.layout_mode {
             LayoutMode::Connectivity => "LAYOUT ARRANGED BY CONNECTIVITY",
-            LayoutMode::Hierarchy => "LAYOUT ARRANGED BY CONNECTION DEPTH",
+            LayoutMode::Condensation => "SCC FLOW LAYOUT · ORIGINAL ENTITIES AND LINKS RETAINED",
             LayoutMode::Grid => "LAYOUT ARRANGED IN ALPHABETICAL GRID",
         };
         let pinned_count = n - movable_count;
@@ -9049,6 +9027,175 @@ fn most_connected_counts(
         }
     }
     counts
+}
+
+/// Build deterministic SCC layers for a left-to-right graph layout.
+/// Undirected relationships contribute arcs in both directions; directed
+/// relationships retain their recorded orientation. The returned groups are
+/// only a layout aid: the case graph and its evidence records are unchanged.
+fn condensation_layout_layers(case: &CaseFile) -> Vec<Vec<Vec<Uuid>>> {
+    let entities = &case.entities;
+    if entities.is_empty() {
+        return Vec::new();
+    }
+    let entity_index: HashMap<Uuid, usize> = entities
+        .iter()
+        .enumerate()
+        .map(|(index, entity)| (entity.id, index))
+        .collect();
+    let entity_order: Vec<(String, Uuid)> = entities
+        .iter()
+        .map(|entity| (entity.name.to_lowercase(), entity.id))
+        .collect();
+    let mut outgoing = vec![Vec::<usize>::new(); entities.len()];
+    let mut incoming = vec![Vec::<usize>::new(); entities.len()];
+    for link in &case.links {
+        let (Some(&from), Some(&to)) =
+            (entity_index.get(&link.from), entity_index.get(&link.to))
+        else {
+            continue;
+        };
+        if from == to {
+            continue;
+        }
+        outgoing[from].push(to);
+        incoming[to].push(from);
+        if !link.directed {
+            outgoing[to].push(from);
+            incoming[from].push(to);
+        }
+    }
+    for neighbors in outgoing.iter_mut().chain(incoming.iter_mut()) {
+        neighbors.sort_by_key(|index| entity_order[*index].clone());
+        neighbors.dedup();
+    }
+
+    // Iterative Kosaraju passes avoid recursion depth depending on case size.
+    let mut roots: Vec<usize> = (0..entities.len()).collect();
+    roots.sort_by_key(|index| entity_order[*index].clone());
+    let mut visited = vec![false; entities.len()];
+    let mut finish_order = Vec::with_capacity(entities.len());
+    for root in roots {
+        if visited[root] {
+            continue;
+        }
+        visited[root] = true;
+        let mut stack = vec![(root, 0usize)];
+        while !stack.is_empty() {
+            let next = {
+                let (node, cursor) = stack.last_mut().expect("nonempty DFS stack");
+                if *cursor < outgoing[*node].len() {
+                    let neighbor = outgoing[*node][*cursor];
+                    *cursor += 1;
+                    Some(neighbor)
+                } else {
+                    None
+                }
+            };
+            if let Some(neighbor) = next {
+                if !visited[neighbor] {
+                    visited[neighbor] = true;
+                    stack.push((neighbor, 0));
+                }
+            } else if let Some((node, _)) = stack.pop() {
+                finish_order.push(node);
+            }
+        }
+    }
+
+    visited.fill(false);
+    let mut components = Vec::<Vec<usize>>::new();
+    for root in finish_order.into_iter().rev() {
+        if visited[root] {
+            continue;
+        }
+        visited[root] = true;
+        let mut component = Vec::new();
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            component.push(node);
+            for &neighbor in incoming[node].iter().rev() {
+                if !visited[neighbor] {
+                    visited[neighbor] = true;
+                    stack.push(neighbor);
+                }
+            }
+        }
+        component.sort_by_key(|index| entity_order[*index].clone());
+        components.push(component);
+    }
+    components.sort_by_key(|component| entity_order[component[0]].clone());
+
+    let mut component_of = vec![0usize; entities.len()];
+    for (component_index, component) in components.iter().enumerate() {
+        for &entity in component {
+            component_of[entity] = component_index;
+        }
+    }
+    let mut dag = vec![HashSet::<usize>::new(); components.len()];
+    let mut indegree = vec![0usize; components.len()];
+    for (from, neighbors) in outgoing.iter().enumerate() {
+        let source_component = component_of[from];
+        for &to in neighbors {
+            let target_component = component_of[to];
+            if source_component != target_component
+                && dag[source_component].insert(target_component)
+            {
+                indegree[target_component] += 1;
+            }
+        }
+    }
+
+    // Longest-path levels on the acyclic condensation place every inter-SCC
+    // relationship from an earlier column to a later column.
+    let mut ready = BTreeSet::<(String, Uuid, usize)>::new();
+    for (index, component) in components.iter().enumerate() {
+        if indegree[index] == 0 {
+            let representative = component[0];
+            ready.insert((
+                entity_order[representative].0.clone(),
+                entity_order[representative].1,
+                index,
+            ));
+        }
+    }
+    let mut levels = vec![0usize; components.len()];
+    let mut topological_count = 0usize;
+    while let Some((_, _, source)) = ready.pop_first() {
+        topological_count += 1;
+        for &target in &dag[source] {
+            levels[target] = levels[target].max(levels[source] + 1);
+            indegree[target] -= 1;
+            if indegree[target] == 0 {
+                let representative = components[target][0];
+                ready.insert((
+                    entity_order[representative].0.clone(),
+                    entity_order[representative].1,
+                    target,
+                ));
+            }
+        }
+    }
+    debug_assert_eq!(topological_count, components.len());
+
+    let level_count = levels.iter().copied().max().unwrap_or(0) + 1;
+    let mut layers = vec![Vec::<Vec<Uuid>>::new(); level_count];
+    for (index, component) in components.into_iter().enumerate() {
+        layers[levels[index]].push(
+            component
+                .into_iter()
+                .map(|entity| entities[entity].id)
+                .collect(),
+        );
+    }
+    for layer in &mut layers {
+        layer.sort_by_key(|component| {
+            let id = component[0];
+            let index = entity_index[&id];
+            entity_order[index].clone()
+        });
+    }
+    layers
 }
 
 fn connected_components(case: &CaseFile) -> Vec<Vec<Uuid>> {
@@ -11570,7 +11717,7 @@ impl eframe::App for App {
                     egui::ComboBox::from_id_salt("layout_mode")
                         .selected_text(match self.layout_mode {
                             LayoutMode::Connectivity => "Connectivity layout",
-                            LayoutMode::Hierarchy => "Hierarchy layout",
+                            LayoutMode::Condensation => "SCC flow layout",
                             LayoutMode::Grid => "Grid layout",
                         })
                         .show_ui(ui, |ui| {
@@ -11581,9 +11728,9 @@ impl eframe::App for App {
                             );
                             ui.selectable_value(
                                 &mut self.layout_mode,
-                                LayoutMode::Hierarchy,
-                                "Hierarchy",
-                            );
+                                LayoutMode::Condensation,
+                                "SCC flow",
+                            ).on_hover_text("Groups strongly connected entities, then places the condensed reachability DAG left to right. Original entities, links, and evidence remain visible.");
                             ui.selectable_value(&mut self.layout_mode, LayoutMode::Grid, "Grid");
                         });
                     if ui.button("Arrange chart").clicked(){self.auto_layout();}
@@ -14416,9 +14563,44 @@ impl eframe::App for App {
                                     p.line_segment([tip, tip - tangent * 10.0 * self.chart_zoom + wing], (1.5 * self.chart_zoom, col));
                                     p.line_segment([tip, tip - tangent * 10.0 * self.chart_zoom - wing], (1.5 * self.chart_zoom, col));
                                 }
-                                let mid=points[points.len()/2]; let label_rect=egui::Rect::from_center_size(mid,egui::vec2(110.0,18.0)*self.chart_zoom);
-                                p.rect_filled(label_rect,3.0,if self.selected_link==Some(link_index){egui::Color32::from_rgb(34,61,70)}else{egui::Color32::from_rgb(19,31,41)});
-                                p.text(mid,egui::Align2::CENTER_CENTER,&link.label,egui::FontId::proportional(9.0*self.chart_zoom),if !in_time{egui::Color32::from_rgb(45,57,64)}else if in_source{cyan}else if in_group{egui::Color32::from_rgb(190,169,227)}else if has_source_focus||has_group_focus{egui::Color32::from_rgb(65,78,87)}else{muted});
+                                let label_is_prominent = self.selected_link == Some(link_index)
+                                    || in_path
+                                    || in_source
+                                    || in_group;
+                                if chart_zoom >= 0.78 || label_is_prominent {
+                                    let mid = points[points.len() / 2];
+                                    let label_scale = chart_zoom.max(0.78);
+                                    let label_rect = egui::Rect::from_center_size(
+                                        mid,
+                                        egui::vec2(110.0, 18.0) * label_scale,
+                                    );
+                                    p.rect_filled(
+                                        label_rect,
+                                        3.0,
+                                        if self.selected_link == Some(link_index) {
+                                            egui::Color32::from_rgb(34, 61, 70)
+                                        } else {
+                                            egui::Color32::from_rgb(19, 31, 41)
+                                        },
+                                    );
+                                    p.text(
+                                        mid,
+                                        egui::Align2::CENTER_CENTER,
+                                        &link.label,
+                                        egui::FontId::proportional(9.0 * label_scale),
+                                        if !in_time {
+                                            egui::Color32::from_rgb(45, 57, 64)
+                                        } else if in_source {
+                                            cyan
+                                        } else if in_group {
+                                            egui::Color32::from_rgb(190, 169, 227)
+                                        } else if has_source_focus || has_group_focus {
+                                            egui::Color32::from_rgb(65, 78, 87)
+                                        } else {
+                                            muted
+                                        },
+                                    );
+                                }
                             }
                         }
                         for e in &self.case.entities {
@@ -14427,8 +14609,32 @@ impl eframe::App for App {
                             let picked=self.selected==Some(e.id);
                             let on_path=path_entities.contains(&e.id);let in_source=focused_source_entities.contains(&e.id);let in_group=self.chart_focus_group.as_ref().is_some_and(|group|group.contains(&e.id));let in_time=timeline_range.is_none_or(|_|active_time_entities.contains(&e.id));let dimmed=(has_source_focus&&!in_source)||(has_group_focus&&!in_group)||!in_time;p.rect_filled(r,7.0,if on_path{egui::Color32::from_rgb(55,48,38)}else if in_group{egui::Color32::from_rgb(48,38,61)}else if in_source{egui::Color32::from_rgb(34,53,60)}else if dimmed{egui::Color32::from_rgb(17,27,35)}else{egui::Color32::from_rgb(25,39,51)});p.rect_stroke(r,7.0,egui::Stroke::new(if picked{2.0_f32}else{1.0_f32},if picked{cyan}else if on_path{egui::Color32::from_rgb(236,174,83)}else if in_group{egui::Color32::from_rgb(161,132,218)}else if in_source{egui::Color32::from_rgb(91,190,178)}else if dimmed{egui::Color32::from_rgb(35,48,56)}else{fill}),egui::StrokeKind::Inside);
                             p.circle_filled(c+egui::vec2(-58.0,0.0)*self.chart_zoom,6.0*self.chart_zoom,if dimmed{egui::Color32::from_rgb(53,66,73)}else{fill});
-                            p.text(c+egui::vec2(-44.0,-8.0)*self.chart_zoom,egui::Align2::LEFT_CENTER,&e.name,egui::FontId::proportional(12.0*self.chart_zoom),if dimmed{egui::Color32::from_rgb(81,95,103)}else{egui::Color32::WHITE});
-                            p.text(c+egui::vec2(-44.0,11.0)*self.chart_zoom,egui::Align2::LEFT_CENTER,&e.kind,egui::FontId::proportional(8.0*self.chart_zoom),if dimmed{egui::Color32::from_rgb(68,82,90)}else{muted});
+                            if chart_zoom >= 0.72 || picked || on_path || in_source || in_group {
+                                p.text(
+                                    c + egui::vec2(-44.0, -8.0) * chart_zoom,
+                                    egui::Align2::LEFT_CENTER,
+                                    &e.name,
+                                    egui::FontId::proportional(12.0 * chart_zoom.max(0.78)),
+                                    if dimmed {
+                                        egui::Color32::from_rgb(81, 95, 103)
+                                    } else {
+                                        egui::Color32::WHITE
+                                    },
+                                );
+                            }
+                            if chart_zoom >= 0.78 || picked || on_path || in_source || in_group {
+                                p.text(
+                                    c + egui::vec2(-44.0, 11.0) * chart_zoom,
+                                    egui::Align2::LEFT_CENTER,
+                                    &e.kind,
+                                    egui::FontId::proportional(8.0 * chart_zoom.max(0.78)),
+                                    if dimmed {
+                                        egui::Color32::from_rgb(68, 82, 90)
+                                    } else {
+                                        muted
+                                    },
+                                );
+                            }
                         }
                         let navigator_rect = egui::Rect::from_min_size(
                             rect.right_top() + egui::vec2(-166.0, 12.0),
