@@ -40,3 +40,10 @@ Measure node overlaps, label overlaps, edge crossings excluding shared endpoints
 Proposed interaction budget: p95 frame time <=16.7 ms for declared interactive workload on documented reference hardware; if unmet report measured limits rather than claim success. Proposed task tests: locate actor, follow directed path, distinguish parallel relationships, open source evidence, return to prior view. Record task accuracy and completion time; no fabricated participants.
 
 Priority: G0–G2 before adding a new GPU backend or SVG library. G3 next for readability. Existing ingestion and SQL capture regression suite must remain green. No raw operational email documents, private identities or source content in public benchmark fixtures.
+
+
+## Implementation crosswalk — 2026-12-01
+
+Arch Notebook now offers an SCC-flow arrangement alongside connectivity and grid layouts. It uses a deterministic iterative SCC pass and longest-path levels on the condensation DAG; it preserves the case's original nodes, links, IDs and evidence. The chart suppresses routine edge and type labels at low zoom while retaining labels for selected and focused records. See [Graph analysis and reduction](../graph-analysis-and-reduction.md) for the analytical preservation limits and source crosswalk.
+
+This is an implementation update, not a passed UI-VEC acceptance gate. Cross-platform native acceptance, seeded fixture review, label and node overlap measurements, and frame-time measurements remain open. The SCC layout uses topology only; it does not incorporate the active timeline interval, confidence, relationship weights or path costs.
