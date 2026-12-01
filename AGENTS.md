@@ -5,6 +5,9 @@
 - Treat every SQL result as an immutable connection snapshot; compare snapshots before showing regression claims.
 - Keep automation jobs and their bounded run history in the case file; command-line runs must save results atomically and retain failure records.
 - Preserve evidence references, imported record identity, and original merged entity records.
+- Keep the evidence graph canonical. Any analysis projection or display aggregation must state its edge semantics and the property it preserves, retain a mapping to original entities and records, and leave evidence navigation intact.
+- Distinguish weak components, strongly connected components, communities, centrality, and temporal paths. Network proximity or a graph score is not evidence of misconduct or causation.
+- Keep chart layouts deterministic where possible. Visual simplification must not silently merge records, discard direction, or present a structural path as a dated or causal finding.
 - Keep examples fictional and do not add telemetry or network services.
 - Build artifacts belong in `/tmp/arch-notebook-target`.
 - Basic checks: `cargo fmt --all -- --check`, `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline`, `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo build --locked --offline`, and `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo build --release --locked --offline`.
