@@ -18,7 +18,7 @@ Designed for local, repeatable investigations, it stores case files, snapshots, 
 | Entities | Review source identities, aliases, attributes and potential duplicates before merging. |
 | Sources | Trace imported records to their origin, highlight source-specific networks and navigate to SQL captures or jobs. |
 
-Network analysis includes weakly connected groups, articulation entities (network bridges), connectivity rankings and shortest paths constrained by direction, timeline range or chronological order. Saved paths retain investigation criteria and recompute against the current case rather than preserving stale routes.
+Network analysis includes weakly connected groups, articulation entities (network bridges), connectivity rankings and shortest paths constrained by direction, timeline range or chronological order. The SCC flow layout uses strongly connected components and their reachability-preserving condensation to arrange the original case graph; it does not collapse relationship records or imply time order. Saved paths retain investigation criteria and recompute against the current case rather than preserving stale routes. See [Graph analysis and reduction](docs/graph-analysis-and-reduction.md) for the preservation limits and evidence-display rules.
 
 ## Development status — 2026-11-25
 
@@ -26,7 +26,7 @@ Version 0.1.0 is under active development. The [2026-11-23 implementation baseli
 
 | Capability | State |
 | --- | --- |
-| Local entity/link chart, timelines, paths and case persistence | Implemented |
+| Local entity/link chart, timelines, paths, SCC flow layout and case persistence | Implemented; new layout awaits native acceptance |
 | Read-only SQLite discovery, immutable captures and longitudinal comparisons | Implemented |
 | Endpoint and relationship property changes, stable identities and schema drift signal | Implemented |
 | Scheduled captures, preflight and bounded run history | Implemented |
@@ -103,6 +103,7 @@ See [Build and deployment](docs/build-and-deploy.md) for installation, schedulin
 - [SQL snapshot ingestion](docs/sql-ingestion.md)
 - [Automated SQL ingestion](docs/automation.md)
 - [Notebook workflows](docs/notebook-workflows.md)
+- [Graph analysis and reduction](docs/graph-analysis-and-reduction.md)
 - [Build and deployment](docs/build-and-deploy.md)
 - [Project maintenance](docs/project-reference.md)
 - [Release process](RELEASING.md)
