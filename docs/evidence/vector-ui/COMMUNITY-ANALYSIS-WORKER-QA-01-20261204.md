@@ -37,6 +37,16 @@ Commands ran against the exact source commit above with locked dependencies offl
 
 The earlier native Detect/Refresh screenshot is [`community-detection-10k-native-20261204.png`](artifacts/community-detection-10k-native-20261204.png), SHA-256 `e1927a738ce23fb9c2c283b7308f2a01a34605ac558c078da8b0211714820a20`. That run showed 4,462 communities and 3,962 cross-community pairs. The native visual interactions were on a prior source commit; exact-head tests are listed separately.
 
+## Exact-candidate native UI follow-up (2026-12-04)
+
+- **Source:** GitHub feature-branch commit `28601baad96d0ba2abfb72d8c4ee0c2aafc37513`; tree `3dcb81d3ea677e4c30fc7274b26b87c53e8d709b`. The sandbox release binary was built from that checkout with `cargo build --release --locked`; binary SHA-256 `3b47df8f96108861ef19cdd5de1f6754f46685e22f5a31327c1fb23877ca831c`.
+- **Input:** isolated fictional correctness fixture copied from `fixtures/chart/correctness.case.json`, SHA-256 `3170844fdc9db636dcb8dc9505075e486ec060790692bf6dc76cc9b32afe7f5f`; no checked-in fixture was changed. Display was the Linux desktop sandbox at 1280×720.
+- **Toolbar / fit view:** **PASS · observed.** At Fit All, eight entities and their chart items were visible. The layout status remained on a separate toolbar row and Import, Export, and View remained unobscured. View menu opened and Fit all entities returned the chart from 188% zoom to an eight-entity overview.
+- **Route selection:** **PASS · observed.** Clicking the long relationship label selected its route; the route rendered cyan across the chart and the label remained visible.
+- **Zoom / navigator:** **PASS · observed.** Chart wheel zoom changed the displayed zoom to 188%; clicking the navigator repositioned the viewport while the chart remained rendered. The chart stayed interactive after zoom/pan.
+- **G3 arrangement and restore:** **PASS · observed and compared.** Community-aware force Arrange and Restore controls were exercised on the isolated fixture. Saved entity coordinates and pin flags matched the original for all eight entities (`PASS: exact coordinates and pin flags restored for 8 entities`). The only write was to `/tmp/arch-notebook-g3-g4-run.case.json` in the sandbox.
+- **Evidence limitation:** The sandbox screenshot stream was inspected live but could not be attached as a repository PNG in this follow-up because the returned image payload exceeded the local command transport limit. Earlier topology and detection images remain linked above. These observations do not measure GPU selection, compositor timing, or physical presentation latency.
+
 ## Limitations and next action
 
 - The user reports the share is mounted, but `/home/sysadmin/Research/temp` and `/home/sysadmin/Research.Databases/TRANSCRIBE` do not exist in this runtime; no Research/SMB mount appears in `mount`. A few Clinton-related source PDFs are visible in `TRANSCRIBE-QA`, but the retained case JSON required by the tests is absent. **Fresh Clinton corpus rerun: BLOCKED.** Previously recorded Clinton results in older evidence remain historical and are not claimed as this candidate's run.
