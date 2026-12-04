@@ -23283,8 +23283,15 @@ impl eframe::App for App {
                         }
                     }
                     if self.selected.is_some() || self.selected_link.is_some() || self.selected_chart_label.is_some() {if ui.button(if self.page == WorkspacePage::Chart && self.selected_entities.len() > 1 { "Delete selected entities" } else { "Delete selected" }).clicked(){self.delete_selected();}}
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(egui::RichText::new(&self.status).small().color(muted)); });
-                }).response;
+                });
+                // Keep status text out of the wrapped action row. Right-to-left
+                // layout there could claim the remaining row width and paint
+                // over the final toolbar controls on compact windows.
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(&self.status).small().color(muted));
+                    });
+                });
                 let mut requested_chart = None;
                 let mut requested_chart_delete = None;
                 let mut duplicate_chart_request = None;
@@ -55636,6 +55643,45 @@ mod tests {
                 .sum::<usize>(),
             1_000,
             "every visible entity must remain represented exactly once"
+        );
+    }
+
+    #[test]
+    fn narrow_window_status_does_not_overlap_wrapped_toolbar_actions() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/headless-toolbar-layout.case.json");
+        app.status = "DENSE OVERVIEW · 10000 visible entities condensed to 338 screen-space marks · select or zoom for detail · all records remain in Connections".into();
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            0.0,
+            Vec::new(),
+            egui::vec2(1280.0, 800.0),
+        );
+        let status = find_headless_text_rect(&shapes, "DENSE OVERVIEW · 10000 visible entities")
+            .expect("long overview status remains visible at compact desktop width");
+        let import = find_headless_text_rect(&shapes, "Import…")
+            .expect("import action remains visible at compact desktop width");
+        let export = find_headless_text_rect(&shapes, "Export…")
+            .expect("export action remains visible at compact desktop width");
+        let view = find_headless_text_rect(&shapes, "View…")
+            .expect("view action remains visible at compact desktop width");
+        assert!(
+            !status.intersects(import),
+            "status overlaps Import: {status:?} / {import:?}"
+        );
+        assert!(
+            !status.intersects(export),
+            "status overlaps Export: {status:?} / {export:?}"
+        );
+        assert!(
+            !status.intersects(view),
+            "status overlaps View: {status:?} / {view:?}"
         );
     }
 

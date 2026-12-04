@@ -1,18 +1,20 @@
 # Community analysis worker and dense overview scale QA
 
-**Result: PASS** for the exact-source automated scale checks and the recorded native sandbox flows. **BLOCKED** for a fresh Clinton corpus rerun because its mounted case file is not visible in this session. GPU/compositor timing is unmeasured.
+**Result: PASS** for exact-source automated scale checks, the compact-window UI regression, and recorded native sandbox flows. **BLOCKED** for a fresh Clinton corpus rerun because its mounted case file is not visible in this session. GPU/compositor timing is unmeasured.
 
 ## Handoff
 
 - **Task / owner:** Large-scale chart UI responsiveness and density QA / Codex orchestrator.
-- **Candidate source commit:** `daba95a2bf4bc2b7d3b3b77275fadd8f0d07fe75`.
-- **Candidate product tree:** `d7e1022209e1561389f74337e966b8ccab505078`.
-- **Scope:** Worker-backed community analysis and dense chart entity overview rendering.
+- **Candidate source commit:** `3dd177541191f9df5a0093a476264b7a41415aca`.
+- **Candidate product tree:** `f2966c17f05b68257963dcbf246d12c50a5da484`.
+- **Scope:** Worker-backed community analysis, dense chart entity overview rendering, and compact-window toolbar status placement.
 - **Changed product path:** `src/main.rs`.
 
 ## Findings and corrections
 
 Community detection and Refresh now snapshot chart data, run on a worker, and apply results only when the chart and graph revision still match. A headless production-frame regression verifies that a 10k-entity/100k-record graph continues rendering during analysis.
+
+The chart status message previously shared a wrapped toolbar row with a right-to-left layout. At 1280×800, the status text painted over the Import action. It now occupies a separate full-width row. The regression test failed on the old layout (`status overlaps Import`, exit 101) and passes on the corrected layout (1 passed).
 
 At overview zoom, visible entity marks now aggregate into 32-point screen-space cells. In the native 10k synthetic case this reduced 10,000 entities to 338 visible marks. Entities remain individually represented in the model; zoom, selection, focus, and timeline modes retain individual marks. This visual aggregation is separate from semantic community detection and contact-group topology.
 
@@ -23,15 +25,16 @@ Commands ran against the exact source commit above with locked dependencies offl
 | Check | Result | Evidence |
 | --- | --- | --- |
 | `cargo check --locked --offline` | PASS · exit 0 | Exact candidate workspace check. |
-| `cargo test --locked --offline` | PASS · exit 0 | 150 passed, 0 failed, 3 ignored; 12.18 s. The ignored cases include two retained-Clinton tests and one opt-in benchmark; they are not passes. |
+| `cargo test --locked --offline` | PASS · exit 0 | 151 passed, 0 failed, 3 ignored; 20.42 s. The ignored cases include two retained-Clinton tests and one opt-in benchmark; they are not passes. |
 | 10k entity / 100k record worker regression | PASS · exit 0 | Worker test emitted a production headless frame and asserted the dense overview disclosure during analysis. |
 | Dense entity marker regression | PASS · exit 0 | Confirms 1,000 visible entities condense to fewer than 25% marks, counts remain represented, selection stays individual, and offscreen entities are omitted. |
+| Compact-window toolbar regression | PASS · exit 0 | At 1280×800, confirms status text does not overlap Import, Export, or View. The same regression failed before the fix because status intersected Import. |
 | `cargo fmt --all -- --check`; `git diff --check` | PASS · exit 0 | Formatting and whitespace clean. |
-| Latest native release build | PASS · exit 0 | Built in Linux desktop sandbox at the exact candidate source. Executable SHA-256 `51e151508eba985f89ef0dc005602cb4ea6ae0cd38078a5db567be2a46b28a47`. |
+| Exact-candidate optimized release build | PASS · exit 0 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo build --release --locked --offline` completed in 3m05s. Binary SHA-256 `47028e4992c728d7498dc9b2e07ff844620d6cfaf3ece29780ade5145b92ec4d`; `--version --json` reports `0.1.0`. |
 | Dense overview visual observation | PASS · observed | The sandbox run reported 10,000 visible entities condensed to 338 marks. This is a visual observation; the desktop image was running the immediately prior source commit, so it is not presented as exact-head screenshot evidence. |
 | Native topology and selection interaction | PASS · observed on prior source | Synthetic 10k/100k case: Map contacts produced 20 within-layer groups, 200 cross-group records, 20 reachable entities and 9,980 outside the origin component. Selecting G3 showed 1 entity, 0 internal records, 2 contact groups. Screenshot [`community-topology-10k-native-20261204.png`](artifacts/community-topology-10k-native-20261204.png), SHA-256 `48e1147d77fd76f3e440ad16f5329ba4c54673216870c7e39309a0170fa94aa5`. |
 
-The earlier native Detect/Refresh screenshot is [`community-detection-10k-native-20261204.png`](artifacts/community-detection-10k-native-20261204.png), SHA-256 `e1927a738ce23fb9c2c283b7308f2a01a34605ac558c078da8b0211714820a20`. That run showed 4,462 communities and 3,962 cross-community pairs. The native visual interactions were on a prior source commit; exact-head test and build results are listed separately.
+The earlier native Detect/Refresh screenshot is [`community-detection-10k-native-20261204.png`](artifacts/community-detection-10k-native-20261204.png), SHA-256 `e1927a738ce23fb9c2c283b7308f2a01a34605ac558c078da8b0211714820a20`. That run showed 4,462 communities and 3,962 cross-community pairs. The native visual interactions were on a prior source commit; exact-head tests are listed separately.
 
 ## Limitations and next action
 
