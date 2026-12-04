@@ -1,41 +1,41 @@
-# Community analysis worker scale QA
+# Community analysis worker and dense overview scale QA
 
-**Result: PASS** for the tested synthetic scale and headless UI flow. **BLOCKED** for native pointer acceptance and the retained Clinton corpus rerun.
+**Result: PASS** for the exact-source automated scale checks and the recorded native sandbox flows. **BLOCKED** for a fresh Clinton corpus rerun because its mounted case file is not visible in this session. GPU/compositor timing is unmeasured.
 
 ## Handoff
 
-- **Task / owner:** Large-scale chart UI responsiveness QA / Codex orchestrator.
-- **Baseline:** `b0d36189de130372d3e9c6da34e3e027b9773b22` (`codex/ui-00-chart-nested-conditions`).
-- **Candidate source commit:** `f9216776981f919adee9ebc49041bb379d23b78b`.
-- **Candidate product tree:** `889a5fb00515620a13a5429b0f58684705f26ced`.
-- **Scope:** Community detection and cross-community interaction/proxy aggregation in the active chart analysis panel.
+- **Task / owner:** Large-scale chart UI responsiveness and density QA / Codex orchestrator.
+- **Candidate source commit:** `daba95a2bf4bc2b7d3b3b77275fadd8f0d07fe75`.
+- **Candidate product tree:** `d7e1022209e1561389f74337e966b8ccab505078`.
+- **Scope:** Worker-backed community analysis and dense chart entity overview rendering.
 - **Changed product path:** `src/main.rs`.
 
-## Finding and correction
+## Findings and corrections
 
-The “Detect communities” and “Refresh” controls previously ran modularity partitioning and interaction aggregation synchronously from the egui update handler. Large charts could therefore stall while the user waited.
+Community detection and Refresh now snapshot chart data, run on a worker, and apply results only when the chart and graph revision still match. A headless production-frame regression verifies that a 10k-entity/100k-record graph continues rendering during analysis.
 
-Both actions now snapshot entity IDs/names and relationship endpoints/direction, run the analysis on a worker thread, and publish through a channel. The UI reports that community detection is running and continues to render. Results carry chart ID and graph revision; a result for a changed chart or graph is discarded. The existing record order and direction accounting are preserved for interaction summaries.
+At overview zoom, visible entity marks now aggregate into 32-point screen-space cells. In the native 10k synthetic case this reduced 10,000 entities to 338 visible marks. Entities remain individually represented in the model; zoom, selection, focus, and timeline modes retain individual marks. This visual aggregation is separate from semantic community detection and contact-group topology.
 
 ## Evidence
 
-Commands were run in `/tmp/arch-notebook-remote-candidate` with the repository's locked dependencies offline and build output directed to `/tmp/arch-notebook-target`.
+Commands ran against the exact source commit above with locked dependencies offline and temporary build output outside the checkout.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| `cargo fmt --all -- --check` | PASS · exit 0 | Formatting clean. |
-| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` | PASS · exit 0 | 149 passed, 0 failed, 3 ignored; 11.78 s. |
-| 10k entity / 100k relationship worker regression | PASS · exit 0 | Worker ran in background, a production headless chart frame was emitted during analysis, all 10k entities remained represented, and relationship record-index totals matched interaction record totals. Focused run: 2.85 s. |
-| Headless Detect communities UI flow | PASS · exit 0 | Button starts a worker; running state is observable; completed groups, interactions, proxies, and virtualized community browsing remain available. Focused run: 0.57 s. |
-| `git diff --check` | PASS · exit 0 | No whitespace errors. |
-| Native Linux release build | PASS · exit 0 | Built the synchronized candidate in the Linux desktop sandbox after installing the missing `libsqlite3-dev`; executable SHA-256 `34cdeddddddc8ae96ab4dec2295a254a5ee652fff01ff2361d611a37d2dd3bfa`. |
-| Native app load and Detect communities / Refresh | PASS · observed | Opened the generated dense 10k/100k case, clicked Detect communities, observed 4,462 communities and 3,962 cross-community pairs, then refreshed successfully. The saved screenshot is [`community-detection-10k-native-20261204.png`](artifacts/community-detection-10k-native-20261204.png) (SHA-256 `e1927a738ce23fb9c2c283b7308f2a01a34605ac558c078da8b0211714820a20`). |
+| `cargo check --locked --offline` | PASS · exit 0 | Exact candidate workspace check. |
+| `cargo test --locked --offline` | PASS · exit 0 | 150 passed, 0 failed, 3 ignored; 12.18 s. The ignored cases include two retained-Clinton tests and one opt-in benchmark; they are not passes. |
+| 10k entity / 100k record worker regression | PASS · exit 0 | Worker test emitted a production headless frame and asserted the dense overview disclosure during analysis. |
+| Dense entity marker regression | PASS · exit 0 | Confirms 1,000 visible entities condense to fewer than 25% marks, counts remain represented, selection stays individual, and offscreen entities are omitted. |
+| `cargo fmt --all -- --check`; `git diff --check` | PASS · exit 0 | Formatting and whitespace clean. |
+| Latest native release build | PASS · exit 0 | Built in Linux desktop sandbox at the exact candidate source. Executable SHA-256 `51e151508eba985f89ef0dc005602cb4ea6ae0cd38078a5db567be2a46b28a47`. |
+| Dense overview visual observation | PASS · observed | The sandbox run reported 10,000 visible entities condensed to 338 marks. This is a visual observation; the desktop image was running the immediately prior source commit, so it is not presented as exact-head screenshot evidence. |
+| Native topology and selection interaction | PASS · observed on prior source | Synthetic 10k/100k case: Map contacts produced 20 within-layer groups, 200 cross-group records, 20 reachable entities and 9,980 outside the origin component. Selecting G3 showed 1 entity, 0 internal records, 2 contact groups. Screenshot [`community-topology-10k-native-20261204.png`](artifacts/community-topology-10k-native-20261204.png), SHA-256 `48e1147d77fd76f3e440ad16f5329ba4c54673216870c7e39309a0170fa94aa5`. |
 
-Three ignored tests include two retained-Clinton-corpus checks and one opt-in benchmark. They were not counted as passes.
+The earlier native Detect/Refresh screenshot is [`community-detection-10k-native-20261204.png`](artifacts/community-detection-10k-native-20261204.png), SHA-256 `e1927a738ce23fb9c2c283b7308f2a01a34605ac558c078da8b0211714820a20`. That run showed 4,462 communities and 3,962 cross-community pairs. The native visual interactions were on a prior source commit; exact-head test and build results are listed separately.
 
 ## Limitations and next action
 
-- The mounted `Research/temp` SMB share was not visible in this runtime: `/home/sysadmin/Research/temp` did not exist and no Research/SMB mount was listed. The retained Clinton corpus could not be opened here.
-- Native display launch, pane scrolling, detection, refresh, and screenshot review passed in the desktop sandbox. GPU/compositor timing and native frame rate were not measured; the observed clicks do not establish responsiveness under every pointer/scroll path.
-- The shell could not resolve `github.com` for `git fetch`. The connected GitHub API advanced the requested feature branch; each submitted tree was checked against the local candidate tree before updating the branch. The checkout's `origin` tracking ref remains stale and its local commit graph differs from the API-created remote commits, so Git reports the branch as ahead despite the synchronized content.
-- **Next owner/action:** reconnect or expose `Research/temp`, run the retained Clinton corpus regression, and repeat native chart interaction review on the candidate source. Keep these gates BLOCKED until evidence exists.
+- The user reports the share is mounted, but `/home/sysadmin/Research/temp` and `/home/sysadmin/Research.Databases/TRANSCRIBE` do not exist in this runtime; no Research/SMB mount appears in `mount`. A few Clinton-related source PDFs are visible in `TRANSCRIBE-QA`, but the retained case JSON required by the tests is absent. **Fresh Clinton corpus rerun: BLOCKED.** Previously recorded Clinton results in older evidence remain historical and are not claimed as this candidate's run.
+- GPU/compositor timing, presented frame rate, and hardware GPU selection were not measured. Native sandbox screenshots show app state, not those performance properties.
+- The shell Git remote could not resolve GitHub; the connected GitHub API is used to sync the candidate branch and its tree is verified against local content. Local tracking metadata may remain stale.
+- **Next action:** expose the retained Clinton case in this session and rerun its ignored integration tests on this candidate; separately measure native GPU/compositor presentation if that is an acceptance requirement.

@@ -1,8 +1,8 @@
 # Local build acceptance record
 
-## Community detection responsiveness — 2026-12-04
+## Community analysis and dense overview responsiveness — 2026-12-04
 
-Community detection and refresh now run on a worker thread, keeping the chart update path available during analysis. Results are applied only when the active chart and graph revision still match the worker snapshot. Synthetic 10k entity / 100k record scale coverage, a production headless frame during analysis, the headless UI action, a Linux release build, and native Detect communities / Refresh interaction all pass. The full offline suite passes (149 passed, 0 failed, 3 ignored). The retained Clinton-corpus rerun is blocked because the SMB share is not visible in this session; GPU/compositor timing remains unmeasured. See [community analysis worker scale QA](evidence/vector-ui/COMMUNITY-ANALYSIS-WORKER-QA-01-20261204.md).
+Worker-backed community detection and Refresh keep chart updates available during analysis, with stale chart/revision results discarded. Dense overview mode spatially aggregates visible entity marks: the native 10k-entity case reported 338 marks while preserving individual entities for selection and detail. Exact-source offline suite passes (150 passed, 0 failed, 3 ignored); check, formatting, focused dense-marker and worker-frame regressions, and native release build pass. Native topology/selection screenshots are from the immediately prior source commit; the 338-mark observation is reported separately and is not claimed as an exact-head screenshot. The retained Clinton rerun is **BLOCKED** because the expected mounted case file is not visible in this runtime. GPU/compositor timing remains unmeasured. See [community analysis and dense overview QA](evidence/vector-ui/COMMUNITY-ANALYSIS-WORKER-QA-01-20261204.md).
 
 ## Current large-scale chart UI rerun — 2026-12-04
 
