@@ -1,5 +1,9 @@
 # Local build acceptance record
 
+## Current large-scale chart UI rerun — 2026-12-04
+
+On source `f1c373bfef76d2f899a67101fbdba798415a422f`, the complete offline suite passes (147 passed, 0 failed, 3 ignored), including 10k-entity/100k-link routing, 100k-link hub and record inspection, and deep topology virtualization. A regenerated synthetic 10k/100k chart matches the retained fixture SHA-256; the optimized headless full-app benchmark measured 21.96–22.88 ms median frame construction and 0.78–1.02 ms median egui CPU tessellation across paired variants. This excludes GPU, compositor, presentation, and input latency. Native pointer/visual acceptance and the retained Clinton-case rerun remain blocked in this session. See [current scale rerun evidence](evidence/vector-ui/LARGE-CHART-CURRENT-01-20261204.md).
+
 ## Deep topology summary follow-up — 2026-11-29
 
 Large-scale review found the hop summary rescanned every contact group for every hop and constructed all rows on every repaint. Summary totals now compute once with cached topology analysis, and the 190 px pane virtualizes visible rows. The production topology action now runs on a worker thread; the chart renders during a 10,000-entity deep-chain analysis, and chart/data/selection changes discard stale results. The 50,000-group helper and 10,000-row viewport regressions pass; retained Clinton corpus topology and production-pane tests pass (2/2); the full suite passes with 131 passed, 0 failed, 3 ignored. The initial `/tmp` capacity failure was resolved by directing test temporary files to `/home/sysadmin/.cache/arch-notebook-test-tmp`. Native pointer/scroll review, GPU/compositor timing, exact-head CI, and IBM validation remain open. See [scale QA evidence](evidence/vector-ui/PROXIMITY-HOP-SUMMARY-SCALE-01-20261129.md) and [current Clinton topology evidence](evidence/vector-ui/PROXIMITY-MAP-CLINTON-UI-01-linux.md).
