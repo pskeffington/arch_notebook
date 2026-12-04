@@ -1016,6 +1016,12 @@ struct ProximityAnalysisWorkerResult {
     analysis: proximity::Analysis,
 }
 
+struct CommunityAnalysisWorkerResult {
+    chart_id: Uuid,
+    graph_revision: u64,
+    analysis: CommunityAnalysis,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PathAnalysisCriteria {
     chart_id: Uuid,
@@ -3115,6 +3121,7 @@ struct App {
     network_bridges: Option<std::sync::Arc<Vec<(Uuid, usize)>>>,
     network_proximity_analysis: Option<(Uuid, std::sync::Arc<proximity::Analysis>)>,
     proximity_analysis_worker: Option<Receiver<ProximityAnalysisWorkerResult>>,
+    community_analysis_worker: Option<Receiver<CommunityAnalysisWorkerResult>>,
     selected_proximity_group: Option<usize>,
     selected_proximity_interaction: Option<(usize, usize)>,
     analysis_method_card: Option<(Uuid, NetworkAnalysisMethodCard)>,
@@ -3840,6 +3847,7 @@ impl Default for App {
             network_bridges: None,
             network_proximity_analysis: None,
             proximity_analysis_worker: None,
+            community_analysis_worker: None,
             selected_proximity_group: None,
             selected_proximity_interaction: None,
             analysis_method_card: None,
@@ -4933,6 +4941,70 @@ impl App {
         }
     }
 
+    fn start_community_analysis(&mut self, ctx: &egui::Context) {
+        if self.community_analysis_worker.is_some() {
+            return;
+        }
+        let chart_id = self.case.active_chart_id;
+        let graph_revision = self.most_connected_graph_revision;
+        let entities: Vec<_> = self
+            .case
+            .entities
+            .iter()
+            .map(|entity| (entity.id, entity.name.clone()))
+            .collect();
+        let links: Vec<_> = self
+            .case
+            .links
+            .iter()
+            .map(|link| (link.from, link.to, link.directed))
+            .collect();
+        let (sender, receiver) = mpsc::channel();
+        self.community_analysis_worker = Some(receiver);
+        self.community_analysis = None;
+        self.selected_community_interaction = None;
+        self.status = "COMMUNITY DETECTION RUNNING · CHART REMAINS RESPONSIVE".into();
+        let context = ctx.clone();
+        thread::spawn(move || {
+            let analysis = detected_community_analysis_snapshot(&entities, &links);
+            let _ = sender.send(CommunityAnalysisWorkerResult {
+                chart_id,
+                graph_revision,
+                analysis,
+            });
+            context.request_repaint();
+        });
+    }
+
+    fn poll_community_analysis_worker(&mut self, ctx: &egui::Context) {
+        let result = self
+            .community_analysis_worker
+            .as_ref()
+            .map(Receiver::try_recv);
+        match result {
+            Some(Ok(result)) => {
+                self.community_analysis_worker = None;
+                if result.chart_id != self.case.active_chart_id
+                    || result.graph_revision != self.most_connected_graph_revision
+                {
+                    self.status =
+                        "COMMUNITY RESULT DISCARDED · CHART CHANGED WHILE ANALYZING".into();
+                    return;
+                }
+                self.community_analysis = Some(std::sync::Arc::new(result.analysis));
+                self.status = "COMMUNITY DETECTION COMPLETE".into();
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.community_analysis_worker = None;
+                self.status = "COMMUNITY DETECTION FAILED · WORKER STOPPED".into();
+            }
+            Some(Err(mpsc::TryRecvError::Empty)) => {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            None => {}
+        }
+    }
+
     #[cfg(test)]
     fn map_entity_contacts(&mut self, origin: Uuid) {
         let analysis = proximity::analyze(
@@ -5692,6 +5764,7 @@ impl App {
         self.path_pair_records_cache = None;
         self.network_groups = None;
         self.community_analysis = None;
+        self.community_analysis_worker = None;
         self.selected_community_interaction = None;
         self.network_bridges = None;
         self.network_proximity_analysis = None;
@@ -6142,6 +6215,7 @@ impl App {
             network_bridges: None,
             network_proximity_analysis: None,
             proximity_analysis_worker: None,
+            community_analysis_worker: None,
             selected_proximity_group: None,
             selected_proximity_interaction: None,
             analysis_method_card: None,
@@ -17476,11 +17550,26 @@ fn connected_components(case: &CaseFile) -> Vec<Vec<Uuid>> {
 }
 
 fn detected_community_analysis(case: &CaseFile) -> CommunityAnalysis {
+    let entities: Vec<_> = case
+        .entities
+        .iter()
+        .map(|entity| (entity.id, entity.name.clone()))
+        .collect();
+    let links: Vec<_> = case
+        .links
+        .iter()
+        .map(|link| (link.from, link.to, link.directed))
+        .collect();
+    detected_community_analysis_snapshot(&entities, &links)
+}
+
+fn detected_community_analysis_snapshot(
+    entities: &[(Uuid, String)],
+    links: &[(Uuid, Uuid, bool)],
+) -> CommunityAnalysis {
     let groups = community::detected_communities(
-        case.entities
-            .iter()
-            .map(|entity| (entity.id, entity.name.as_str())),
-        case.links.iter().map(|link| (link.from, link.to)),
+        entities.iter().map(|(id, name)| (*id, name.as_str())),
+        links.iter().map(|(from, to, _)| (*from, *to)),
     );
     let community_by_entity: HashMap<Uuid, usize> = groups
         .iter()
@@ -17498,34 +17587,27 @@ fn detected_community_analysis(case: &CaseFile) -> CommunityAnalysis {
     let mut communities_by_entity: HashMap<Uuid, HashSet<usize>> = HashMap::new();
     let mut records_by_entity: HashMap<Uuid, usize> = HashMap::new();
 
-    for (link_index, link) in case.links.iter().enumerate() {
-        let (Some(&from_community), Some(&to_community)) = (
-            community_by_entity.get(&link.from),
-            community_by_entity.get(&link.to),
-        ) else {
+    for (link_index, &(from, to, directed)) in links.iter().enumerate() {
+        let (Some(&from_community), Some(&to_community)) =
+            (community_by_entity.get(&from), community_by_entity.get(&to))
+        else {
             continue;
         };
-        if link.from != link.to {
-            neighbors_by_entity
-                .entry(link.from)
-                .or_default()
-                .insert(link.to);
-            neighbors_by_entity
-                .entry(link.to)
-                .or_default()
-                .insert(link.from);
-            *records_by_entity.entry(link.from).or_default() += 1;
-            *records_by_entity.entry(link.to).or_default() += 1;
+        if from != to {
+            neighbors_by_entity.entry(from).or_default().insert(to);
+            neighbors_by_entity.entry(to).or_default().insert(from);
+            *records_by_entity.entry(from).or_default() += 1;
+            *records_by_entity.entry(to).or_default() += 1;
         }
         if from_community == to_community {
             continue;
         }
         communities_by_entity
-            .entry(link.from)
+            .entry(from)
             .or_default()
             .insert(to_community);
         communities_by_entity
-            .entry(link.to)
+            .entry(to)
             .or_default()
             .insert(from_community);
 
@@ -17542,7 +17624,7 @@ fn detected_community_analysis(case: &CaseFile) -> CommunityAnalysis {
                 ..Default::default()
             });
         interaction.relationship_record_count += 1;
-        if link.directed {
+        if directed {
             if from_community == first_community {
                 interaction.first_to_second_record_count += 1;
             } else {
@@ -17552,11 +17634,7 @@ fn detected_community_analysis(case: &CaseFile) -> CommunityAnalysis {
             interaction.undirected_record_count += 1;
         }
         interaction.link_indices.push(link_index);
-        let endpoint_pair = if link.from < link.to {
-            (link.from, link.to)
-        } else {
-            (link.to, link.from)
-        };
+        let endpoint_pair = if from < to { (from, to) } else { (to, from) };
         endpoint_pairs
             .entry((first_community, second_community))
             .or_default()
@@ -21543,6 +21621,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll_community_layout_worker(ctx);
         self.poll_proximity_analysis_worker(ctx);
+        self.poll_community_analysis_worker(ctx);
         self.poll_path_analysis_worker(ctx);
         self.poll_external_case_update();
         if ctx.input(|input| input.viewport().close_requested())
@@ -31249,14 +31328,19 @@ impl eframe::App for App {
                         ui.label(egui::RichText::new(
                             "All entities and records in the active chart · display selections and timeline filters do not change this exploratory partition. It does not identify real-world groups.",
                         ).small().color(muted));
-                        if community_analysis.is_none()
-                            && ui
+                        if community_analysis.is_none() {
+                            if self.community_analysis_worker.is_some() {
+                                ui.add_enabled(false, egui::Button::new("Detecting communities…"));
+                                ui.label(egui::RichText::new(
+                                    "The chart remains interactive while this analysis runs.",
+                                ).small().color(muted));
+                            } else if ui
                                 .button("Detect communities")
                                 .on_hover_text("Detect structural communities and summarize recorded cross-community links.")
                                 .clicked()
-                        {
-                            self.community_analysis =
-                                Some(std::sync::Arc::new(detected_community_analysis(&self.case)));
+                            {
+                                self.start_community_analysis(ui.ctx());
+                            }
                         }
                         if let Some(analysis) = community_analysis.as_deref() {
                             let isolate_count = analysis.groups.iter().filter(|group| group.len() == 1).count();
@@ -31266,9 +31350,7 @@ impl eframe::App for App {
                                     analysis.groups.len(), isolate_count,
                                 )).small().color(muted));
                                 if ui.small_button("Refresh").clicked() {
-                                    self.community_analysis =
-                                        Some(std::sync::Arc::new(detected_community_analysis(&self.case)));
-                                    self.selected_community_interaction = None;
+                                    self.start_community_analysis(ui.ctx());
                                 }
                             });
                             ui.label(egui::RichText::new("Communities · scroll to browse all").small().color(muted));
@@ -53522,6 +53604,17 @@ mod tests {
         app.apply_proximity_analysis(result.origin, result.analysis);
     }
 
+    fn finish_community_analysis_worker(app: &mut super::App) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let context = egui::Context::default();
+        while app.community_analysis_worker.is_some() && std::time::Instant::now() < deadline {
+            app.poll_community_analysis_worker(&context);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(app.community_analysis_worker.is_none());
+        assert!(app.community_analysis.is_some());
+    }
+
     fn click_headless_visible_text(
         context: &egui::Context,
         app: &mut super::App,
@@ -54667,7 +54760,7 @@ mod tests {
             "Detect communities",
             egui::pos2(1_030.0, 780.0),
         );
-        let after_communities = click_headless_visible_text(
+        let _starting_community_frame = click_headless_visible_text(
             &context,
             &mut app,
             &mut frame,
@@ -54675,10 +54768,16 @@ mod tests {
             &visible_detect,
             "Detect communities",
         );
+        assert!(app.community_analysis_worker.is_some());
+        assert!(app.community_analysis.is_none());
+        assert!(app.status.contains("CHART REMAINS RESPONSIVE"));
+        finish_community_analysis_worker(&mut app);
+        let after_communities =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         let community_analysis = app
             .community_analysis
             .as_ref()
-            .expect("the actual UI button computes detected communities")
+            .expect("the background worker publishes detected communities")
             .clone();
         assert!(!community_analysis.groups.is_empty());
         assert_eq!(community_analysis.interactions.len(), 2);
@@ -56371,6 +56470,72 @@ mod tests {
             serde_json::to_value(&case).expect("serialize unchanged fictional chart"),
             case_before_copy,
             "building and formatting the card must not mutate case data"
+        );
+    }
+
+    #[test]
+    fn large_community_analysis_runs_in_worker_for_10k_entities_and_100k_records() {
+        let mut case = super::demo_case();
+        const ENTITY_COUNT: usize = 10_000;
+        const LINK_COUNT: usize = 100_000;
+        case.entities = (0..ENTITY_COUNT)
+            .map(|index| {
+                let mut entity =
+                    layout_entity(&format!("Scale entity {index:05}"), "PERSON", false);
+                entity.id = Uuid::from_u128(index as u128 + 1);
+                entity
+            })
+            .collect();
+        let ids: Vec<_> = case.entities.iter().map(|entity| entity.id).collect();
+        case.links.clear();
+        for index in 0..LINK_COUNT {
+            let from = index % ENTITY_COUNT;
+            let to = (from + 1 + (index / ENTITY_COUNT) % 97) % ENTITY_COUNT;
+            case.links.push(super::Link {
+                from: ids[from],
+                to: ids[to],
+                connection_id: format!("scale-{index}"),
+                label: "CONTACTS".into(),
+                date: String::new(),
+                confidence: 2,
+                directed: index % 2 == 0,
+                notes: String::new(),
+                source_notes: String::new(),
+                source_reference: String::new(),
+                ingest_source: None,
+                attributes: Vec::new(),
+            });
+        }
+        let mut app = super::App::automation_context(case, "/tmp/community-scale.case.json");
+        let context = egui::Context::default();
+        app.start_community_analysis(&context);
+        assert!(app.community_analysis_worker.is_some());
+        assert!(app.community_analysis.is_none());
+        assert!(app.status.contains("CHART REMAINS RESPONSIVE"));
+        let mut frame = eframe::Frame::_new_kittest();
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(
+            !shapes.is_empty(),
+            "large chart produces a frame during analysis"
+        );
+        finish_community_analysis_worker(&mut app);
+        let analysis = app.community_analysis.as_ref().unwrap();
+        assert_eq!(
+            analysis.groups.iter().map(Vec::len).sum::<usize>(),
+            ENTITY_COUNT
+        );
+        assert!(analysis.groups.iter().all(|group| !group.is_empty()));
+        assert_eq!(
+            analysis
+                .interactions
+                .iter()
+                .map(|item| item.link_indices.len())
+                .sum::<usize>(),
+            analysis
+                .interactions
+                .iter()
+                .map(|item| item.relationship_record_count)
+                .sum::<usize>()
         );
     }
 
