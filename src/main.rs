@@ -28170,13 +28170,46 @@ impl eframe::App for App {
                             );
                         }
                         let mut visible_relationship_count = 0;
+                        let dense_node_overview = dense_chart_mode
+                            && !dense_chart_detail_mode
+                            && chart_zoom < 1.5
+                            && self.selected.is_none()
+                            && self.selected_entities.is_empty()
+                            && self.selected_link.is_none()
+                            && self.path_result.is_empty()
+                            && self.sql_source_focus.is_none()
+                            && self.chart_focus_group.is_none()
+                            && timeline_range.is_none()
+                            && self.link_creation_from.is_none();
+                        let individually_painted: HashSet<Uuid> =
+                            hovered_entity_id.into_iter().collect();
+                        let dense_entity_markers = if dense_node_overview {
+                            chart_dense_entity_markers(
+                                &self.case.entities,
+                                &entity_positions,
+                                rect,
+                                &individually_painted,
+                            )
+                        } else {
+                            HashMap::new()
+                        };
                         if dense_chart_mode && !dense_chart_detail_mode {
-                            let dense_chart_hint = if !focused_route_indices.is_empty() {
+                            let dense_chart_hint = if dense_node_overview {
+                                let visible_entities = dense_entity_markers.len();
+                                let visible_marks = dense_entity_markers
+                                    .values()
+                                    .filter(|marker| marker.is_anchor)
+                                    .count();
+                                format!(
+                                    "DENSE OVERVIEW · {visible_entities} visible entities condensed to {visible_marks} screen-space marks · select or zoom for detail · all records remain in Connections"
+                                )
+                            } else if !focused_route_indices.is_empty() {
                                 "DENSE CHART · focused route sample shown · all records remain in Connections"
+                                    .to_owned()
                             } else if self.show_all_relationship_labels {
-                                "DENSE CHART · label override applies to the visible route sample · all records remain in Connections"
+                                "DENSE CHART · label override applies to the visible route sample · all records remain in Connections".to_owned()
                             } else {
-                                "DENSE CHART · route sample shown; select or zoom for detail · all records remain in Connections"
+                                "DENSE CHART · route sample shown; select or zoom for detail · all records remain in Connections".to_owned()
                             };
                             p.text(
                                 rect.left_top() + egui::vec2(16.0, 30.0),
@@ -28604,8 +28637,41 @@ impl eframe::App for App {
                                 && !selected_link_entities.contains(&e.id)
                                 && hovered_entity_id != Some(e.id);
                             if compact_node {
-                                let radius = (1.35 * self.chart_zoom).clamp(1.0, 2.2);
-                                p.circle_filled(c, radius, border);
+                                if dense_node_overview {
+                                    let Some(marker) = dense_entity_markers.get(&e.id) else {
+                                        continue;
+                                    };
+                                    if !marker.is_anchor {
+                                        continue;
+                                    }
+                                    let radius = (1.35 + (marker.entity_count as f32).sqrt() * 0.55)
+                                        .clamp(1.35, 6.0);
+                                    p.circle_filled(c, radius, border);
+                                    if marker.entity_count > 1 {
+                                        p.circle_stroke(
+                                            c,
+                                            radius,
+                                            egui::Stroke::new(
+                                                0.8_f32,
+                                                egui::Color32::from_rgba_unmultiplied(220, 236, 242, 210),
+                                            ),
+                                        );
+                                        p.text(
+                                            c,
+                                            egui::Align2::CENTER_CENTER,
+                                            if marker.entity_count > 99 {
+                                                "99+".to_owned()
+                                            } else {
+                                                marker.entity_count.to_string()
+                                            },
+                                            egui::FontId::proportional(7.0),
+                                            egui::Color32::WHITE,
+                                        );
+                                    }
+                                } else {
+                                    let radius = (1.35 * self.chart_zoom).clamp(1.0, 2.2);
+                                    p.circle_filled(c, radius, border);
+                                }
                                 continue;
                             }
                             match e.representation {
@@ -34230,6 +34296,65 @@ const AUTO_RELATIONSHIP_LABEL_LIMIT: usize = 36;
 const DENSE_CHART_RELATIONSHIP_LIMIT: usize = 2_000;
 const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
 const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
+const DENSE_ENTITY_MARKER_CELL_SIZE: f32 = 18.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DenseEntityMarker {
+    is_anchor: bool,
+    entity_count: usize,
+}
+
+fn chart_dense_entity_markers(
+    entities: &[Entity],
+    positions: &HashMap<Uuid, egui::Pos2>,
+    viewport: egui::Rect,
+    individually_painted: &HashSet<Uuid>,
+) -> HashMap<Uuid, DenseEntityMarker> {
+    let mut markers = HashMap::new();
+    let mut cells = HashMap::<(i32, i32), Vec<Uuid>>::new();
+    for entity in entities {
+        let Some(&position) = positions.get(&entity.id) else {
+            continue;
+        };
+        if !position.x.is_finite()
+            || !position.y.is_finite()
+            || !viewport.expand(4.0).contains(position)
+        {
+            continue;
+        }
+        if individually_painted.contains(&entity.id) {
+            markers.insert(
+                entity.id,
+                DenseEntityMarker {
+                    is_anchor: true,
+                    entity_count: 1,
+                },
+            );
+            continue;
+        }
+        let cell = (
+            (position.x / DENSE_ENTITY_MARKER_CELL_SIZE).floor() as i32,
+            (position.y / DENSE_ENTITY_MARKER_CELL_SIZE).floor() as i32,
+        );
+        cells.entry(cell).or_default().push(entity.id);
+    }
+    for members in cells.into_values() {
+        let count = members.len();
+        let Some(&anchor) = members.first() else {
+            continue;
+        };
+        for entity_id in members {
+            markers.insert(
+                entity_id,
+                DenseEntityMarker {
+                    is_anchor: entity_id == anchor,
+                    entity_count: count,
+                },
+            );
+        }
+    }
+    markers
+}
 
 fn chart_should_simplify_relationship_routes(link_count: usize) -> bool {
     link_count > DENSE_CHART_RELATIONSHIP_LIMIT
@@ -55468,6 +55593,53 @@ mod tests {
     }
 
     #[test]
+    fn dense_entity_markers_condense_visible_cells_and_keep_individual_entities() {
+        let entities: Vec<_> = (0..1_001)
+            .map(|index| layout_entity(&format!("Dense entity {index}"), "PERSON", false))
+            .collect();
+        let positions: std::collections::HashMap<_, _> = entities
+            .iter()
+            .take(1_000)
+            .enumerate()
+            .map(|(index, entity)| {
+                (
+                    entity.id,
+                    egui::pos2(
+                        10.0 + (index % 50) as f32 * 5.0,
+                        10.0 + (index / 50) as f32 * 5.0,
+                    ),
+                )
+            })
+            .chain(std::iter::once((
+                entities[1_000].id,
+                egui::pos2(500.0, 500.0),
+            )))
+            .collect();
+        let individually_painted = std::collections::HashSet::from([entities[0].id]);
+        let markers = super::chart_dense_entity_markers(
+            &entities,
+            &positions,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 130.0)),
+            &individually_painted,
+        );
+
+        assert_eq!(markers.len(), 1_000);
+        assert!(!markers.contains_key(&entities[1_000].id));
+        assert!(markers.len() / 4 > markers.values().filter(|marker| marker.is_anchor).count());
+        assert_eq!(markers[&entities[0].id].entity_count, 1);
+        assert!(markers[&entities[0].id].is_anchor);
+        assert_eq!(
+            markers
+                .values()
+                .filter(|marker| marker.is_anchor)
+                .map(|marker| marker.entity_count)
+                .sum::<usize>(),
+            1_000,
+            "every visible entity must remain represented exactly once"
+        );
+    }
+
+    #[test]
     fn dense_chart_auto_relationship_labels_preserve_routes_and_picking() {
         fn count_relationship_labels(shapes: &[egui::epaint::ClippedShape]) -> usize {
             fn count(shape: &egui::epaint::Shape) -> usize {
@@ -56517,6 +56689,12 @@ mod tests {
         assert!(
             !shapes.is_empty(),
             "large chart produces a frame during analysis"
+        );
+        assert!(
+            collect_headless_texts(&shapes)
+                .iter()
+                .any(|text| text.starts_with("DENSE OVERVIEW ·")),
+            "dense overview discloses spatial mark aggregation"
         );
         finish_community_analysis_worker(&mut app);
         let analysis = app.community_analysis.as_ref().unwrap();
