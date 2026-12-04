@@ -8,8 +8,6 @@
 - **Baseline:** `b0d36189de130372d3e9c6da34e3e027b9773b22` (`codex/ui-00-chart-nested-conditions`).
 - **Candidate source commit:** `f9216776981f919adee9ebc49041bb379d23b78b`.
 - **Candidate product tree:** `889a5fb00515620a13a5429b0f58684705f26ced`.
-- **Synchronized full tree:** `65fe2adda32466e3c4ddf490c485f055dd5c15c0`.
-- **Remote branch commit:** `87d093eff841c392d2f7c50c1c1c1e99b6928cbf` on `codex/ui-00-chart-nested-conditions`.
 - **Scope:** Community detection and cross-community interaction/proxy aggregation in the active chart analysis panel.
 - **Changed product path:** `src/main.rs`.
 
@@ -39,5 +37,5 @@ Three ignored tests include two retained-Clinton-corpus checks and one opt-in be
 
 - The mounted `Research/temp` SMB share was not visible in this runtime: `/home/sysadmin/Research/temp` did not exist and no Research/SMB mount was listed. The retained Clinton corpus could not be opened here.
 - Native display launch, pane scrolling, detection, refresh, and screenshot review passed in the desktop sandbox. GPU/compositor timing and native frame rate were not measured; the observed clicks do not establish responsiveness under every pointer/scroll path.
-- The shell could not resolve `github.com` for `git fetch`; the connected GitHub API updated the requested feature branch, and its tree `65fe2adda32466e3c4ddf490c485f055dd5c15c0` was verified to match the local candidate tree. The checkout's `origin` tracking ref remains stale and its local commit graph differs from the API-created remote commit, so Git reports the branch as ahead despite content being synchronized.
+- The shell could not resolve `github.com` for `git fetch`. The connected GitHub API advanced the requested feature branch; each submitted tree was checked against the local candidate tree before updating the branch. The checkout's `origin` tracking ref remains stale and its local commit graph differs from the API-created remote commits, so Git reports the branch as ahead despite the synchronized content.
 - **Next owner/action:** reconnect or expose `Research/temp`, run the retained Clinton corpus regression, and repeat native chart interaction review on the candidate source. Keep these gates BLOCKED until evidence exists.
