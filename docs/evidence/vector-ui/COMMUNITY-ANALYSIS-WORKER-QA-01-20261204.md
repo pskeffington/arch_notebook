@@ -7,7 +7,9 @@
 - **Task / owner:** Large-scale chart UI responsiveness QA / Codex orchestrator.
 - **Baseline:** `b0d36189de130372d3e9c6da34e3e027b9773b22` (`codex/ui-00-chart-nested-conditions`).
 - **Candidate source commit:** `f9216776981f919adee9ebc49041bb379d23b78b`.
-- **Candidate tree:** `889a5fb00515620a13a5429b0f58684705f26ced`.
+- **Candidate product tree:** `889a5fb00515620a13a5429b0f58684705f26ced`.
+- **Synchronized full tree:** `89dc1d2ca477ca301d3250ab67226aecec056000`.
+- **Remote branch commit:** `29da92a1163a82bdb07a23eb3a16a0400c8dd944` on `codex/ui-00-chart-nested-conditions`.
 - **Scope:** Community detection and cross-community interaction/proxy aggregation in the active chart analysis panel.
 - **Changed product path:** `src/main.rs`.
 
@@ -35,5 +37,5 @@ Three ignored tests include two retained-Clinton-corpus checks and one opt-in be
 
 - The mounted `Research/temp` SMB share was not visible in this runtime: `/home/sysadmin/Research/temp` did not exist and no Research/SMB mount was listed. The retained Clinton corpus could not be opened here.
 - Native desktop pointer/scroll behavior, GPU/compositor timing, and a visual screenshot were not tested in this run. Headless frame generation does not prove native responsiveness or frame rate.
-- The candidate checkout has no configured Git remote; remote synchronization must use the connected GitHub repository API and verify the resulting tree against `889a5fb00515620a13a5429b0f58684705f26ced`.
+- This checkout has no configured Git remote. The connected GitHub API updated the requested feature branch, and its tree `89dc1d2ca477ca301d3250ab67226aecec056000` was verified to match the local candidate tree. The checkout's `origin` tracking ref remains stale and its local commit graph differs from the API-created remote commit, so Git reports the branch as ahead despite content being synchronized.
 - **Next owner/action:** reconnect or expose `Research/temp`, run the retained Clinton corpus regression, and repeat native chart interaction review on the candidate source. Keep these gates BLOCKED until evidence exists.
