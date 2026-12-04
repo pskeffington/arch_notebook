@@ -17,7 +17,7 @@ Dropping the path-result receiver did not stop its background BFS. If an analyst
 
 - **Cancellation lifecycle:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --workspace --locked --offline clearing_or_staling_path_search_requests_worker_cancellation` — exit 0; 1 passed. Verifies that changed criteria, explicit clear, and chart switching set the cancellation flag and release the pending worker; also verifies an already-cancelled search returns no route.
 - **Stale-result guard:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --workspace --locked --offline path_worker_rejects_results_for_changed_graph_or_criteria` — exit 0; 1 passed.
-- **10k-entity / 100k-link search and headless frame:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --workspace --locked --offline large_shortest_path_search_runs_off_the_chart_update_path` — exit 0; 1 passed; 10,000 route entities and 9,999 route links; 3.00 seconds.
+- **10k-entity / 100k-link search and headless frame:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --workspace --locked --offline large_shortest_path_search_runs_off_the_chart_update_path -- --nocapture` — exit 0; 1 passed; 10,000 route entities and 9,999 route links; 2.80 seconds.
 - **Full workspace suite:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --workspace --locked --offline` — exit 0; 147 passed, 0 failed, 3 ignored.
 - **Workspace check:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --workspace --locked --offline` — exit 0.
 - **Formatting and whitespace:** `cargo fmt --all -- --check` and `git diff --check` — exit 0.
