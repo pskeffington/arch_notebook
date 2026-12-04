@@ -2,7 +2,7 @@
 
 ## Current large-scale chart UI rerun — 2026-12-04
 
-On source `f1c373bfef76d2f899a67101fbdba798415a422f`, the complete offline suite passes (147 passed, 0 failed, 3 ignored), including 10k-entity/100k-link routing, 100k-link hub and record inspection, and deep topology virtualization. A regenerated synthetic 10k/100k chart matches the retained fixture SHA-256; the optimized headless full-app benchmark measured 21.96–22.88 ms median frame construction and 0.78–1.02 ms median egui CPU tessellation across paired variants. This excludes GPU, compositor, presentation, and input latency. Native pointer/visual acceptance and the retained Clinton-case rerun remain blocked in this session. See [current scale rerun evidence](evidence/vector-ui/LARGE-CHART-CURRENT-01-20261204.md).
+On source `7b25b111ace2381d48ce2df683b81e5bbfd69d29`, the complete offline suite passes (148 passed, 0 failed, 3 ignored), including deterministic cancellation during a 10k-link shortest-path adjacency scan, 10k-entity/100k-link routing, 100k-link hub and record inspection, and deep topology virtualization. A regenerated synthetic 10k/100k chart matches the retained fixture SHA-256; the optimized headless full-app benchmark measured 22.24–22.40 ms median frame construction and 0.67 ms median egui CPU tessellation across paired variants. This excludes GPU, compositor, presentation, and input latency. Native pointer/visual acceptance and the retained Clinton-case rerun remain blocked in this session. See [current scale rerun evidence](evidence/vector-ui/LARGE-CHART-CURRENT-01-20261204.md).
 
 ## Deep topology summary follow-up — 2026-11-29
 

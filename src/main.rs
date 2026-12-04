@@ -21323,6 +21323,30 @@ fn shortest_path_snapshot(
     timeline_range: Option<(i64, i64)>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<(Vec<Uuid>, Vec<usize>)> {
+    shortest_path_snapshot_with_link_scan_hook(
+        entity_ids,
+        links,
+        start,
+        goal,
+        follow_directions,
+        time_flow,
+        timeline_range,
+        cancellation,
+        |_| {},
+    )
+}
+
+fn shortest_path_snapshot_with_link_scan_hook(
+    entity_ids: &[Uuid],
+    links: &[PathSearchLink],
+    start: Uuid,
+    goal: Uuid,
+    follow_directions: bool,
+    time_flow: PathTimeFlow,
+    timeline_range: Option<(i64, i64)>,
+    cancellation: Option<&AtomicBool>,
+    mut on_link_scan_checkpoint: impl FnMut(usize),
+) -> Option<(Vec<Uuid>, Vec<usize>)> {
     if cancellation.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
         return None;
     }
@@ -21332,10 +21356,11 @@ fn shortest_path_snapshot(
     }
     let mut adjacency: HashMap<Uuid, Vec<(Uuid, Option<i64>, usize)>> = HashMap::new();
     for (link_index, link) in links.iter().enumerate() {
-        if link_index % 1024 == 0
-            && cancellation.is_some_and(|cancel| cancel.load(Ordering::Acquire))
-        {
-            return None;
+        if link_index % 1024 == 0 {
+            on_link_scan_checkpoint(link_index);
+            if cancellation.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
+                return None;
+            }
         }
         if !entity_ids.contains(&link.from) || !entity_ids.contains(&link.to) {
             continue;
@@ -53044,6 +53069,47 @@ mod tests {
         app.poll_path_analysis_worker(&context);
         assert_eq!(app.path_result.len(), ENTITY_COUNT);
         assert_eq!(app.path_link_result.len(), ENTITY_COUNT - 1);
+    }
+
+    #[test]
+    fn shortest_path_scan_stops_when_cancelled_midway_through_large_link_snapshot() {
+        const LINK_COUNT: usize = 10_000;
+        let start = Uuid::from_u128(1);
+        let goal = Uuid::from_u128(2);
+        let links = (0..LINK_COUNT)
+            .map(|_| super::PathSearchLink {
+                from: start,
+                to: goal,
+                directed: true,
+                date: String::new(),
+            })
+            .collect::<Vec<_>>();
+        let cancellation = std::sync::atomic::AtomicBool::new(false);
+        let mut checkpoints = Vec::new();
+
+        let path = super::shortest_path_snapshot_with_link_scan_hook(
+            &[start, goal],
+            &links,
+            start,
+            goal,
+            true,
+            super::PathTimeFlow::Any,
+            None,
+            Some(&cancellation),
+            |link_index| {
+                checkpoints.push(link_index);
+                if link_index == 2048 {
+                    cancellation.store(true, std::sync::atomic::Ordering::Release);
+                }
+            },
+        );
+
+        assert!(
+            path.is_none(),
+            "cancelled in-flight scan must not return a route"
+        );
+        assert_eq!(checkpoints, [0, 1024, 2048]);
+        assert!(cancellation.load(std::sync::atomic::Ordering::Acquire));
     }
 
     #[test]
