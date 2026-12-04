@@ -34296,7 +34296,7 @@ const AUTO_RELATIONSHIP_LABEL_LIMIT: usize = 36;
 const DENSE_CHART_RELATIONSHIP_LIMIT: usize = 2_000;
 const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
 const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
-const DENSE_ENTITY_MARKER_CELL_SIZE: f32 = 18.0;
+const DENSE_ENTITY_MARKER_CELL_SIZE: f32 = 32.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct DenseEntityMarker {
