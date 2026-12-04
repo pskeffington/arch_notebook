@@ -30,12 +30,14 @@ Commands were run in `/tmp/arch-notebook-remote-candidate` with the repository's
 | 10k entity / 100k relationship worker regression | PASS · exit 0 | Worker ran in background, a production headless chart frame was emitted during analysis, all 10k entities remained represented, and relationship record-index totals matched interaction record totals. Focused run: 2.85 s. |
 | Headless Detect communities UI flow | PASS · exit 0 | Button starts a worker; running state is observable; completed groups, interactions, proxies, and virtualized community browsing remain available. Focused run: 0.57 s. |
 | `git diff --check` | PASS · exit 0 | No whitespace errors. |
+| Native Linux release build | PASS · exit 0 | Built the synchronized candidate in the Linux desktop sandbox after installing the missing `libsqlite3-dev`; executable SHA-256 `34cdeddddddc8ae96ab4dec2295a254a5ee652fff01ff2361d611a37d2dd3bfa`. |
+| Native app load and Detect communities / Refresh | PASS · observed | Opened the generated dense 10k/100k case, clicked Detect communities, observed 4,462 communities and 3,962 cross-community pairs, then refreshed successfully. The saved screenshot is [`community-detection-10k-native-20261204.png`](artifacts/community-detection-10k-native-20261204.png) (SHA-256 `e1927a738ce23fb9c2c283b7308f2a01a34605ac558c078da8b0211714820a20`). |
 
 Three ignored tests include two retained-Clinton-corpus checks and one opt-in benchmark. They were not counted as passes.
 
 ## Limitations and next action
 
 - The mounted `Research/temp` SMB share was not visible in this runtime: `/home/sysadmin/Research/temp` did not exist and no Research/SMB mount was listed. The retained Clinton corpus could not be opened here.
-- Native desktop pointer/scroll behavior, GPU/compositor timing, and a visual screenshot were not tested in this run. Headless frame generation does not prove native responsiveness or frame rate.
+- Native display launch, pane scrolling, detection, refresh, and screenshot review passed in the desktop sandbox. GPU/compositor timing and native frame rate were not measured; the observed clicks do not establish responsiveness under every pointer/scroll path.
 - This checkout has no configured Git remote. The connected GitHub API updated the requested feature branch, and its tree `89dc1d2ca477ca301d3250ab67226aecec056000` was verified to match the local candidate tree. The checkout's `origin` tracking ref remains stale and its local commit graph differs from the API-created remote commit, so Git reports the branch as ahead despite content being synchronized.
 - **Next owner/action:** reconnect or expose `Research/temp`, run the retained Clinton corpus regression, and repeat native chart interaction review on the candidate source. Keep these gates BLOCKED until evidence exists.
