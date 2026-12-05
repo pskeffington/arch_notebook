@@ -1004,6 +1004,15 @@ struct ThemeLineEventCache {
     events_by_theme: Arc<HashMap<Uuid, Vec<Uuid>>>,
 }
 
+struct FocusedRouteCache {
+    chart_id: Uuid,
+    graph_revision: u64,
+    path_link_indices: HashSet<usize>,
+    source_focus: Option<String>,
+    focus_group: Option<HashSet<Uuid>>,
+    route_indices: Arc<Vec<usize>>,
+}
+
 struct ChartEntityOption {
     id: Uuid,
     label: String,
@@ -3214,6 +3223,7 @@ struct App {
     most_connected_graph_revision: u64,
     chart_creation_options_cache: Option<ChartCreationOptionsCache>,
     theme_line_event_cache: Option<ThemeLineEventCache>,
+    focused_route_cache: Option<FocusedRouteCache>,
     connected_entity_counts_cache: Option<ConnectedEntityCountsCache>,
     linked_entity_panel_cache: Option<LinkedEntityPanelCache>,
     proximity_entity_names_cache: Option<ProximityEntityNamesCache>,
@@ -3953,6 +3963,7 @@ impl Default for App {
             most_connected_graph_revision: 0,
             chart_creation_options_cache: None,
             theme_line_event_cache: None,
+            focused_route_cache: None,
             connected_entity_counts_cache: None,
             linked_entity_panel_cache: None,
             proximity_entity_names_cache: None,
@@ -5812,6 +5823,7 @@ impl App {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
         self.chart_creation_options_cache = None;
         self.theme_line_event_cache = None;
+        self.focused_route_cache = None;
         self.connections_table_cache = None;
         self.connected_entity_counts_cache = None;
         self.linked_entity_panel_cache = None;
@@ -5850,6 +5862,57 @@ impl App {
             events_by_theme: Arc::clone(&events_by_theme),
         });
         events_by_theme
+    }
+
+    fn cached_focused_route_indices(
+        &mut self,
+        path_link_indices: &HashSet<usize>,
+    ) -> Arc<Vec<usize>> {
+        let chart_id = self.case.active_chart_id;
+        let graph_revision = self.most_connected_graph_revision;
+        if let Some(cache) = self.focused_route_cache.as_ref()
+            && cache.chart_id == chart_id
+            && cache.graph_revision == graph_revision
+            && cache.path_link_indices == *path_link_indices
+            && cache.source_focus.as_deref() == self.sql_source_focus.as_deref()
+            && cache.focus_group.as_ref() == self.chart_focus_group.as_ref()
+        {
+            return Arc::clone(&cache.route_indices);
+        }
+
+        let source_focus = self.sql_source_focus.clone();
+        let focus_group = self.chart_focus_group.clone();
+        let route_indices =
+            if path_link_indices.is_empty() && source_focus.is_none() && focus_group.is_none() {
+                Vec::new()
+            } else {
+                self.case
+                    .links
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, link)| {
+                        (path_link_indices.contains(&index)
+                            || link_matches_source_focus(
+                                source_focus.as_deref(),
+                                link.ingest_source.as_deref(),
+                            )
+                            || focus_group.as_ref().is_some_and(|group| {
+                                group.contains(&link.from) && group.contains(&link.to)
+                            }))
+                        .then_some(index)
+                    })
+                    .collect()
+            };
+        let route_indices = Arc::new(route_indices);
+        self.focused_route_cache = Some(FocusedRouteCache {
+            chart_id,
+            graph_revision,
+            path_link_indices: path_link_indices.clone(),
+            source_focus,
+            focus_group,
+            route_indices: Arc::clone(&route_indices),
+        });
+        route_indices
     }
 
     fn chart_creation_options(&mut self) -> &ChartCreationOptionsCache {
@@ -6445,6 +6508,7 @@ impl App {
             most_connected_graph_revision: 0,
             chart_creation_options_cache: None,
             theme_line_event_cache: None,
+            focused_route_cache: None,
             connected_entity_counts_cache: None,
             linked_entity_panel_cache: None,
             proximity_entity_names_cache: None,
@@ -28165,29 +28229,8 @@ impl eframe::App for App {
                         } else {
                             self.path_link_result.iter().copied().collect()
                         };
-                        let focused_route_indices: Vec<usize> = if path_link_indices.is_empty()
-                            && self.sql_source_focus.is_none()
-                            && self.chart_focus_group.is_none()
-                        {
-                            Vec::new()
-                        } else {
-                            self.case
-                                .links
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(index, link)| {
-                                    (path_link_indices.contains(&index)
-                                        || link_matches_source_focus(
-                                            self.sql_source_focus.as_deref(),
-                                            link.ingest_source.as_deref(),
-                                        )
-                                        || self.chart_focus_group.as_ref().is_some_and(|group| {
-                                            group.contains(&link.from) && group.contains(&link.to)
-                                        }))
-                                    .then_some(index)
-                                })
-                                .collect()
-                        };
+                        let focused_route_indices =
+                            self.cached_focused_route_indices(&path_link_indices);
                         let visible_link_indices = if dense_chart_mode && !dense_chart_detail_mode {
                             chart_dense_relationship_view_indices(
                                 self.case.links.len(),
@@ -54361,6 +54404,66 @@ mod tests {
         app.case.active_chart_id = Uuid::new_v4();
         let switched_chart = app.cached_theme_line_events();
         assert!(!std::sync::Arc::ptr_eq(&refreshed, &switched_chart));
+    }
+
+    #[test]
+    fn focused_route_cache_reuses_and_tracks_focus_and_graph_changes() {
+        let mut case = super::demo_case();
+        let theme = layout_entity("Theme", "THEME", false);
+        let event = layout_entity("Event", "EVENT", false);
+        let other = layout_entity("Other", "PERSON", false);
+        let theme_id = theme.id;
+        let event_id = event.id;
+        let other_id = other.id;
+        case.entities = vec![theme, event, other];
+        let mut link = case.links[0].clone();
+        link.from = theme_id;
+        link.to = event_id;
+        link.ingest_source = Some("source-a".into());
+        case.links = vec![link];
+
+        let mut app = App::automation_context(case, "/tmp/focused-route-cache.case.json");
+        app.chart_focus_group = Some(std::collections::HashSet::from([theme_id, event_id]));
+        let mut path_links = std::collections::HashSet::new();
+        let initial = app.cached_focused_route_indices(&path_links);
+        let repeated = app.cached_focused_route_indices(&path_links);
+        assert!(std::sync::Arc::ptr_eq(&initial, &repeated));
+        assert_eq!(initial.as_slice(), &[0]);
+
+        app.chart_focus_group = Some(std::collections::HashSet::from([theme_id, other_id]));
+        let focus_changed = app.cached_focused_route_indices(&path_links);
+        assert!(!std::sync::Arc::ptr_eq(&initial, &focus_changed));
+        assert!(focus_changed.is_empty());
+
+        app.case.links[0].to = other_id;
+        app.invalidate_network_groups();
+        app.chart_focus_group = Some(std::collections::HashSet::from([theme_id, other_id]));
+        let graph_changed = app.cached_focused_route_indices(&path_links);
+        assert!(!std::sync::Arc::ptr_eq(&focus_changed, &graph_changed));
+        assert_eq!(graph_changed.as_slice(), &[0]);
+
+        app.case.active_chart_id = Uuid::new_v4();
+        let switched_chart = app.cached_focused_route_indices(&path_links);
+        assert!(!std::sync::Arc::ptr_eq(&graph_changed, &switched_chart));
+        assert_eq!(switched_chart.as_slice(), &[0]);
+
+        app.chart_focus_group = None;
+        app.sql_source_focus = Some("source-a".into());
+        let source_match = app.cached_focused_route_indices(&path_links);
+        assert_eq!(source_match.as_slice(), &[0]);
+        app.sql_source_focus = Some("source-b".into());
+        let source_changed = app.cached_focused_route_indices(&path_links);
+        assert!(!std::sync::Arc::ptr_eq(&source_match, &source_changed));
+        assert!(source_changed.is_empty());
+
+        app.sql_source_focus = None;
+        path_links.insert(0);
+        let path_match = app.cached_focused_route_indices(&path_links);
+        assert_eq!(path_match.as_slice(), &[0]);
+        path_links.clear();
+        let path_changed = app.cached_focused_route_indices(&path_links);
+        assert!(!std::sync::Arc::ptr_eq(&path_match, &path_changed));
+        assert!(path_changed.is_empty());
     }
 
     #[test]

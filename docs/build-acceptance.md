@@ -1418,3 +1418,7 @@ Theme Line event assignments are cached by active chart and graph revision inste
 ## Committed-candidate native launch — 2026-12-05
 
 The exact candidate commit `9befc2caead6b9aff065aac18f456a6961559dff` builds in locked offline release mode (binary SHA-256 `2e0923be3f2d15d7606ad1a8a96f1887df6dce71a75e169fb85229ce06bdc2d1`). Its isolated native launch exited 1 before creating a window because the process environment reported `WaylandError(Connection(NoCompositor))`. Native UI/GPU/compositor acceptance remains **BLOCKED**; this records an environment limitation, not an app rendering result. See [committed-candidate relaunch evidence](evidence/vector-ui/COMMUNITY-ANALYSIS-WORKER-QA-01-20261204.md#committed-candidate-native-relaunch--2026-12-05).
+
+## Focused-route large-chart cache — 2026-12-05
+
+The chart previously rescanned 100,000 links each frame to derive focused route indices. A paired 10k-entity/100k-record test with all entities focused and long relationship labels showed 10.88–11.01 ms pre-fix focused frame medians, versus 6.45–6.62 ms after caching; a reversed-order repeat measured 6.45 ms for both culling variants. Focused canvas submission fell from 7.50 ms to 2.91–2.96 ms. The cache regression covers focus, path, graph, and chart changes; the full locked offline suite passes (158 passed, 0 failed, 3 ignored). These are headless CPU timings. Raw reports, diagnostics, hashes, and limits are in [focused-route scan cache QA](evidence/vector-ui/COMMUNITY-ANALYSIS-WORKER-QA-01-20261204.md#focused-route-scan-cache--2026-12-05).
