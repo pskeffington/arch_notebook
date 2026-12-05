@@ -11,7 +11,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 
-def generate(mode: str, destination: Path) -> tuple[str, int]:
+def generate(mode: str, destination: Path, include_theme_line: bool) -> tuple[str, int]:
     fixture_path = Path(__file__).resolve().parents[1] / "fixtures/chart/correctness.case.json"
     source = json.loads(fixture_path.read_text(encoding="utf-8"))
     entity_template = source["entities"][0]
@@ -26,6 +26,8 @@ def generate(mode: str, destination: Path) -> tuple[str, int]:
         entity["name"] = f"Synthetic entity {index:05d}"
         entity["kind"] = "PERSON"
         entity["attributes"] = [["fixture_index", str(index)]]
+        if include_theme_line and index == 0:
+            entity["representation"] = "theme_line"
         entity["x"] = (index % 100) / 99
         entity["y"] = (index // 100) / 99
         entities.append(entity)
@@ -51,7 +53,8 @@ def generate(mode: str, destination: Path) -> tuple[str, int]:
         links.append(link)
 
     case = dict(source)
-    case["title"] = f"SYNTHETIC 10K/100K {mode.upper()} CHART"
+    title_mode = f"{mode.upper()} WITH THEME LINE" if include_theme_line else mode.upper()
+    case["title"] = f"SYNTHETIC 10K/100K {title_mode} CHART"
     case["description"] = "Fictional scale-only rendering benchmark; no operational or personal data."
     case["entities"] = entities
     case["links"] = links
@@ -66,8 +69,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("dated", "undated"), required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--include-theme-line", action="store_true")
     args = parser.parse_args()
-    digest, byte_count = generate(args.mode, args.output)
+    digest, byte_count = generate(args.mode, args.output, args.include_theme_line)
     print(
         f"{args.mode}: {args.output} {byte_count} bytes "
         f"sha256={digest} entities=10000 links=100000"

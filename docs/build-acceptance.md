@@ -1410,3 +1410,7 @@ Chart frames no longer scan all relationship dates while the timeline is hidden 
 ## Native large-chart presentation check — 2026-12-05
 
 **BLOCKED:** the release binary built successfully (SHA-256 `29e2be9bfd81847f4fb42dbddff0cc7e7871ff8fe4166ed9696ed727f8daed16`), but the isolated launch exited 1 because Wayland reported `Connection(NoCompositor)`. An X11 fallback also exited 1 (`XOpenDisplayFailed`; authorization protocol unavailable). No window was created, so native interaction, GPU selection, compositor timing, and displayed FPS remain unmeasured. See [native release launch evidence](evidence/vector-ui/COMMUNITY-ANALYSIS-WORKER-QA-01-20261204.md#native-release-launch-check--2026-12-05).
+
+## Theme Line graph preparation cache — 2026-12-05
+
+Theme Line event assignments are cached by active chart and graph revision instead of being rebuilt on every UI frame. The regression confirms cache reuse and invalidation after a graph edit. On a same-binary paired 10k-entity/100k-record benchmark, diagnostics-enabled frame medians were 5.51–5.56 ms with Theme Line and 5.93–5.96 ms without it; p95 was 5.95–5.97 ms and 6.46–6.66 ms respectively. Full locked offline release suite: 157 passed, 0 failed, 3 ignored. This is synthetic CPU-only evidence and does not measure GPU/compositor output or FPS. Detailed methods, fixture hashes, and raw artifact hashes are in [Theme Line event assignment cache QA](evidence/vector-ui/COMMUNITY-ANALYSIS-WORKER-QA-01-20261204.md#theme-line-event-assignment-cache--2026-12-05).

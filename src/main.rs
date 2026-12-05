@@ -998,6 +998,12 @@ struct ChartCreationOptionsCache {
     entity_label_indices: Arc<HashMap<Uuid, usize>>,
 }
 
+struct ThemeLineEventCache {
+    chart_id: Uuid,
+    graph_revision: u64,
+    events_by_theme: Arc<HashMap<Uuid, Vec<Uuid>>>,
+}
+
 struct ChartEntityOption {
     id: Uuid,
     label: String,
@@ -3207,6 +3213,7 @@ struct App {
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
     most_connected_graph_revision: u64,
     chart_creation_options_cache: Option<ChartCreationOptionsCache>,
+    theme_line_event_cache: Option<ThemeLineEventCache>,
     connected_entity_counts_cache: Option<ConnectedEntityCountsCache>,
     linked_entity_panel_cache: Option<LinkedEntityPanelCache>,
     proximity_entity_names_cache: Option<ProximityEntityNamesCache>,
@@ -3945,6 +3952,7 @@ impl Default for App {
             most_connected_analysis_cache: None,
             most_connected_graph_revision: 0,
             chart_creation_options_cache: None,
+            theme_line_event_cache: None,
             connected_entity_counts_cache: None,
             linked_entity_panel_cache: None,
             proximity_entity_names_cache: None,
@@ -5803,6 +5811,7 @@ impl App {
     fn invalidate_network_groups(&mut self) {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
         self.chart_creation_options_cache = None;
+        self.theme_line_event_cache = None;
         self.connections_table_cache = None;
         self.connected_entity_counts_cache = None;
         self.linked_entity_panel_cache = None;
@@ -5820,6 +5829,27 @@ impl App {
         self.analysis_method_card = None;
         self.chart_focus_group = None;
         self.clear_path_result();
+    }
+
+    fn cached_theme_line_events(&mut self) -> Arc<HashMap<Uuid, Vec<Uuid>>> {
+        let chart_id = self.case.active_chart_id;
+        let graph_revision = self.most_connected_graph_revision;
+        if let Some(cache) = self.theme_line_event_cache.as_ref()
+            && cache.chart_id == chart_id
+            && cache.graph_revision == graph_revision
+        {
+            return Arc::clone(&cache.events_by_theme);
+        }
+
+        let (_, events_by_theme) =
+            theme_line_event_assignments(&self.case.entities, &self.case.links);
+        let events_by_theme = Arc::new(events_by_theme);
+        self.theme_line_event_cache = Some(ThemeLineEventCache {
+            chart_id,
+            graph_revision,
+            events_by_theme: Arc::clone(&events_by_theme),
+        });
+        events_by_theme
     }
 
     fn chart_creation_options(&mut self) -> &ChartCreationOptionsCache {
@@ -6414,6 +6444,7 @@ impl App {
             most_connected_analysis_cache: None,
             most_connected_graph_revision: 0,
             chart_creation_options_cache: None,
+            theme_line_event_cache: None,
             connected_entity_counts_cache: None,
             linked_entity_panel_cache: None,
             proximity_entity_names_cache: None,
@@ -28261,8 +28292,7 @@ impl eframe::App for App {
                                 }
                             }
                         }
-                        let (_, theme_line_event_frames) =
-                            theme_line_event_assignments(&self.case.entities, &self.case.links);
+                        let theme_line_event_frames = self.cached_theme_line_events();
                         record_chart_diagnostic(
                             "chart_prepare",
                             chart_prepare_started.elapsed(),
@@ -54297,6 +54327,36 @@ mod tests {
         let cleared = app.most_connected_analysis();
         assert!(app.most_connected_relationship.is_none());
         assert!(cleared.key.relationship_filter.is_none());
+    }
+
+    #[test]
+    fn theme_line_event_cache_reuses_and_invalidates_after_graph_edits() {
+        let mut case = super::demo_case();
+        let mut theme = layout_entity("Theme", "THEME", false);
+        theme.representation = EntityRepresentation::ThemeLine;
+        let mut event = layout_entity("Event", "EVENT", false);
+        event.representation = EntityRepresentation::EventFrame;
+        let other = layout_entity("Other", "PERSON", false);
+        let theme_id = theme.id;
+        let event_id = event.id;
+        let other_id = other.id;
+        case.entities = vec![theme, event, other];
+        let mut link = case.links[0].clone();
+        link.from = theme_id;
+        link.to = event_id;
+        case.links = vec![link];
+
+        let mut app = App::automation_context(case, "/tmp/theme-line-event-cache.case.json");
+        let initial = app.cached_theme_line_events();
+        let repeated = app.cached_theme_line_events();
+        assert!(std::sync::Arc::ptr_eq(&initial, &repeated));
+        assert_eq!(initial.get(&theme_id).unwrap(), &vec![event_id]);
+
+        app.case.links[0].from = other_id;
+        app.invalidate_network_groups();
+        let refreshed = app.cached_theme_line_events();
+        assert!(!std::sync::Arc::ptr_eq(&initial, &refreshed));
+        assert!(!refreshed.contains_key(&theme_id));
     }
 
     #[test]
