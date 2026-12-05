@@ -988,6 +988,23 @@ struct MostConnectedAnalysisCache {
     ranking: Arc<Vec<MostConnectedRankingEntry>>,
 }
 
+struct MostConnectedWorkerLink {
+    from: Uuid,
+    to: Uuid,
+    directed: bool,
+    matches_relationship_filter: bool,
+}
+
+struct MostConnectedAnalysisWorkerResult {
+    cache: MostConnectedAnalysisCache,
+}
+
+struct MostConnectedAnalysisWorker {
+    key: MostConnectedCacheKey,
+    cancel: Arc<AtomicBool>,
+    receiver: Receiver<MostConnectedAnalysisWorkerResult>,
+}
+
 struct ChartCreationOptionsCache {
     chart_id: Uuid,
     graph_revision: u64,
@@ -3220,6 +3237,7 @@ struct App {
     entity_sort: EntitySort,
     chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Vec<usize>)>,
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
+    most_connected_analysis_worker: Option<MostConnectedAnalysisWorker>,
     most_connected_graph_revision: u64,
     timeline_domain_cache: Option<TimelineDateCache>,
     timeline_event_cache: Option<(Uuid, u64, [u32; 4], Vec<TimelineEventBucket>)>,
@@ -3963,6 +3981,7 @@ impl Default for App {
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
             most_connected_analysis_cache: None,
+            most_connected_analysis_worker: None,
             most_connected_graph_revision: 0,
             timeline_domain_cache: None,
             timeline_event_cache: None,
@@ -5827,6 +5846,10 @@ impl App {
 
     fn invalidate_network_groups(&mut self) {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
+        if let Some(worker) = self.most_connected_analysis_worker.take() {
+            worker.cancel.store(true, Ordering::Release);
+        }
+        self.most_connected_analysis_cache = None;
         self.timeline_domain_cache = None;
         self.timeline_event_cache = None;
         self.timeline_active_entity_cache = None;
@@ -6497,6 +6520,131 @@ impl App {
         cache
     }
 
+    fn most_connected_analysis_for_ui(
+        &mut self,
+        context: &egui::Context,
+    ) -> (MostConnectedAnalysisCache, bool) {
+        if self.case.links.len() < 20_000 && self.case.entities.len() < 5_000 {
+            return (self.most_connected_analysis(), false);
+        }
+
+        let relationship_types = Arc::clone(&self.chart_creation_options().link_types);
+        if self
+            .most_connected_relationship
+            .as_deref()
+            .is_some_and(|filter| {
+                !relationship_types
+                    .iter()
+                    .any(|label| label.eq_ignore_ascii_case(filter))
+            })
+        {
+            self.most_connected_relationship = None;
+        }
+        let key = MostConnectedCacheKey {
+            chart_id: self.case.active_chart_id,
+            graph_revision: self.most_connected_graph_revision,
+            measure: self.most_connected_measure,
+            relationship_filter: self.most_connected_relationship.clone(),
+        };
+        if let Some(cache) = self
+            .most_connected_analysis_cache
+            .as_ref()
+            .filter(|cache| cache.key == key)
+        {
+            return (cache.clone(), false);
+        }
+
+        let completed = self
+            .most_connected_analysis_worker
+            .as_ref()
+            .filter(|worker| worker.key == key)
+            .map(|worker| worker.receiver.try_recv());
+        match completed {
+            Some(Ok(result)) => {
+                self.most_connected_analysis_worker = None;
+                if result.cache.key == key {
+                    self.most_connected_analysis_cache = Some(result.cache.clone());
+                    return (result.cache, false);
+                }
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.most_connected_analysis_worker = None;
+            }
+            Some(Err(mpsc::TryRecvError::Empty)) | None => {}
+        }
+
+        if self
+            .most_connected_analysis_worker
+            .as_ref()
+            .is_some_and(|worker| worker.key != key)
+        {
+            if let Some(worker) = self.most_connected_analysis_worker.take() {
+                worker.cancel.store(true, Ordering::Release);
+            }
+        }
+        if self.most_connected_analysis_worker.is_none() {
+            let entities = self
+                .case
+                .entities
+                .iter()
+                .map(|entity| (entity.id, entity.name.clone()))
+                .collect::<Vec<_>>();
+            let links = self
+                .case
+                .links
+                .iter()
+                .map(|link| MostConnectedWorkerLink {
+                    from: link.from,
+                    to: link.to,
+                    directed: link.directed,
+                    matches_relationship_filter: key
+                        .relationship_filter
+                        .as_deref()
+                        .is_none_or(|filter| link.label.eq_ignore_ascii_case(filter)),
+                })
+                .collect::<Vec<_>>();
+            let (sender, receiver) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker_cancel = Arc::clone(&cancel);
+            let worker_key = key.clone();
+            let worker_types = Arc::clone(&relationship_types);
+            let worker_started = std::thread::Builder::new()
+                .name("most-connected-analysis".into())
+                .spawn(move || {
+                    if let Some(cache) = compute_most_connected_analysis_snapshot(
+                        worker_key,
+                        entities,
+                        links,
+                        worker_types,
+                        &worker_cancel,
+                    ) {
+                        let _ = sender.send(MostConnectedAnalysisWorkerResult { cache });
+                    }
+                });
+            if worker_started.is_ok() {
+                self.most_connected_analysis_worker = Some(MostConnectedAnalysisWorker {
+                    key: key.clone(),
+                    cancel,
+                    receiver,
+                });
+            } else {
+                return (self.most_connected_analysis(), false);
+            }
+        }
+
+        context.request_repaint_after(Duration::from_millis(16));
+        (
+            MostConnectedAnalysisCache {
+                key: key.clone(),
+                relationship_types,
+                ranking: Arc::new(Vec::new()),
+            },
+            self.most_connected_analysis_worker
+                .as_ref()
+                .is_some_and(|worker| worker.key == key),
+        )
+    }
+
     fn automation_context(case: CaseFile, case_path: &str) -> Self {
         let mut case = case;
         normalize_chart_viewports(&mut case);
@@ -6587,6 +6735,7 @@ impl App {
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
             most_connected_analysis_cache: None,
+            most_connected_analysis_worker: None,
             most_connected_graph_revision: 0,
             timeline_domain_cache: None,
             timeline_event_cache: None,
@@ -17803,6 +17952,87 @@ fn most_connected_counts(
         }
     }
     counts
+}
+
+fn compute_most_connected_analysis_snapshot(
+    key: MostConnectedCacheKey,
+    entities: Vec<(Uuid, String)>,
+    links: Vec<MostConnectedWorkerLink>,
+    relationship_types: Arc<Vec<String>>,
+    cancel: &AtomicBool,
+) -> Option<MostConnectedAnalysisCache> {
+    let counts = if key.measure == MostConnectedMeasure::ConnectedEntities {
+        let mut neighbors = HashMap::<Uuid, HashSet<Uuid>>::new();
+        for (index, link) in links.iter().enumerate() {
+            if index % 4_096 == 0 && cancel.load(Ordering::Acquire) {
+                return None;
+            }
+            if !link.matches_relationship_filter || link.from == link.to {
+                continue;
+            }
+            neighbors.entry(link.from).or_default().insert(link.to);
+            neighbors.entry(link.to).or_default().insert(link.from);
+        }
+        neighbors
+            .into_iter()
+            .map(|(entity, linked)| (entity, linked.len()))
+            .collect::<HashMap<_, _>>()
+    } else {
+        let mut counts: HashMap<Uuid, usize> = entities.iter().map(|(id, _)| (*id, 0)).collect();
+        for (index, link) in links.iter().enumerate() {
+            if index % 4_096 == 0 && cancel.load(Ordering::Acquire) {
+                return None;
+            }
+            if !link.matches_relationship_filter {
+                continue;
+            }
+            match key.measure {
+                MostConnectedMeasure::ConnectedEntities => unreachable!(),
+                MostConnectedMeasure::LinkRecords => {
+                    *counts.entry(link.from).or_default() += 1;
+                    if link.to != link.from {
+                        *counts.entry(link.to).or_default() += 1;
+                    }
+                }
+                MostConnectedMeasure::IncomingLinks if link.directed => {
+                    *counts.entry(link.to).or_default() += 1;
+                }
+                MostConnectedMeasure::OutgoingLinks if link.directed => {
+                    *counts.entry(link.from).or_default() += 1;
+                }
+                MostConnectedMeasure::IncomingLinks | MostConnectedMeasure::OutgoingLinks => {}
+            }
+        }
+        counts
+    };
+    if cancel.load(Ordering::Acquire) {
+        return None;
+    }
+
+    let mut ranking = entities
+        .into_iter()
+        .filter_map(|(entity_id, entity_name)| {
+            let count = counts.get(&entity_id).copied().unwrap_or_default();
+            (count > 0).then(|| (entity_id, entity_name.to_lowercase(), entity_name, count))
+        })
+        .collect::<Vec<_>>();
+    ranking.sort_by(|left, right| right.3.cmp(&left.3).then_with(|| left.1.cmp(&right.1)));
+    ranking.truncate(10);
+    let ranking = ranking
+        .into_iter()
+        .map(
+            |(entity_id, _, entity_name, count)| MostConnectedRankingEntry {
+                entity_id,
+                entity_name,
+                count,
+            },
+        )
+        .collect();
+    Some(MostConnectedAnalysisCache {
+        key,
+        relationship_types,
+        ranking: Arc::new(ranking),
+    })
 }
 
 fn analysis_filter_visible_chars(pane_width: f32) -> usize {
@@ -30875,7 +31105,8 @@ impl eframe::App for App {
                             .id_salt("most_connected_section")
                             .default_open(true)
                             .show(ui, |ui| {
-                        let mut ranking_summary = self.most_connected_analysis();
+                        let (mut ranking_summary, mut ranking_pending) =
+                            self.most_connected_analysis_for_ui(ctx);
                         let relationship_types = Arc::clone(&ranking_summary.relationship_types);
                         let previous_measure = self.most_connected_measure;
                         let previous_relationship = self.most_connected_relationship.clone();
@@ -30981,18 +31212,19 @@ impl eframe::App for App {
                         if self.most_connected_measure != previous_measure
                             || self.most_connected_relationship != previous_relationship
                         {
-                            ranking_summary = self.most_connected_analysis();
+                            (ranking_summary, ranking_pending) =
+                                self.most_connected_analysis_for_ui(ctx);
                         }
                         let degrees = Arc::clone(&ranking_summary.ranking);
                         let mut requested_contact_map = None;
                         if degrees.is_empty() {
-                            ui.label(
-                                egui::RichText::new(
-                                    "No connected entities match this measure and relationship type.",
-                                )
-                                .small()
-                                .color(muted),
-                            );
+                            ui.label(egui::RichText::new(if ranking_pending {
+                                "Calculating top connected entities…"
+                            } else {
+                                "No connected entities match this measure and relationship type."
+                            })
+                            .small()
+                            .color(muted));
                         }
                         for (rank, entity) in degrees.iter().take(5).enumerate() {
                             ui.horizontal(|ui| {
@@ -53109,6 +53341,21 @@ mod tests {
                     tessellation_samples[variant_index].push(tessellation_elapsed);
                 }
             }
+            if sample == 0 {
+                for app in &mut apps {
+                    if let Some(worker) = app.most_connected_analysis_worker.take() {
+                        let result = worker
+                            .receiver
+                            .recv_timeout(std::time::Duration::from_secs(30))
+                            .expect(
+                                "large-chart Most connected worker completes for stable samples",
+                            );
+                        if result.cache.key == worker.key {
+                            app.most_connected_analysis_cache = Some(result.cache);
+                        }
+                    }
+                }
+            }
         }
 
         super::DISABLE_CHART_ROUTE_CULLING_FOR_BENCHMARK
@@ -54582,6 +54829,58 @@ mod tests {
         let cleared = app.most_connected_analysis();
         assert!(app.most_connected_relationship.is_none());
         assert!(cleared.key.relationship_filter.is_none());
+    }
+
+    #[test]
+    fn large_most_connected_analysis_shows_pending_then_applies_worker_result() {
+        let mut case = super::demo_case();
+        let first_link = case.links[0].clone();
+        case.links = vec![first_link.clone(); 20_000];
+        let mut app = App::automation_context(case, "/tmp/most-connected-worker.case.json");
+        app.page = super::WorkspacePage::Chart;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+
+        let pending_shapes =
+            render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(
+            find_headless_text_point(&pending_shapes, "Calculating top connected entities…")
+                .is_some(),
+            "large ranking work should disclose progress without blocking the chart frame"
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut time = 0.0;
+        loop {
+            time += 1.0 / 60.0;
+            let _ = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            if app.most_connected_analysis_worker.is_none() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Most connected worker completes within five seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let result = app
+            .most_connected_analysis_cache
+            .as_ref()
+            .expect("worker result applies to the active chart");
+        let expected = super::most_connected_counts(
+            &app.case,
+            super::MostConnectedMeasure::ConnectedEntities,
+            None,
+        );
+        for endpoint in [first_link.from, first_link.to] {
+            let entry = result
+                .ranking
+                .iter()
+                .find(|entry| entry.entity_id == endpoint)
+                .expect("both endpoints are in the top connected entities");
+            assert_eq!(entry.count, 1);
+            assert_eq!(expected.get(&endpoint), Some(&entry.count));
+        }
     }
 
     #[test]
