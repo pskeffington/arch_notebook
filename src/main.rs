@@ -3221,6 +3221,9 @@ struct App {
     chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Vec<usize>)>,
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
     most_connected_graph_revision: u64,
+    timeline_domain_cache: Option<(Uuid, u64, Option<(i64, i64)>)>,
+    timeline_event_cache: Option<(Uuid, u64, [u32; 4], Vec<TimelineEventBucket>)>,
+    timeline_active_entity_cache: Option<(Uuid, u64, (i64, i64), std::sync::Arc<HashSet<Uuid>>)>,
     chart_creation_options_cache: Option<ChartCreationOptionsCache>,
     theme_line_event_cache: Option<ThemeLineEventCache>,
     focused_route_cache: Option<FocusedRouteCache>,
@@ -3961,6 +3964,9 @@ impl Default for App {
             chart_entity_order_cache: None,
             most_connected_analysis_cache: None,
             most_connected_graph_revision: 0,
+            timeline_domain_cache: None,
+            timeline_event_cache: None,
+            timeline_active_entity_cache: None,
             chart_creation_options_cache: None,
             theme_line_event_cache: None,
             focused_route_cache: None,
@@ -5821,6 +5827,9 @@ impl App {
 
     fn invalidate_network_groups(&mut self) {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
+        self.timeline_domain_cache = None;
+        self.timeline_event_cache = None;
+        self.timeline_active_entity_cache = None;
         self.chart_creation_options_cache = None;
         self.theme_line_event_cache = None;
         self.focused_route_cache = None;
@@ -5841,6 +5850,65 @@ impl App {
         self.analysis_method_card = None;
         self.chart_focus_group = None;
         self.clear_path_result();
+    }
+
+    fn cached_timeline_domain(&mut self) -> Option<(i64, i64)> {
+        let key = (
+            self.case.active_chart_id,
+            self.most_connected_graph_revision,
+        );
+        if let Some((chart_id, revision, domain)) = self.timeline_domain_cache
+            && (chart_id, revision) == key
+        {
+            return domain;
+        }
+        let domain = timeline_date_domain(&self.case.links);
+        self.timeline_domain_cache = Some((key.0, key.1, domain));
+        domain
+    }
+
+    fn cached_timeline_buckets(
+        &mut self,
+        rect: egui::Rect,
+        selected: Option<usize>,
+    ) -> Vec<TimelineEventBucket> {
+        let rect_key = [
+            rect.min.x.to_bits(),
+            rect.min.y.to_bits(),
+            rect.width().to_bits(),
+            rect.height().to_bits(),
+        ];
+        let key = (
+            self.case.active_chart_id,
+            self.most_connected_graph_revision,
+            rect_key,
+        );
+        let mut buckets = if let Some((chart_id, revision, cached_rect, buckets)) =
+            self.timeline_event_cache.as_ref()
+            && (*chart_id, *revision, *cached_rect) == key
+        {
+            buckets.clone()
+        } else {
+            let buckets = timeline_event_buckets(&self.case.links, rect, None);
+            self.timeline_event_cache = Some((key.0, key.1, key.2, buckets.clone()));
+            buckets
+        };
+        let domain = self.cached_timeline_domain();
+        if let Some(index) = selected
+            && let Some(link) = self.case.links.get(index)
+            && let Some(domain) = domain
+            && let Some(date) = parse_iso_date_ordinal(&link.date)
+            && let Some(x) = timeline_date_x(Some(domain), rect, date)
+        {
+            let column = ((x - rect.left() - 25.0).round() as isize).max(0) as usize;
+            if let Some(bucket) = buckets.iter_mut().find(|bucket| {
+                ((bucket.point.x - rect.left() - 25.0).round() as isize).max(0) as usize == column
+            }) {
+                bucket.selected_index = Some(index);
+                bucket.selected_point = Some(egui::pos2(x, rect.center().y + 5.0));
+            }
+        }
+        buckets
     }
 
     fn cached_theme_line_events(&mut self) -> Arc<HashMap<Uuid, Vec<Uuid>>> {
@@ -6506,6 +6574,9 @@ impl App {
             chart_entity_order_cache: None,
             most_connected_analysis_cache: None,
             most_connected_graph_revision: 0,
+            timeline_domain_cache: None,
+            timeline_event_cache: None,
+            timeline_active_entity_cache: None,
             chart_creation_options_cache: None,
             theme_line_event_cache: None,
             focused_route_cache: None,
@@ -28289,7 +28360,7 @@ impl eframe::App for App {
                         let has_source_focus = self.sql_source_focus.is_some();
                         let has_group_focus = self.chart_focus_group.is_some();
                         let timeline_domain = if self.show_timeline || self.timeline_range.is_some() {
-                            timeline_date_domain(&self.case.links)
+                            self.cached_timeline_domain()
                         } else {
                             None
                         };
@@ -28304,19 +28375,23 @@ impl eframe::App for App {
                             self.timeline_range = None;
                         }
                         let timeline_range = self.timeline_range;
-                        let active_time_entities: HashSet<Uuid> = timeline_range
-                            .map(|(start, end)| {
-                                self.case
-                                    .links
-                                    .iter()
-                                    .filter(|link| {
-                                        parse_iso_date_ordinal(&link.date)
-                                            .is_some_and(|date| (start..=end).contains(&date))
-                                    })
-                                    .flat_map(|link| [link.from, link.to])
-                                    .collect()
-                            })
-                            .unwrap_or_default();
+                        let active_time_entities = if let Some((start, end)) = timeline_range {
+                            let key = (self.case.active_chart_id, self.most_connected_graph_revision, (start, end));
+                            if let Some((chart_id, revision, range, entities)) = self.timeline_active_entity_cache.as_ref()
+                                && (*chart_id, *revision, *range) == key
+                            {
+                                std::sync::Arc::clone(entities)
+                            } else {
+                                let entities: HashSet<Uuid> = self.case.links.iter()
+                                    .filter(|link| parse_iso_date_ordinal(&link.date).is_some_and(|date| (start..=end).contains(&date)))
+                                    .flat_map(|link| [link.from, link.to]).collect();
+                                let entities = std::sync::Arc::new(entities);
+                                self.timeline_active_entity_cache = Some((key.0, key.1, key.2, std::sync::Arc::clone(&entities)));
+                                entities
+                            }
+                        } else {
+                            std::sync::Arc::new(HashSet::new())
+                        };
                         let mut chart_attribute_styles = HashMap::new();
                         for label in self.case.labels.iter().filter(|label| label.is_legend) {
                             for entry in &label.legend_entries {
@@ -29334,11 +29409,20 @@ impl eframe::App for App {
                                 if clear_rect.contains(pos) {
                                     self.timeline_range = None;
                                 } else {
-                                    self.selected_link = timeline_event_positions(
-                                        &self.case.links,
+                                    self.selected_link = self.cached_timeline_buckets(
                                         timeline_rect,
+                                        self.selected_link,
                                     )
                                     .into_iter()
+                                    .flat_map(|bucket| {
+                                        let mut candidates = vec![(bucket.index, bucket.point)];
+                                        if let (Some(index), Some(point)) =
+                                            (bucket.selected_index, bucket.selected_point)
+                                        {
+                                            candidates.push((index, point));
+                                        }
+                                        candidates
+                                    })
                                     .map(|(index, point)| (index, point.distance(pos)))
                                     .min_by(|a, b| a.1.total_cmp(&b.1))
                                     .filter(|(_, distance)| *distance < 24.0)
@@ -29791,7 +29875,7 @@ impl eframe::App for App {
                             p.rect_stroke(clear_rect, 3.0, egui::Stroke::new(0.8_f32, egui::Color32::from_rgb(57, 83, 98)), egui::StrokeKind::Inside);
                             p.text(clear_rect.center(), egui::Align2::CENTER_CENTER, "CLEAR RANGE", egui::FontId::proportional(7.0), if self.timeline_range.is_some() { cyan } else { muted });
                             let y=tr.center().y+5.0;p.line_segment([egui::pos2(tr.left()+25.0,y),egui::pos2(tr.right()-25.0,y)],(1.0,muted));
-                            let timeline_events = timeline_event_positions(&self.case.links,tr);
+                            let timeline_events = self.cached_timeline_buckets(tr, self.selected_link);
                             if let Some((first, last)) =
                                 timeline_date_bounds(&self.case.links, timeline_domain)
                             {
@@ -29800,7 +29884,51 @@ impl eframe::App for App {
                             } else {
                                 p.text(egui::pos2(tr.left()+25.0,tr.bottom()-6.0),egui::Align2::LEFT_BOTTOM,"Approximate order · records without valid ISO dates",egui::FontId::proportional(8.0),muted);
                             }
-                            for (index,point) in timeline_events {let l=&self.case.links[index];let event_color=if self.selected_link==Some(index){cyan}else if l.confidence==1{egui::Color32::from_rgb(223,137,105)}else{egui::Color32::from_rgb(236,174,83)};p.circle_filled(point,5.0,event_color);if self.selected_link==Some(index){p.text(point-egui::vec2(0.0,7.0),egui::Align2::CENTER_BOTTOM,format!("{} · {}",l.date,l.label),egui::FontId::proportional(8.0),egui::Color32::WHITE);}}
+                            for bucket in timeline_events {
+                                let index = bucket.index;
+                                let link = &self.case.links[index];
+                                let event_color = if self.selected_link == Some(index) {
+                                    cyan
+                                } else if link.confidence == 1 {
+                                    egui::Color32::from_rgb(223, 137, 105)
+                                } else {
+                                    egui::Color32::from_rgb(236, 174, 83)
+                                };
+                                let radius = 3.0 + (bucket.count as f32).ln_1p().min(3.0);
+                                p.circle_filled(bucket.point, radius, event_color);
+                                if bucket.count > 1 {
+                                    p.text(
+                                        bucket.point + egui::vec2(0.0, radius + 2.0),
+                                        egui::Align2::CENTER_TOP,
+                                        bucket.count.to_string(),
+                                        egui::FontId::proportional(7.0),
+                                        muted,
+                                    );
+                                }
+                                if self.selected_link == Some(index) {
+                                    p.text(
+                                        bucket.point - egui::vec2(0.0, 7.0),
+                                        egui::Align2::CENTER_BOTTOM,
+                                        format!("{} · {}", link.date, link.label),
+                                        egui::FontId::proportional(8.0),
+                                        egui::Color32::WHITE,
+                                    );
+                                }
+                                if let (Some(selected_index), Some(selected_point)) =
+                                    (bucket.selected_index, bucket.selected_point)
+                                    && selected_index != index
+                                {
+                                    p.circle_filled(selected_point, 5.0, cyan);
+                                    let selected_link = &self.case.links[selected_index];
+                                    p.text(
+                                        selected_point - egui::vec2(0.0, 7.0),
+                                        egui::Align2::CENTER_BOTTOM,
+                                        format!("{} · {}", selected_link.date, selected_link.label),
+                                        egui::FontId::proportional(8.0),
+                                        egui::Color32::WHITE,
+                                    );
+                                }
+                            }
                             if let Some(index) = self.selected_link
                                 && let Some(link) = self.case.links.get(index)
                             {
@@ -35635,7 +35763,20 @@ fn parse_iso_date_ordinal(value: &str) -> Option<i64> {
     Some(era * 146_097 + day_of_era)
 }
 
-fn timeline_event_positions(links: &[Link], rect: egui::Rect) -> Vec<(usize, egui::Pos2)> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TimelineEventBucket {
+    index: usize,
+    point: egui::Pos2,
+    count: usize,
+    selected_index: Option<usize>,
+    selected_point: Option<egui::Pos2>,
+}
+
+fn timeline_event_buckets(
+    links: &[Link],
+    rect: egui::Rect,
+    selected: Option<usize>,
+) -> Vec<TimelineEventBucket> {
     let mut events: Vec<usize> = (0..links.len()).collect();
     events.sort_by(|a, b| links[*a].date.cmp(&links[*b].date));
     let ordinals: Vec<Option<i64>> = events
@@ -35646,40 +35787,48 @@ fn timeline_event_positions(links: &[Link], rect: egui::Rect) -> Vec<(usize, egu
     let earliest = ordinals.iter().flatten().copied().min();
     let latest = ordinals.iter().flatten().copied().max();
     let proportional = all_dated && earliest.zip(latest).is_some();
-    let fallback_denominator = events.len().saturating_sub(1).max(1) as f32;
-    let mut same_day_occurrences: HashMap<Option<i64>, usize> = HashMap::new();
-    events
-        .into_iter()
-        .enumerate()
-        .map(|(rank, index)| {
-            let x = if proportional {
-                let date = ordinals[rank].unwrap();
-                let (first, last) = earliest.zip(latest).unwrap();
-                if first == last {
-                    rect.center().x
-                } else {
-                    rect.left()
-                        + 25.0
-                        + (date - first) as f32 / (last - first) as f32 * (rect.width() - 50.0)
-                }
+    let denominator = events.len().saturating_sub(1).max(1) as f32;
+    let x_for = |rank: usize| {
+        if proportional {
+            let date = ordinals[rank].unwrap();
+            let (first, last) = earliest.zip(latest).unwrap();
+            if first == last {
+                rect.center().x
             } else {
-                rect.left() + 25.0 + rank as f32 * (rect.width() - 50.0) / fallback_denominator
-            };
-            let occurrence_key = if proportional {
-                ordinals[rank]
-            } else {
-                Some(rank as i64)
-            };
-            let occurrence = same_day_occurrences.entry(occurrence_key).or_insert(0);
-            let lane = *occurrence;
-            *occurrence += 1;
-            let lane = if proportional { lane } else { 0 };
-            let lane_step =
-                6.0_f32.min((rect.bottom() - rect.center().y - 21.0).max(2.0) / lane.max(1) as f32);
-            let y = rect.center().y + 5.0 + lane as f32 * lane_step;
-            (index, egui::pos2(x, y))
-        })
-        .collect()
+                rect.left()
+                    + 25.0
+                    + (date - first) as f32 / (last - first) as f32 * (rect.width() - 50.0)
+            }
+        } else {
+            // Preserve approximate ordering if the corpus contains undated records.
+            rect.left() + 25.0 + rank as f32 * (rect.width() - 50.0) / denominator
+        }
+    };
+    let max_columns = (rect.width() - 50.0).floor().max(1.0) as usize;
+    let mut buckets: Vec<TimelineEventBucket> = Vec::with_capacity(max_columns.min(events.len()));
+    for (rank, index) in events.into_iter().enumerate() {
+        let x = x_for(rank);
+        let column = ((x - rect.left() - 25.0).round() as isize).max(0) as usize;
+        let point = egui::pos2(x, rect.center().y + 5.0);
+        if let Some(bucket) = buckets.last_mut().filter(|bucket| {
+            ((bucket.point.x - rect.left() - 25.0).round() as isize).max(0) as usize == column
+        }) {
+            bucket.count += 1;
+            if selected == Some(index) {
+                bucket.selected_index = Some(index);
+                bucket.selected_point = Some(point);
+            }
+        } else {
+            buckets.push(TimelineEventBucket {
+                index,
+                point,
+                count: 1,
+                selected_index: (selected == Some(index)).then_some(index),
+                selected_point: (selected == Some(index)).then_some(point),
+            });
+        }
+    }
+    buckets
 }
 
 fn timeline_date_domain(links: &[Link]) -> Option<(i64, i64)> {
@@ -52769,6 +52918,16 @@ mod tests {
         let contents = std::fs::read_to_string(&case_path).expect("read benchmark case");
         let show_all_labels = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_SHOW_ALL_LABELS")
             .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+        let show_timeline = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_SHOW_TIMELINE")
+            .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+        let use_timeline_range = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_TIMELINE_RANGE")
+            .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+        let benchmark_timeline_range = use_timeline_range.then(|| {
+            (
+                super::parse_iso_date_ordinal("2021-01-01").unwrap(),
+                super::parse_iso_date_ordinal("2024-12-31").unwrap(),
+            )
+        });
         let dataset_label = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL")
             .unwrap_or_else(|_| "unspecified chart fixture".into());
         let focus_mode = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_FOCUS_MODE")
@@ -52791,6 +52950,8 @@ mod tests {
             let mut app = App::automation_context(case, &case_path);
             app.page = super::WorkspacePage::Chart;
             app.show_all_relationship_labels = show_all_labels;
+            app.show_timeline = show_timeline || use_timeline_range;
+            app.timeline_range = benchmark_timeline_range;
             if focus_mode == "all-entities-group" {
                 app.chart_focus_group =
                     Some(app.case.entities.iter().map(|entity| entity.id).collect());
@@ -52913,6 +53074,8 @@ mod tests {
                     "relationship_records": apps[variant_index].case.links.len(),
                     "labels": apps[variant_index].case.labels.len(),
                     "show_all_relationship_labels": apps[variant_index].show_all_relationship_labels,
+                    "show_timeline": apps[variant_index].show_timeline,
+                    "timeline_range": apps[variant_index].timeline_range,
                     "analysis_sections_collapsed": collapse_analysis_sections,
                     "focus_mode": focus_mode,
                     "warmup_runs": warmup_runs,
@@ -53028,6 +53191,8 @@ mod tests {
                 "fixture_path": case_path,
                 "fixture_sha256": super::sha256_hex(contents.as_bytes()),
                 "dataset_label": dataset_label,
+                "timeline_range": benchmark_timeline_range,
+                "show_timeline": show_timeline || use_timeline_range,
                 "viewport_points": { "width": 1440, "height": 900 },
                 "pan_points": serde_json::from_str::<CaseFile>(&contents)
                     .map(|case| case.active_chart_pan)
@@ -56283,6 +56448,39 @@ mod tests {
         assert_eq!(super::timeline_date_domain(&[]), None);
         assert_eq!(super::timeline_date_x(None, rect, first), None);
         assert_eq!(super::timeline_date_at_x(None, rect, first_x), None);
+    }
+
+    #[test]
+    fn timeline_event_buckets_bound_100k_records_and_conserve_counts() {
+        let mut links = super::demo_case().links;
+        let template = links[0].clone();
+        links.clear();
+        for index in 0..100_000 {
+            let mut link = template.clone();
+            link.date = format!("2024-{:02}-{:02}", index % 12 + 1, index % 28 + 1);
+            links.push(link);
+        }
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 105.0));
+        let selected = 54_321;
+        let buckets = super::timeline_event_buckets(&links, rect, Some(selected));
+        assert!(
+            buckets.len() <= 450,
+            "{} buckets for 450 pixel columns",
+            buckets.len()
+        );
+        assert_eq!(
+            buckets.iter().map(|bucket| bucket.count).sum::<usize>(),
+            links.len()
+        );
+        assert!(
+            buckets
+                .iter()
+                .any(|bucket| bucket.selected_index == Some(selected))
+        );
+        assert_eq!(
+            buckets,
+            super::timeline_event_buckets(&links, rect, Some(selected))
+        );
     }
 
     #[test]
