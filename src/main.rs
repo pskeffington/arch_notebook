@@ -28128,6 +28128,7 @@ impl eframe::App for App {
                             self.case.links.len(),
                             self.show_all_relationship_labels,
                         );
+                        let dense_node_detail_mode = dense_chart_mode && dense_chart_detail_mode;
                         let path_link_indices: HashSet<usize> = if self.path_result.is_empty() {
                             HashSet::new()
                         } else {
@@ -28335,7 +28336,7 @@ impl eframe::App for App {
                         }
                         let mut visible_relationship_count = 0;
                         let dense_node_overview = dense_node_mode
-                            && !dense_chart_detail_mode
+                            && !dense_node_detail_mode
                             && chart_zoom < 1.5
                             && self.selected.is_none()
                             && self.selected_entities.is_empty()
@@ -28357,7 +28358,7 @@ impl eframe::App for App {
                         } else {
                             HashMap::new()
                         };
-                        if dense_node_mode && !dense_chart_detail_mode {
+                        if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if dense_node_overview {
                                 let visible_entities = dense_entity_markers.len();
                                 let visible_marks = dense_entity_markers
@@ -28804,7 +28805,7 @@ impl eframe::App for App {
                             let item_border=if dimmed{egui::Color32::from_rgb(35,48,56)}else{fill};
                             let border=if drawing_source{egui::Color32::from_rgb(236,174,83)}else if picked{cyan}else if on_path{egui::Color32::from_rgb(236,174,83)}else if in_group{egui::Color32::from_rgb(161,132,218)}else if in_source{egui::Color32::from_rgb(91,190,178)}else if dimmed{egui::Color32::from_rgb(35,48,56)}else{fill};
                             let compact_node = dense_node_mode
-                                && !dense_chart_detail_mode
+                                && !dense_node_detail_mode
                                 && !picked
                                 && !drawing_source
                                 && !selected_link_entities.contains(&e.id)
@@ -54421,6 +54422,7 @@ mod tests {
 
         let mut app = App::automation_context(case, "/tmp/large-entity-chart.case.json");
         app.page = super::WorkspacePage::Chart;
+        app.show_all_relationship_labels = true;
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let overview = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
