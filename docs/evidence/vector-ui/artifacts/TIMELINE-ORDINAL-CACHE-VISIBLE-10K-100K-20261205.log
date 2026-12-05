@@ -1,0 +1,122 @@
+
+running 1 test
+test tests::benchmark_headless_chart_ui_and_tessellation_cpu ... {
+  "benchmark": "headless_chart_ui_and_egui_tessellation_cpu",
+  "culling_order": [
+    true,
+    false
+  ],
+  "dataset_label": "Synthetic 10k/100k visible timeline ordinal cache",
+  "fixture_path": "/tmp/arch-notebook-timeline-final.json",
+  "fixture_sha256": "2a7748cc80c302a4d0b372479e768484758ac52448fd7c5dc18e4e7a8bc9b273",
+  "pan_points": [
+    0.0,
+    0.0
+  ],
+  "picking_probe": {
+    "nearby_routes_for_pointer": 2,
+    "outcome": "Only currently rendered route indices are considered and the selected test route resolves",
+    "pick_scan": {
+      "max_ns": 16694,
+      "mean_ns": 10370,
+      "median_ns": 10128,
+      "min_ns": 10072,
+      "p95_ns": 10619,
+      "samples": 30
+    },
+    "repeated_pick_samples": 30,
+    "selected_test_route_index": 0,
+    "status": "PASS",
+    "visible_route_candidates": 96
+  },
+  "sample_order": "culling variants alternate order within each warmup and measurement pair",
+  "schema_version": 2,
+  "scope": "headless full-app egui frame build and egui CPU tessellation on the same input chart, viewport, zoom, and pan; opt-in show-all-labels and whole-chart-group-focus modes exercise dense overview bounds; focused records are prioritized within the zoom-sized route sample; both culling variants have identical dense draw output because the sample is selected before that toggle; excludes GPU, compositor, presentation, input-to-display latency, and FPS",
+  "show_timeline": true,
+  "timeline_range": null,
+  "variants": [
+    {
+      "analysis_sections_collapsed": false,
+      "culling_enabled": true,
+      "draw_output": {
+        "clipped_shapes": 7553,
+        "mesh_indices": 67830,
+        "mesh_vertices": 39260,
+        "tessellated_primitives": 13
+      },
+      "entities": 10000,
+      "first_frame_update_ns": 73200559,
+      "focus_mode": "none",
+      "iterations": 30,
+      "labels": 0,
+      "relationship_records": 100000,
+      "show_all_relationship_labels": false,
+      "show_timeline": true,
+      "timeline_range": null,
+      "timings": {
+        "app_update_frame_build": {
+          "max_ns": 7340809,
+          "mean_ns": 6718647,
+          "median_ns": 6792891,
+          "min_ns": 5367306,
+          "p95_ns": 7278251,
+          "samples": 30
+        },
+        "egui_cpu_tessellation": {
+          "max_ns": 819184,
+          "mean_ns": 507969,
+          "median_ns": 458984,
+          "min_ns": 446209,
+          "p95_ns": 803305,
+          "samples": 30
+        }
+      },
+      "warmup_runs": 5
+    },
+    {
+      "analysis_sections_collapsed": false,
+      "culling_enabled": false,
+      "draw_output": {
+        "clipped_shapes": 7634,
+        "mesh_indices": 67830,
+        "mesh_vertices": 39260,
+        "tessellated_primitives": 13
+      },
+      "entities": 10000,
+      "first_frame_update_ns": 66228457,
+      "focus_mode": "none",
+      "iterations": 30,
+      "labels": 0,
+      "relationship_records": 100000,
+      "show_all_relationship_labels": false,
+      "show_timeline": true,
+      "timeline_range": null,
+      "timings": {
+        "app_update_frame_build": {
+          "max_ns": 8299815,
+          "mean_ns": 6756867,
+          "median_ns": 6657698,
+          "min_ns": 5021205,
+          "p95_ns": 7923539,
+          "samples": 30
+        },
+        "egui_cpu_tessellation": {
+          "max_ns": 801745,
+          "mean_ns": 518703,
+          "median_ns": 463515,
+          "min_ns": 449570,
+          "p95_ns": 740929,
+          "samples": 30
+        }
+      },
+      "warmup_runs": 5
+    }
+  ],
+  "viewport_points": {
+    "height": 900,
+    "width": 1440
+  }
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 162 filtered out; finished in 1.41s
