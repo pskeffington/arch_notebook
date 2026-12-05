@@ -28341,15 +28341,20 @@ impl eframe::App for App {
                             coordinates,
                             &visible_link_indices,
                         );
-                        let hovered_entity_id = response.hover_pos().and_then(|pointer| {
-                            chart_entity_at_position_with_mode(
-                                &self.case.entities,
-                                &entity_positions,
-                                pointer,
-                                chart_zoom,
-                                dense_chart_mode && !dense_chart_detail_mode,
-                            )
-                        });
+                        let hovered_entity_id = response
+                            .hover_pos()
+                            .filter(|pointer| {
+                                !self.show_timeline || pointer.y < rect.bottom() - 105.0
+                            })
+                            .and_then(|pointer| {
+                                chart_entity_at_position_with_mode(
+                                    &self.case.entities,
+                                    &entity_positions,
+                                    pointer,
+                                    chart_zoom,
+                                    dense_chart_mode && !dense_chart_detail_mode,
+                                )
+                            });
                         if let Some(entity_id) = hovered_entity_id
                             && let Some(entity) = self
                                 .case
@@ -29856,7 +29861,28 @@ impl eframe::App for App {
                                 egui::vec2(92.0, 18.0),
                             );
                             let range_label = self.timeline_range.and_then(|(start, end)| {
-                                Some((timeline_date_text(&self.case.links, start)?, timeline_date_text(&self.case.links, end)?))
+                                Some(format!(
+                                    "TIME FILTER · {} → {}",
+                                    timeline_date_text(&self.case.links, start)?,
+                                    timeline_date_text(&self.case.links, end)?
+                                ))
+                            });
+                            let timeline_events = self.cached_timeline_buckets(tr, self.selected_link);
+                            let hovered_timeline_bucket = ctx
+                                .input(|input| input.pointer.hover_pos())
+                                .filter(|point| tr.contains(*point))
+                                .and_then(|pointer| {
+                                    timeline_events
+                                        .iter()
+                                        .map(|bucket| (bucket, bucket.point.distance(pointer)))
+                                        .min_by(|left, right| left.1.total_cmp(&right.1))
+                                        .filter(|(_, distance)| *distance <= 12.0)
+                                        .map(|(bucket, _)| bucket)
+                                });
+                            let hover_summary = hovered_timeline_bucket.and_then(|bucket| {
+                                self.case.links.get(bucket.index).map(|link| {
+                                    timeline_bucket_hover_text(bucket, link)
+                                })
                             });
                             if let Some((start, end)) = self.timeline_range
                                 && let (Some(start_x), Some(end_x)) = (
@@ -29874,7 +29900,7 @@ impl eframe::App for App {
                             p.text(
                                 tr.left_top() + egui::vec2(112.0, 14.0),
                                 egui::Align2::LEFT_TOP,
-                                range_label.map(|(start, end)| format!("TIME FILTER · {start} → {end}")).unwrap_or_else(|| {
+                                range_label.unwrap_or_else(|| {
                                     if timeline_domain.is_some() {
                                         "DRAG ACROSS THE AXIS TO FILTER THE CHART".into()
                                     } else {
@@ -29887,10 +29913,18 @@ impl eframe::App for App {
                                 egui::FontId::proportional(8.0),
                                 muted,
                             );
+                            if let Some(summary) = hover_summary {
+                                p.text(
+                                    tr.left_top() + egui::vec2(112.0, 29.0),
+                                    egui::Align2::LEFT_TOP,
+                                    summary,
+                                    egui::FontId::proportional(7.0),
+                                    egui::Color32::WHITE,
+                                );
+                            }
                             p.rect_stroke(clear_rect, 3.0, egui::Stroke::new(0.8_f32, egui::Color32::from_rgb(57, 83, 98)), egui::StrokeKind::Inside);
                             p.text(clear_rect.center(), egui::Align2::CENTER_CENTER, "CLEAR RANGE", egui::FontId::proportional(7.0), if self.timeline_range.is_some() { cyan } else { muted });
                             let y=tr.center().y+5.0;p.line_segment([egui::pos2(tr.left()+25.0,y),egui::pos2(tr.right()-25.0,y)],(1.0,muted));
-                            let timeline_events = self.cached_timeline_buckets(tr, self.selected_link);
                             if let Some((first, last)) =
                                 timeline_date_bounds(&self.case.links, timeline_domain)
                             {
@@ -29911,15 +29945,6 @@ impl eframe::App for App {
                                 };
                                 let radius = 3.0 + (bucket.count as f32).ln_1p().min(3.0);
                                 p.circle_filled(bucket.point, radius, event_color);
-                                if bucket.count > 1 {
-                                    p.text(
-                                        bucket.point + egui::vec2(0.0, radius + 2.0),
-                                        egui::Align2::CENTER_TOP,
-                                        bucket.count.to_string(),
-                                        egui::FontId::proportional(7.0),
-                                        muted,
-                                    );
-                                }
                                 if self.selected_link == Some(index) {
                                     p.text(
                                         bucket.point - egui::vec2(0.0, 7.0),
@@ -35792,6 +35817,13 @@ struct TimelineDateCache {
     graph_revision: u64,
     domain: Option<(i64, i64)>,
     ordinals: std::sync::Arc<Vec<Option<i64>>>,
+}
+
+fn timeline_bucket_hover_text(bucket: &TimelineEventBucket, link: &Link) -> String {
+    format!(
+        "{} relationships in this timeline column · sample: {} · {} · click to select a record; open Connections to review the full set",
+        bucket.count, link.date, link.label
+    )
 }
 
 fn timeline_event_buckets(
@@ -56309,7 +56341,7 @@ mod tests {
             &context,
             &mut app,
             &mut frame,
-            1.0 / 60.0,
+            1.0,
             vec![
                 egui::Event::PointerMoved(drag_start),
                 primary_button(drag_start, true),
@@ -56319,7 +56351,7 @@ mod tests {
             &context,
             &mut app,
             &mut frame,
-            2.0 / 60.0,
+            1.0 + 1.0 / 60.0,
             vec![egui::Event::PointerMoved(drag_end)],
         );
         assert!(
@@ -56332,7 +56364,7 @@ mod tests {
             &context,
             &mut app,
             &mut frame,
-            3.0 / 60.0,
+            1.0 + 2.0 / 60.0,
             vec![primary_button(drag_end, false)],
         );
         let offscreen_relationship_labels = count_relationship_labels(&offscreen_shapes);
@@ -56504,6 +56536,83 @@ mod tests {
         assert_eq!(
             buckets,
             super::timeline_event_buckets(&links, &ordinals, rect, Some(selected), domain)
+        );
+    }
+
+    #[test]
+    fn timeline_bucket_hover_discloses_count_and_representative_record() {
+        let mut link = super::demo_case().links.remove(0);
+        link.date = "2024-02-29".into();
+        link.label = "CONTACTS".into();
+        let bucket = super::TimelineEventBucket {
+            index: 0,
+            point: egui::Pos2::ZERO,
+            count: 17,
+            selected_index: None,
+            selected_point: None,
+        };
+        assert_eq!(
+            super::timeline_bucket_hover_text(&bucket, &link),
+            "17 relationships in this timeline column · sample: 2024-02-29 · CONTACTS · click to select a record; open Connections to review the full set"
+        );
+    }
+
+    #[test]
+    fn headless_timeline_hover_reveals_aggregate_count_without_persistent_count_labels() {
+        let mut case = super::demo_case();
+        let template = case.links[0].clone();
+        case.links = vec![template; 100];
+        let mut app = App::automation_context(case, "/tmp/timeline-hover.case.json");
+        app.show_timeline = true;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let initial = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let heading_rect = find_headless_text_rect(&initial, "EVENT TIMELINE")
+            .expect("timeline heading is painted");
+        let timeline_color = egui::Color32::from_rgb(20, 32, 43);
+        let timeline_rect = initial
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Rect(shape)
+                    if shape.fill == timeline_color
+                        && shape.rect.contains(heading_rect.center()) =>
+                {
+                    Some(shape.rect)
+                }
+                _ => None,
+            })
+            .expect("timeline background is painted");
+        let bucket = app
+            .cached_timeline_buckets(timeline_rect, None)
+            .into_iter()
+            .next()
+            .expect("timeline bucket is available");
+        let hover_text = super::timeline_bucket_hover_text(&bucket, &app.case.links[bucket.index]);
+
+        let hovered = render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            1.0 / 60.0,
+            vec![egui::Event::PointerMoved(bucket.point)],
+        );
+        assert!(
+            find_headless_text_point(&hovered, &hover_text).is_some(),
+            "hovering an aggregate marker exposes its count and representative link; hovered texts: {:?}",
+            collect_headless_texts(&hovered)
+        );
+        assert!(
+            headless_text_clip_bounds(&initial, "100")
+                .iter()
+                .all(|(text_rect, _)| !timeline_rect.intersects(*text_rect)),
+            "aggregate counts are not painted persistently across dense timeline columns"
+        );
+        let mut time = 1.0;
+        click_headless_point(&context, &mut app, &mut frame, &mut time, bucket.point);
+        assert_eq!(
+            app.selected_link,
+            Some(bucket.index),
+            "clicking an aggregate marker still selects its representative record"
         );
     }
 
