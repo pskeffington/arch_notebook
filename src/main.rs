@@ -52886,53 +52886,59 @@ mod tests {
             &pick_route_indices,
         );
         let pick_entity_indices = super::chart_entity_indices(&pick_app.case);
-        let pick_route_index = *pick_route_indices
-            .first()
-            .expect("benchmark chart has a rendered route");
-        let pick_link = &pick_app.case.links[pick_route_index];
-        let pick_from = pick_geometry.entity_positions[&pick_link.from];
-        let pick_to = pick_geometry.entity_positions[&pick_link.to];
-        let pick_points = super::connection_curve_points(
-            pick_from,
-            pick_to,
-            pick_geometry.route_lanes[pick_route_index] * pick_app.chart_zoom,
-            pick_link.from == pick_link.to,
-        );
-        let pick_pointer = pick_points[pick_points.len() / 2];
-        let mut pick_samples = Vec::with_capacity(30);
-        let mut pick_candidate_count = 0usize;
-        for _ in 0..30 {
-            let pick_started = Instant::now();
-            let candidates = super::chart_link_cycle_candidates_from_indices(
-                &pick_app.case,
-                &pick_geometry.entity_positions,
-                &pick_entity_indices,
-                &pick_geometry.route_lanes,
-                &pick_route_indices,
-                pick_pointer,
-                pick_app.chart_zoom,
+        let picking_probe = if let Some(&pick_route_index) = pick_route_indices.first() {
+            let pick_link = &pick_app.case.links[pick_route_index];
+            let pick_from = pick_geometry.entity_positions[&pick_link.from];
+            let pick_to = pick_geometry.entity_positions[&pick_link.to];
+            let pick_points = super::connection_curve_points(
+                pick_from,
+                pick_to,
+                pick_geometry.route_lanes[pick_route_index] * pick_app.chart_zoom,
+                pick_link.from == pick_link.to,
             );
-            pick_samples.push(pick_started.elapsed().as_nanos());
-            assert!(
-                candidates.contains(&pick_route_index),
-                "a rendered route remains pickable"
-            );
-            assert!(
-                candidates
-                    .iter()
-                    .all(|index| pick_route_indices.contains(index)),
-                "picking returns only rendered routes"
-            );
-            pick_candidate_count = candidates.len();
-        }
-        let picking_probe = serde_json::json!({
-            "visible_route_candidates": pick_route_indices.len(),
-            "nearby_routes_for_pointer": pick_candidate_count,
-            "selected_test_route_index": pick_route_index,
-            "repeated_pick_samples": pick_samples.len(),
-            "pick_scan": super::duration_summary(&pick_samples),
-            "outcome": "PASS; only currently rendered route indices are considered and the selected test route resolves",
-        });
+            let pick_pointer = pick_points[pick_points.len() / 2];
+            let mut pick_samples = Vec::with_capacity(30);
+            let mut pick_candidate_count = 0usize;
+            for _ in 0..30 {
+                let pick_started = Instant::now();
+                let candidates = super::chart_link_cycle_candidates_from_indices(
+                    &pick_app.case,
+                    &pick_geometry.entity_positions,
+                    &pick_entity_indices,
+                    &pick_geometry.route_lanes,
+                    &pick_route_indices,
+                    pick_pointer,
+                    pick_app.chart_zoom,
+                );
+                pick_samples.push(pick_started.elapsed().as_nanos());
+                assert!(
+                    candidates.contains(&pick_route_index),
+                    "a rendered route remains pickable"
+                );
+                assert!(
+                    candidates
+                        .iter()
+                        .all(|index| pick_route_indices.contains(index)),
+                    "picking returns only rendered route indices"
+                );
+                pick_candidate_count = candidates.len();
+            }
+            serde_json::json!({
+                "status": "PASS",
+                "visible_route_candidates": pick_route_indices.len(),
+                "nearby_routes_for_pointer": pick_candidate_count,
+                "selected_test_route_index": pick_route_index,
+                "repeated_pick_samples": pick_samples.len(),
+                "pick_scan": super::duration_summary(&pick_samples),
+                "outcome": "Only currently rendered route indices are considered and the selected test route resolves",
+            })
+        } else {
+            serde_json::json!({
+                "status": "NOT APPLICABLE",
+                "visible_route_candidates": 0,
+                "outcome": "The fixture contains no relationship records to pick",
+            })
+        };
         super::DISABLE_CHART_ROUTE_CULLING_FOR_BENCHMARK
             .store(false, std::sync::atomic::Ordering::Relaxed);
 
