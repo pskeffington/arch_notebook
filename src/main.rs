@@ -3221,7 +3221,7 @@ struct App {
     chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Vec<usize>)>,
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
     most_connected_graph_revision: u64,
-    timeline_domain_cache: Option<(Uuid, u64, Option<(i64, i64)>)>,
+    timeline_domain_cache: Option<TimelineDateCache>,
     timeline_event_cache: Option<(Uuid, u64, [u32; 4], Vec<TimelineEventBucket>)>,
     timeline_active_entity_cache: Option<(Uuid, u64, (i64, i64), std::sync::Arc<HashSet<Uuid>>)>,
     chart_creation_options_cache: Option<ChartCreationOptionsCache>,
@@ -5852,19 +5852,33 @@ impl App {
         self.clear_path_result();
     }
 
-    fn cached_timeline_domain(&mut self) -> Option<(i64, i64)> {
+    fn cached_timeline_date_data(
+        &mut self,
+    ) -> (Option<(i64, i64)>, std::sync::Arc<Vec<Option<i64>>>) {
         let key = (
             self.case.active_chart_id,
             self.most_connected_graph_revision,
         );
-        if let Some((chart_id, revision, domain)) = self.timeline_domain_cache
-            && (chart_id, revision) == key
+        if let Some(cache) = self.timeline_domain_cache.as_ref()
+            && (cache.chart_id, cache.graph_revision) == key
         {
-            return domain;
+            return (cache.domain, std::sync::Arc::clone(&cache.ordinals));
         }
-        let domain = timeline_date_domain(&self.case.links);
-        self.timeline_domain_cache = Some((key.0, key.1, domain));
-        domain
+        let ordinals = std::sync::Arc::new(
+            self.case
+                .links
+                .iter()
+                .map(|link| parse_iso_date_ordinal(&link.date))
+                .collect::<Vec<_>>(),
+        );
+        let domain = timeline_ordinal_domain(&ordinals);
+        self.timeline_domain_cache = Some(TimelineDateCache {
+            chart_id: key.0,
+            graph_revision: key.1,
+            domain,
+            ordinals: std::sync::Arc::clone(&ordinals),
+        });
+        (domain, ordinals)
     }
 
     fn cached_timeline_buckets(
@@ -5872,6 +5886,7 @@ impl App {
         rect: egui::Rect,
         selected: Option<usize>,
     ) -> Vec<TimelineEventBucket> {
+        let (domain, ordinals) = self.cached_timeline_date_data();
         let rect_key = [
             rect.min.x.to_bits(),
             rect.min.y.to_bits(),
@@ -5889,15 +5904,14 @@ impl App {
         {
             buckets.clone()
         } else {
-            let buckets = timeline_event_buckets(&self.case.links, rect, None);
+            let buckets = timeline_event_buckets(&self.case.links, &ordinals, rect, None, domain);
             self.timeline_event_cache = Some((key.0, key.1, key.2, buckets.clone()));
             buckets
         };
-        let domain = self.cached_timeline_domain();
         if let Some(index) = selected
-            && let Some(link) = self.case.links.get(index)
+            && self.case.links.get(index).is_some()
             && let Some(domain) = domain
-            && let Some(date) = parse_iso_date_ordinal(&link.date)
+            && let Some(date) = ordinals.get(index).copied().flatten()
             && let Some(x) = timeline_date_x(Some(domain), rect, date)
         {
             let column = ((x - rect.left() - 25.0).round() as isize).max(0) as usize;
@@ -28359,10 +28373,10 @@ impl eframe::App for App {
                             .unwrap_or_default();
                         let has_source_focus = self.sql_source_focus.is_some();
                         let has_group_focus = self.chart_focus_group.is_some();
-                        let timeline_domain = if self.show_timeline || self.timeline_range.is_some() {
-                            self.cached_timeline_domain()
+                        let (timeline_domain, timeline_ordinals) = if self.show_timeline || self.timeline_range.is_some() {
+                            self.cached_timeline_date_data()
                         } else {
-                            None
+                            (None, std::sync::Arc::new(Vec::new()))
                         };
                         if let Some((first, last)) = timeline_domain {
                             if let Some((start, end)) = self.timeline_range {
@@ -28383,8 +28397,9 @@ impl eframe::App for App {
                                 std::sync::Arc::clone(entities)
                             } else {
                                 let entities: HashSet<Uuid> = self.case.links.iter()
-                                    .filter(|link| parse_iso_date_ordinal(&link.date).is_some_and(|date| (start..=end).contains(&date)))
-                                    .flat_map(|link| [link.from, link.to]).collect();
+                                    .zip(timeline_ordinals.iter())
+                                    .filter(|(_, date)| date.is_some_and(|date| (start..=end).contains(&date)))
+                                    .flat_map(|(link, _)| [link.from, link.to]).collect();
                                 let entities = std::sync::Arc::new(entities);
                                 self.timeline_active_entity_cache = Some((key.0, key.1, key.2, std::sync::Arc::clone(&entities)));
                                 entities
@@ -35772,26 +35787,26 @@ struct TimelineEventBucket {
     selected_point: Option<egui::Pos2>,
 }
 
+struct TimelineDateCache {
+    chart_id: Uuid,
+    graph_revision: u64,
+    domain: Option<(i64, i64)>,
+    ordinals: std::sync::Arc<Vec<Option<i64>>>,
+}
+
 fn timeline_event_buckets(
     links: &[Link],
+    ordinals: &[Option<i64>],
     rect: egui::Rect,
     selected: Option<usize>,
+    domain: Option<(i64, i64)>,
 ) -> Vec<TimelineEventBucket> {
-    let mut events: Vec<usize> = (0..links.len()).collect();
-    events.sort_by(|a, b| links[*a].date.cmp(&links[*b].date));
-    let ordinals: Vec<Option<i64>> = events
-        .iter()
-        .map(|index| parse_iso_date_ordinal(&links[*index].date))
-        .collect();
-    let all_dated = !events.is_empty() && ordinals.iter().all(Option::is_some);
-    let earliest = ordinals.iter().flatten().copied().min();
-    let latest = ordinals.iter().flatten().copied().max();
-    let proportional = all_dated && earliest.zip(latest).is_some();
-    let denominator = events.len().saturating_sub(1).max(1) as f32;
-    let x_for = |rank: usize| {
-        if proportional {
-            let date = ordinals[rank].unwrap();
-            let (first, last) = earliest.zip(latest).unwrap();
+    let max_columns = (rect.width() - 50.0).floor().max(1.0) as usize;
+    let denominator = links.len().saturating_sub(1).max(1) as f32;
+    let mut columns: Vec<Option<TimelineEventBucket>> = vec![None; max_columns];
+    for (index, ordinal) in ordinals.iter().copied().enumerate().take(links.len()) {
+        let x = if let Some((first, last)) = domain {
+            let date = ordinal.unwrap_or(first);
             if first == last {
                 rect.center().x
             } else {
@@ -35800,26 +35815,20 @@ fn timeline_event_buckets(
                     + (date - first) as f32 / (last - first) as f32 * (rect.width() - 50.0)
             }
         } else {
-            // Preserve approximate ordering if the corpus contains undated records.
-            rect.left() + 25.0 + rank as f32 * (rect.width() - 50.0) / denominator
-        }
-    };
-    let max_columns = (rect.width() - 50.0).floor().max(1.0) as usize;
-    let mut buckets: Vec<TimelineEventBucket> = Vec::with_capacity(max_columns.min(events.len()));
-    for (rank, index) in events.into_iter().enumerate() {
-        let x = x_for(rank);
+            // Without a complete date domain, retain source order as the approximate timeline.
+            rect.left() + 25.0 + index as f32 * (rect.width() - 50.0) / denominator
+        };
         let column = ((x - rect.left() - 25.0).round() as isize).max(0) as usize;
         let point = egui::pos2(x, rect.center().y + 5.0);
-        if let Some(bucket) = buckets.last_mut().filter(|bucket| {
-            ((bucket.point.x - rect.left() - 25.0).round() as isize).max(0) as usize == column
-        }) {
+        let bucket = &mut columns[column.min(max_columns - 1)];
+        if let Some(bucket) = bucket {
             bucket.count += 1;
             if selected == Some(index) {
                 bucket.selected_index = Some(index);
                 bucket.selected_point = Some(point);
             }
         } else {
-            buckets.push(TimelineEventBucket {
+            *bucket = Some(TimelineEventBucket {
                 index,
                 point,
                 count: 1,
@@ -35828,11 +35837,19 @@ fn timeline_event_buckets(
             });
         }
     }
-    buckets
+    columns.into_iter().flatten().collect()
 }
 
 fn timeline_date_domain(links: &[Link]) -> Option<(i64, i64)> {
-    let mut ordinals = links.iter().map(|link| parse_iso_date_ordinal(&link.date));
+    let ordinals = links
+        .iter()
+        .map(|link| parse_iso_date_ordinal(&link.date))
+        .collect::<Vec<_>>();
+    timeline_ordinal_domain(&ordinals)
+}
+
+fn timeline_ordinal_domain(ordinals: &[Option<i64>]) -> Option<(i64, i64)> {
+    let mut ordinals = ordinals.iter().copied();
     let first = ordinals.next()??;
     ordinals.try_fold((first, first), |(min, max), ordinal| {
         let ordinal = ordinal?;
@@ -56462,7 +56479,13 @@ mod tests {
         }
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 105.0));
         let selected = 54_321;
-        let buckets = super::timeline_event_buckets(&links, rect, Some(selected));
+        let ordinals = links
+            .iter()
+            .map(|link| super::parse_iso_date_ordinal(&link.date))
+            .collect::<Vec<_>>();
+        let domain = super::timeline_ordinal_domain(&ordinals);
+        let buckets =
+            super::timeline_event_buckets(&links, &ordinals, rect, Some(selected), domain);
         assert!(
             buckets.len() <= 450,
             "{} buckets for 450 pixel columns",
@@ -56479,8 +56502,31 @@ mod tests {
         );
         assert_eq!(
             buckets,
-            super::timeline_event_buckets(&links, rect, Some(selected))
+            super::timeline_event_buckets(&links, &ordinals, rect, Some(selected), domain)
         );
+    }
+
+    #[test]
+    fn timeline_date_cache_reuses_ordinals_and_invalidates_after_graph_edits() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/timeline-date-cache.case.json");
+        app.case.links.truncate(2);
+        app.case.links[0].date = "2024-02-29".into();
+        app.case.links[1].date = "2025-01-03".into();
+        app.invalidate_network_groups();
+
+        let (first_domain, first_ordinals) = app.cached_timeline_date_data();
+        let (repeated_domain, repeated_ordinals) = app.cached_timeline_date_data();
+        assert_eq!(first_domain, repeated_domain);
+        assert!(std::sync::Arc::ptr_eq(&first_ordinals, &repeated_ordinals));
+
+        app.case.links[1].date = "2026-01-01".into();
+        app.invalidate_network_groups();
+        let (updated_domain, updated_ordinals) = app.cached_timeline_date_data();
+        assert_ne!(first_domain, updated_domain);
+        assert!(!std::sync::Arc::ptr_eq(&first_ordinals, &updated_ordinals));
     }
 
     #[test]
