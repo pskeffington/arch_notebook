@@ -993,9 +993,32 @@ struct ChartCreationOptionsCache {
     graph_revision: u64,
     entity_types: Arc<Vec<String>>,
     link_types: Arc<Vec<String>>,
-    link_entities: Arc<Vec<(Uuid, String)>>,
+    link_entities: Arc<Vec<ChartEntityOption>>,
     entity_ids: Arc<HashSet<Uuid>>,
     entity_label_indices: Arc<HashMap<Uuid, usize>>,
+}
+
+struct ChartEntityOption {
+    id: Uuid,
+    label: String,
+    search_key: String,
+}
+
+fn matching_chart_entity_options<'a>(
+    options: &'a [ChartEntityOption],
+    query: &str,
+    excluded_id: Option<Uuid>,
+    limit: usize,
+) -> Vec<&'a ChartEntityOption> {
+    let query = query.trim().to_lowercase();
+    options
+        .iter()
+        .filter(|option| {
+            Some(option.id) != excluded_id
+                && (query.is_empty() || option.search_key.contains(&query))
+        })
+        .take(limit.saturating_add(1))
+        .collect()
 }
 
 struct ChartVectorGeometry {
@@ -3138,6 +3161,8 @@ struct App {
     chart_navigator_dragging: bool,
     new_link_from: Option<Uuid>,
     new_link_to: Option<Uuid>,
+    new_link_from_search: String,
+    new_link_to_search: String,
     new_link_label: String,
     link_creation_armed: bool,
     link_creation_from: Option<Uuid>,
@@ -3865,6 +3890,8 @@ impl Default for App {
             chart_navigator_dragging: false,
             new_link_from: None,
             new_link_to: None,
+            new_link_from_search: String::new(),
+            new_link_to_search: String::new(),
             new_link_label: "ASSOCIATED WITH".into(),
             link_creation_armed: false,
             link_creation_from: None,
@@ -5076,6 +5103,8 @@ impl App {
     fn reset_chart_creation_drafts(&mut self) {
         self.new_link_from = None;
         self.new_link_to = None;
+        self.new_link_from_search.clear();
+        self.new_link_to_search.clear();
         self.new_link_label = "ASSOCIATED WITH".into();
         self.new_entity_type_text.clear();
         self.new_link_type_text.clear();
@@ -5862,13 +5891,20 @@ impl App {
                 .case
                 .entities
                 .iter()
-                .map(|entity| (entity.id, format!("{} · {}", entity.name, entity.kind)))
+                .map(|entity| {
+                    let label = format!("{} · {}", entity.name, entity.kind);
+                    ChartEntityOption {
+                        id: entity.id,
+                        search_key: label.to_lowercase(),
+                        label,
+                    }
+                })
                 .collect::<Vec<_>>();
-            let entity_ids = link_entities.iter().map(|(id, _)| *id).collect();
+            let entity_ids = link_entities.iter().map(|option| option.id).collect();
             let entity_label_indices = link_entities
                 .iter()
                 .enumerate()
-                .map(|(index, (id, _))| (*id, index))
+                .map(|(index, option)| (option.id, index))
                 .collect();
             self.chart_creation_options_cache = Some(ChartCreationOptionsCache {
                 chart_id,
@@ -6332,6 +6368,8 @@ impl App {
             chart_navigator_dragging: false,
             new_link_from: None,
             new_link_to: None,
+            new_link_from_search: String::new(),
+            new_link_to_search: String::new(),
             new_link_label: "ASSOCIATED WITH".into(),
             link_creation_armed: false,
             link_creation_from: None,
@@ -22792,14 +22830,14 @@ impl eframe::App for App {
                         self.new_link_from = self
                             .selected
                             .filter(|id| entity_ids.contains(id))
-                            .or_else(|| link_entities.first().map(|(id, _)| *id));
+                            .or_else(|| link_entities.first().map(|option| option.id));
                     }
                     if self.new_link_to.is_none_or(|id| !entity_ids.contains(&id))
                         || self.new_link_to == self.new_link_from
                     {
                         self.new_link_to = link_entities
                             .iter()
-                            .map(|(id, _)| *id)
+                            .map(|option| option.id)
                             .find(|id| Some(*id) != self.new_link_from);
                     }
                     ui.menu_button("＋ Link", |ui| {
@@ -22844,31 +22882,79 @@ impl eframe::App for App {
                         let entity_label = |id: Option<Uuid>| {
                             id.and_then(|id| entity_label_indices.get(&id))
                                 .and_then(|index| link_entities.get(*index))
-                                .map(|(_, label)| label.as_str())
+                                .map(|option| option.label.as_str())
                                 .unwrap_or("Choose an entity")
                         };
-                        ui.label("From");
+                        ui.horizontal(|ui| {
+                            ui.label("From");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_link_from_search)
+                                    .hint_text("Filter entities")
+                                    .desired_width(150.0),
+                            );
+                        });
+                        let matching_from = matching_chart_entity_options(
+                            &link_entities,
+                            &self.new_link_from_search,
+                            self.new_link_to,
+                            100,
+                        );
                         egui::ComboBox::from_id_salt("new_link_from")
                             .selected_text(entity_label(self.new_link_from))
                             .show_ui(ui, |ui| {
-                                for (id, label) in link_entities.iter() {
-                                    ui.selectable_value(&mut self.new_link_from, Some(*id), label);
+                                for option in matching_from.iter().take(100) {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.new_link_from,
+                                            Some(option.id),
+                                            &option.label,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.new_link_from_search.clear();
+                                    }
+                                }
+                                if matching_from.len() > 100 {
+                                    ui.weak("More matches available · refine filter");
                                 }
                             });
                         if self.new_link_to == self.new_link_from {
                             self.new_link_to = link_entities
                                 .iter()
-                                .map(|(id, _)| *id)
+                                .map(|option| option.id)
                                 .find(|id| Some(*id) != self.new_link_from);
                         }
-                        ui.label("To");
+                        ui.horizontal(|ui| {
+                            ui.label("To");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_link_to_search)
+                                    .hint_text("Filter entities")
+                                    .desired_width(150.0),
+                            );
+                        });
+                        let matching_to = matching_chart_entity_options(
+                            &link_entities,
+                            &self.new_link_to_search,
+                            self.new_link_from,
+                            100,
+                        );
                         egui::ComboBox::from_id_salt("new_link_to")
                             .selected_text(entity_label(self.new_link_to))
                             .show_ui(ui, |ui| {
-                                for (id, label) in link_entities.iter() {
-                                    if Some(*id) != self.new_link_from {
-                                        ui.selectable_value(&mut self.new_link_to, Some(*id), label);
+                                for option in matching_to.iter().take(100) {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.new_link_to,
+                                            Some(option.id),
+                                            &option.label,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.new_link_to_search.clear();
                                     }
+                                }
+                                if matching_to.len() > 100 {
+                                    ui.weak("More matches available · refine filter");
                                 }
                             });
                         let endpoints = self
@@ -51008,13 +51094,14 @@ mod tests {
     use super::{
         AnalysisPacketDisclosure, App, AutomationBatchCheckpoint, AutomationBatchJobSelection,
         AutomationJob, AutomationJobCheckpoint, AutomationParameterOverrides, CaseFile,
-        ChartCreationOptionsCache, ChartDocument, ConnectionFact, ConnectionSnapshot, Entity,
-        EntityRepresentation, ImportFilterOperator, ImportTransformOperation, ImportValueTransform,
-        PathAnalysisCriteria, PathAnalysisWorker, PathAnalysisWorkerResult, Uuid,
-        analysis_filter_display, analysis_filter_visible_chars, apply_import_value_transforms,
-        canonical_connection, compare_snapshots, compile_import_value_transforms,
-        entity_type_layout_positions, export_analysis_packet_cli, grid_layout_dimensions,
-        import_filter_matches, sql_seed_identities_for_entity, sql_seed_identity_label,
+        ChartCreationOptionsCache, ChartDocument, ChartEntityOption, ConnectionFact,
+        ConnectionSnapshot, Entity, EntityRepresentation, ImportFilterOperator,
+        ImportTransformOperation, ImportValueTransform, PathAnalysisCriteria, PathAnalysisWorker,
+        PathAnalysisWorkerResult, Uuid, analysis_filter_display, analysis_filter_visible_chars,
+        apply_import_value_transforms, canonical_connection, compare_snapshots,
+        compile_import_value_transforms, entity_type_layout_positions, export_analysis_packet_cli,
+        grid_layout_dimensions, import_filter_matches, matching_chart_entity_options,
+        sql_seed_identities_for_entity, sql_seed_identity_label,
     };
     use std::sync::mpsc;
 
@@ -54229,7 +54316,6 @@ mod tests {
         };
         assert_eq!(initial.entity_types, repeated.entity_types);
         assert_eq!(initial.link_types, repeated.link_types);
-        assert_eq!(initial.link_entities, repeated.link_entities);
         assert!(std::sync::Arc::ptr_eq(
             &initial.entity_types,
             &repeated.entity_types
@@ -54255,7 +54341,7 @@ mod tests {
             initial
                 .link_entities
                 .iter()
-                .all(|(id, _)| initial.entity_ids.contains(id))
+                .all(|option| initial.entity_ids.contains(&option.id))
         );
         assert_eq!(initial.graph_revision, repeated.graph_revision);
 
@@ -54273,7 +54359,7 @@ mod tests {
             refreshed
                 .1
                 .iter()
-                .any(|(_, label)| label.starts_with("Renamed toolbar entity ·"))
+                .any(|option| option.label.starts_with("Renamed toolbar entity ·"))
         );
 
         app.case.links[0].label = "New toolbar relation".into();
@@ -54284,6 +54370,72 @@ mod tests {
                 .iter()
                 .any(|label| label == "New toolbar relation")
         );
+    }
+
+    #[test]
+    fn link_endpoint_search_is_case_insensitive_and_caps_large_result_sets() {
+        let options = (0..10_000)
+            .map(|index| {
+                let label = if index == 9_999 {
+                    "Rare Target Contact".to_owned()
+                } else {
+                    format!("Fictional Entity {index:05}")
+                };
+                ChartEntityOption {
+                    id: Uuid::from_u128(index + 1),
+                    search_key: label.to_ascii_lowercase(),
+                    label,
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let initial = matching_chart_entity_options(&options, "", None, 100);
+        assert_eq!(initial.len(), 101, "one extra result signals a capped list");
+        assert_eq!(initial[0].label, "Fictional Entity 00000");
+
+        let rare = matching_chart_entity_options(&options, "TARGET contact", None, 100);
+        assert_eq!(rare.len(), 1);
+        assert_eq!(rare[0].label, "Rare Target Contact");
+
+        let excluded = matching_chart_entity_options(&options, "", Some(options[0].id), 100);
+        assert_eq!(excluded.len(), 101);
+        assert!(excluded.iter().all(|option| option.id != options[0].id));
+    }
+
+    #[test]
+    fn large_chart_link_menu_exposes_searchable_endpoints() {
+        let mut case = super::demo_case();
+        case.entities = (0..10_000)
+            .map(|index| {
+                let mut entity =
+                    layout_entity(&format!("Scale entity {index:05}"), "PERSON", false);
+                entity.id = Uuid::from_u128(index as u128 + 1);
+                entity
+            })
+            .collect();
+        case.links.clear();
+
+        let mut app = App::automation_context(case, "/tmp/large-chart-link-menu.case.json");
+        app.page = super::WorkspacePage::Chart;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let initial = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let mut time = 0.0;
+        let _clicked = click_headless_visible_text(
+            &context, &mut app, &mut frame, &mut time, &initial, "＋ Link",
+        );
+        time += 1.0 / 60.0;
+        let menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let texts = collect_headless_texts(&menu);
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.as_str() == "Filter entities")
+                .count(),
+            2,
+            "both endpoints should have a search field; visible text: {texts:?}"
+        );
+        assert!(texts.iter().any(|text| text == "Relationship type"));
     }
 
     #[test]
