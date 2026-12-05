@@ -28214,14 +28214,19 @@ impl eframe::App for App {
                             .unwrap_or_default();
                         let has_source_focus = self.sql_source_focus.is_some();
                         let has_group_focus = self.chart_focus_group.is_some();
-                        if let Some((first, last)) = timeline_date_domain(&self.case.links) {
+                        let timeline_domain = if self.show_timeline || self.timeline_range.is_some() {
+                            timeline_date_domain(&self.case.links)
+                        } else {
+                            None
+                        };
+                        if let Some((first, last)) = timeline_domain {
                             if let Some((start, end)) = self.timeline_range {
                                 self.timeline_range = Some((start.max(first), end.min(last)));
                                 if self.timeline_range.is_some_and(|(start, end)| start > end) {
                                     self.timeline_range = None;
                                 }
                             }
-                        } else {
+                        } else if self.timeline_range.is_some() {
                             self.timeline_range = None;
                         }
                         let timeline_range = self.timeline_range;
@@ -29486,7 +29491,7 @@ impl eframe::App for App {
                                     && !clear_rect.contains(pos)
                                 {
                                     self.timeline_brush_anchor = timeline_date_at_x(
-                                        &self.case.links,
+                                        timeline_domain,
                                         timeline_rect,
                                         pos.x,
                                     );
@@ -29590,7 +29595,7 @@ impl eframe::App for App {
                                         egui::vec2(rect.width(), 105.0),
                                     );
                                     if let Some(day) = timeline_date_at_x(
-                                        &self.case.links,
+                                        timeline_domain,
                                         timeline_rect,
                                         pos.x,
                                     ) {
@@ -29683,8 +29688,8 @@ impl eframe::App for App {
                             });
                             if let Some((start, end)) = self.timeline_range
                                 && let (Some(start_x), Some(end_x)) = (
-                                    timeline_date_x(&self.case.links, tr, start),
-                                    timeline_date_x(&self.case.links, tr, end),
+                                    timeline_date_x(timeline_domain, tr, start),
+                                    timeline_date_x(timeline_domain, tr, end),
                                 )
                             {
                                 let band = egui::Rect::from_min_max(
@@ -29698,7 +29703,7 @@ impl eframe::App for App {
                                 tr.left_top() + egui::vec2(112.0, 14.0),
                                 egui::Align2::LEFT_TOP,
                                 range_label.map(|(start, end)| format!("TIME FILTER · {start} → {end}")).unwrap_or_else(|| {
-                                    if timeline_date_domain(&self.case.links).is_some() {
+                                    if timeline_domain.is_some() {
                                         "DRAG ACROSS THE AXIS TO FILTER THE CHART".into()
                                     } else {
                                         format!(
@@ -29714,9 +29719,8 @@ impl eframe::App for App {
                             p.text(clear_rect.center(), egui::Align2::CENTER_CENTER, "CLEAR RANGE", egui::FontId::proportional(7.0), if self.timeline_range.is_some() { cyan } else { muted });
                             let y=tr.center().y+5.0;p.line_segment([egui::pos2(tr.left()+25.0,y),egui::pos2(tr.right()-25.0,y)],(1.0,muted));
                             let timeline_events = timeline_event_positions(&self.case.links,tr);
-                            if timeline_date_domain(&self.case.links).is_some()
-                                && let Some((first, last)) =
-                                    timeline_date_bounds(&self.case.links)
+                            if let Some((first, last)) =
+                                timeline_date_bounds(&self.case.links, timeline_domain)
                             {
                                 p.text(egui::pos2(tr.left()+25.0,tr.bottom()-6.0),egui::Align2::LEFT_BOTTOM,first,egui::FontId::proportional(8.0),muted);
                                 p.text(egui::pos2(tr.right()-25.0,tr.bottom()-6.0),egui::Align2::RIGHT_BOTTOM,last,egui::FontId::proportional(8.0),muted);
@@ -35606,15 +35610,16 @@ fn timeline_event_positions(links: &[Link], rect: egui::Rect) -> Vec<(usize, egu
 }
 
 fn timeline_date_domain(links: &[Link]) -> Option<(i64, i64)> {
-    let ordinals: Vec<i64> = links
-        .iter()
-        .map(|link| parse_iso_date_ordinal(&link.date))
-        .collect::<Option<_>>()?;
-    Some((*ordinals.iter().min()?, *ordinals.iter().max()?))
+    let mut ordinals = links.iter().map(|link| parse_iso_date_ordinal(&link.date));
+    let first = ordinals.next()??;
+    ordinals.try_fold((first, first), |(min, max), ordinal| {
+        let ordinal = ordinal?;
+        Some((min.min(ordinal), max.max(ordinal)))
+    })
 }
 
-fn timeline_date_bounds(links: &[Link]) -> Option<(&str, &str)> {
-    let (first_ordinal, last_ordinal) = timeline_date_domain(links)?;
+fn timeline_date_bounds(links: &[Link], domain: Option<(i64, i64)>) -> Option<(&str, &str)> {
+    let (first_ordinal, last_ordinal) = domain?;
     let first = links
         .iter()
         .find(|link| parse_iso_date_ordinal(&link.date) == Some(first_ordinal))?;
@@ -35762,8 +35767,8 @@ fn link_search_fields_indexed(
     (primary, searchable)
 }
 
-fn timeline_date_x(links: &[Link], rect: egui::Rect, ordinal: i64) -> Option<f32> {
-    let (first, last) = timeline_date_domain(links)?;
+fn timeline_date_x(domain: Option<(i64, i64)>, rect: egui::Rect, ordinal: i64) -> Option<f32> {
+    let (first, last) = domain?;
     let width = (rect.width() - 50.0).max(0.0);
     Some(if first == last {
         rect.center().x
@@ -35772,8 +35777,8 @@ fn timeline_date_x(links: &[Link], rect: egui::Rect, ordinal: i64) -> Option<f32
     })
 }
 
-fn timeline_date_at_x(links: &[Link], rect: egui::Rect, x: f32) -> Option<i64> {
-    let (first, last) = timeline_date_domain(links)?;
+fn timeline_date_at_x(domain: Option<(i64, i64)>, rect: egui::Rect, x: f32) -> Option<i64> {
+    let (first, last) = domain?;
     if first == last {
         return Some(first);
     }
@@ -56081,6 +56086,36 @@ mod tests {
             !status.intersects(view),
             "status overlaps View: {status:?} / {view:?}"
         );
+    }
+
+    #[test]
+    fn timeline_date_domain_bounds_valid_records_and_rejects_partial_dates() {
+        let mut links = super::demo_case().links;
+        links.truncate(2);
+        links[0].date = "2024-02-29".into();
+        links[1].date = "2025-01-03".into();
+        let first = super::parse_iso_date_ordinal("2024-02-29").unwrap();
+        let last = super::parse_iso_date_ordinal("2025-01-03").unwrap();
+        let domain = Some((first, last));
+        assert_eq!(super::timeline_date_domain(&links), domain);
+
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 100.0));
+        let first_x = super::timeline_date_x(domain, rect, first).unwrap();
+        assert!((first_x - (rect.left() + 25.0)).abs() < f32::EPSILON);
+        assert_eq!(
+            super::timeline_date_at_x(domain, rect, first_x),
+            Some(first)
+        );
+        assert_eq!(
+            super::timeline_date_bounds(&links, domain),
+            Some(("2024-02-29", "2025-01-03"))
+        );
+
+        links[1].date.clear();
+        assert_eq!(super::timeline_date_domain(&links), None);
+        assert_eq!(super::timeline_date_domain(&[]), None);
+        assert_eq!(super::timeline_date_x(None, rect, first), None);
+        assert_eq!(super::timeline_date_at_x(None, rect, first_x), None);
     }
 
     #[test]
