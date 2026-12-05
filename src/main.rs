@@ -28521,23 +28521,28 @@ impl eframe::App for App {
                             && self.link_creation_from.is_none();
                         let individually_painted: HashSet<Uuid> =
                             hovered_entity_id.into_iter().collect();
-                        let dense_entity_markers = if dense_node_overview {
-                            chart_dense_entity_markers(
+                        let dense_entity_overview = if dense_node_overview {
+                            chart_dense_entity_overview(
                                 &self.case.entities,
                                 &entity_positions,
                                 rect,
                                 &individually_painted,
                             )
                         } else {
-                            HashMap::new()
+                            DenseEntityOverview::default()
+                        };
+                        let entity_paint_indices = if dense_node_overview {
+                            let mut indices: Vec<_> =
+                                dense_entity_overview.markers.keys().copied().collect();
+                            indices.sort_unstable();
+                            indices
+                        } else {
+                            (0..self.case.entities.len()).collect()
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if dense_node_overview {
-                                let visible_entities = dense_entity_markers.len();
-                                let visible_marks = dense_entity_markers
-                                    .values()
-                                    .filter(|marker| marker.is_anchor)
-                                    .count();
+                                let visible_entities = dense_entity_overview.visible_entity_count;
+                                let visible_marks = dense_entity_overview.markers.len();
                                 format!(
                                     "DENSE OVERVIEW · {visible_entities} visible entities condensed to {visible_marks} screen-space marks · select or zoom for detail · all records remain in Connections"
                                 )
@@ -28958,7 +28963,10 @@ impl eframe::App for App {
                             self.case.labels.len(),
                         );
                         let chart_entity_paint_started = Instant::now();
-                        for e in &self.case.entities {
+                        for entity_index in entity_paint_indices {
+                            let Some(e) = self.case.entities.get(entity_index) else {
+                                continue;
+                            };
                             let c=center(e);
                             let r=egui::Rect::from_center_size(c,egui::vec2(142.0,56.0)*self.chart_zoom);
                             if !chart_entity_paint_may_intersect_viewport(
@@ -28985,16 +28993,15 @@ impl eframe::App for App {
                                 && hovered_entity_id != Some(e.id);
                             if compact_node {
                                 if dense_node_overview {
-                                    let Some(marker) = dense_entity_markers.get(&e.id) else {
+                                    let Some(&entity_count) =
+                                        dense_entity_overview.markers.get(&entity_index)
+                                    else {
                                         continue;
                                     };
-                                    if !marker.is_anchor {
-                                        continue;
-                                    }
-                                    let radius = (1.35 + (marker.entity_count as f32).sqrt() * 0.55)
+                                    let radius = (1.35 + (entity_count as f32).sqrt() * 0.55)
                                         .clamp(1.35, 6.0);
                                     p.circle_filled(c, radius, border);
-                                    if marker.entity_count > 1 {
+                                    if entity_count > 1 {
                                         p.circle_stroke(
                                             c,
                                             radius,
@@ -29006,10 +29013,10 @@ impl eframe::App for App {
                                         p.text(
                                             c,
                                             egui::Align2::CENTER_CENTER,
-                                            if marker.entity_count > 99 {
+                                            if entity_count > 99 {
                                                 "99+".to_owned()
                                             } else {
-                                                marker.entity_count.to_string()
+                                                entity_count.to_string()
                                             },
                                             egui::FontId::proportional(7.0),
                                             egui::Color32::WHITE,
@@ -34742,21 +34749,22 @@ const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
 const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
 const DENSE_ENTITY_MARKER_CELL_SIZE: f32 = 32.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct DenseEntityMarker {
-    is_anchor: bool,
-    entity_count: usize,
+#[derive(Debug, Default)]
+struct DenseEntityOverview {
+    visible_entity_count: usize,
+    markers: HashMap<usize, usize>,
 }
 
-fn chart_dense_entity_markers(
+fn chart_dense_entity_overview(
     entities: &[Entity],
     positions: &HashMap<Uuid, egui::Pos2>,
     viewport: egui::Rect,
     individually_painted: &HashSet<Uuid>,
-) -> HashMap<Uuid, DenseEntityMarker> {
+) -> DenseEntityOverview {
+    let mut cells = HashMap::<(i32, i32), (usize, usize)>::new();
     let mut markers = HashMap::new();
-    let mut cells = HashMap::<(i32, i32), Vec<Uuid>>::new();
-    for entity in entities {
+    let mut visible_entity_count = 0;
+    for (entity_index, entity) in entities.iter().enumerate() {
         let Some(&position) = positions.get(&entity.id) else {
             continue;
         };
@@ -34766,38 +34774,27 @@ fn chart_dense_entity_markers(
         {
             continue;
         }
+        visible_entity_count += 1;
         if individually_painted.contains(&entity.id) {
-            markers.insert(
-                entity.id,
-                DenseEntityMarker {
-                    is_anchor: true,
-                    entity_count: 1,
-                },
-            );
+            markers.insert(entity_index, 1);
             continue;
         }
         let cell = (
             (position.x / DENSE_ENTITY_MARKER_CELL_SIZE).floor() as i32,
             (position.y / DENSE_ENTITY_MARKER_CELL_SIZE).floor() as i32,
         );
-        cells.entry(cell).or_default().push(entity.id);
+        cells
+            .entry(cell)
+            .and_modify(|(_, count)| *count += 1)
+            .or_insert((entity_index, 1));
     }
-    for members in cells.into_values() {
-        let count = members.len();
-        let Some(&anchor) = members.first() else {
-            continue;
-        };
-        for entity_id in members {
-            markers.insert(
-                entity_id,
-                DenseEntityMarker {
-                    is_anchor: entity_id == anchor,
-                    entity_count: count,
-                },
-            );
-        }
+    for (anchor, count) in cells.into_values() {
+        markers.insert(anchor, count);
     }
-    markers
+    DenseEntityOverview {
+        visible_entity_count,
+        markers,
+    }
 }
 
 fn chart_should_simplify_relationship_routes(link_count: usize) -> bool {
@@ -56408,25 +56405,21 @@ mod tests {
             )))
             .collect();
         let individually_painted = std::collections::HashSet::from([entities[0].id]);
-        let markers = super::chart_dense_entity_markers(
+        let overview = super::chart_dense_entity_overview(
             &entities,
             &positions,
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 130.0)),
             &individually_painted,
         );
 
-        assert_eq!(markers.len(), 1_000);
-        assert!(!markers.contains_key(&entities[1_000].id));
-        assert!(markers.len() / 4 > markers.values().filter(|marker| marker.is_anchor).count());
-        assert_eq!(markers[&entities[0].id].entity_count, 1);
-        assert!(markers[&entities[0].id].is_anchor);
+        assert_eq!(overview.visible_entity_count, 1_000);
+        assert!(overview.markers.len() > 1);
+        assert!(overview.markers.len() < 1_000 / 4);
+        assert!(!overview.markers.contains_key(&1_000));
+        assert_eq!(overview.markers[&0], 1);
         assert_eq!(
-            markers
-                .values()
-                .filter(|marker| marker.is_anchor)
-                .map(|marker| marker.entity_count)
-                .sum::<usize>(),
-            1_000,
+            overview.markers.values().sum::<usize>(),
+            overview.visible_entity_count,
             "every visible entity must remain represented exactly once"
         );
     }
