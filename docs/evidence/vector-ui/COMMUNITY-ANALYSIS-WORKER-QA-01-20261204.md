@@ -89,3 +89,12 @@ The “＋ Link” menu previously offered every chart entity in each endpoint c
 - GPU/compositor timing, presented frame rate, and hardware GPU selection were not measured. Native sandbox screenshots show app state, not those performance properties.
 - The shell Git remote could not resolve GitHub; the connected GitHub API is used to sync the candidate branch and its tree is verified against local content. Local tracking metadata may remain stale.
 - **Next action:** expose the retained Clinton case in this session and rerun its ignored integration tests on this candidate; separately measure native GPU/compositor presentation if that is an acceptance requirement.
+
+## Large entity-only chart overview regression — 2026-12-05
+
+- **Finding:** the previous dense-node overview activated only when relationship records exceeded 2,000. A 10,000-entity import with no relationships therefore painted full cards and labels for each entity.
+- **Fix:** dense node condensation now also activates above 1,000 entities, independently of relationship route sampling. The overview remains spatially aggregated; selecting an entity restores its individual label.
+- **Regression:** `large_entity_only_chart_condenses_overview_and_reveals_selected_entity` renders a 10,000-entity, zero-record production chart frame, verifies the dense overview disclosure and absence of individual entity labels, then selects an entity and verifies its full label appears. **PASS**.
+- **Validation:** focused regression **PASS** (1 passed). `cargo fmt --all -- --check` and `git diff --check` **PASS**. Full locked offline suite **PASS**, 155 passed, 0 failed, 3 ignored; 41.69 s.
+- **Source:** local commit `0734f7c5e5b6f5f3449425d0edfc50b5407f099c`; product tree `49963ce2f643f845a3a948306eeb7807daed35b8`. Feature branch synchronized through GitHub API as remote commit `4a971425e61d08525c24f4af86aea276c0635be3`; remote tree SHA matches local. The fetched remote `src/main.rs` blob SHA matches the committed local blob.
+- **Limits:** synthetic data only. Retained Clinton case tests remain unavailable in this runtime; GPU/compositor presentation remains unmeasured.
