@@ -28121,6 +28121,9 @@ impl eframe::App for App {
                         let chart_pan = self.chart_pan;
                         let dense_chart_mode =
                             chart_should_simplify_relationship_routes(self.case.links.len());
+                        let dense_entity_mode =
+                            self.case.entities.len() > DENSE_CHART_ENTITY_LIMIT;
+                        let dense_node_mode = dense_chart_mode || dense_entity_mode;
                         let dense_chart_detail_mode = chart_all_labels_use_full_routes(
                             self.case.links.len(),
                             self.show_all_relationship_labels,
@@ -28331,7 +28334,7 @@ impl eframe::App for App {
                             );
                         }
                         let mut visible_relationship_count = 0;
-                        let dense_node_overview = dense_chart_mode
+                        let dense_node_overview = dense_node_mode
                             && !dense_chart_detail_mode
                             && chart_zoom < 1.5
                             && self.selected.is_none()
@@ -28354,7 +28357,7 @@ impl eframe::App for App {
                         } else {
                             HashMap::new()
                         };
-                        if dense_chart_mode && !dense_chart_detail_mode {
+                        if dense_node_mode && !dense_chart_detail_mode {
                             let dense_chart_hint = if dense_node_overview {
                                 let visible_entities = dense_entity_markers.len();
                                 let visible_marks = dense_entity_markers
@@ -28800,7 +28803,7 @@ impl eframe::App for App {
                             let card_fill=if on_path{egui::Color32::from_rgb(55,48,38)}else if in_group{egui::Color32::from_rgb(48,38,61)}else if in_source{egui::Color32::from_rgb(34,53,60)}else if dimmed{egui::Color32::from_rgb(17,27,35)}else{egui::Color32::from_rgb(25,39,51)};
                             let item_border=if dimmed{egui::Color32::from_rgb(35,48,56)}else{fill};
                             let border=if drawing_source{egui::Color32::from_rgb(236,174,83)}else if picked{cyan}else if on_path{egui::Color32::from_rgb(236,174,83)}else if in_group{egui::Color32::from_rgb(161,132,218)}else if in_source{egui::Color32::from_rgb(91,190,178)}else if dimmed{egui::Color32::from_rgb(35,48,56)}else{fill};
-                            let compact_node = dense_chart_mode
+                            let compact_node = dense_node_mode
                                 && !dense_chart_detail_mode
                                 && !picked
                                 && !drawing_source
@@ -34488,6 +34491,7 @@ fn chart_link_cycle_candidates_from_indices(
 
 const AUTO_RELATIONSHIP_LABEL_LIMIT: usize = 36;
 const DENSE_CHART_RELATIONSHIP_LIMIT: usize = 2_000;
+const DENSE_CHART_ENTITY_LIMIT: usize = 1_000;
 const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
 const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
 const DENSE_ENTITY_MARKER_CELL_SIZE: f32 = 32.0;
@@ -54400,6 +54404,49 @@ mod tests {
         let excluded = matching_chart_entity_options(&options, "", Some(options[0].id), 100);
         assert_eq!(excluded.len(), 101);
         assert!(excluded.iter().all(|option| option.id != options[0].id));
+    }
+
+    #[test]
+    fn large_entity_only_chart_condenses_overview_and_reveals_selected_entity() {
+        let mut case = super::demo_case();
+        case.entities = (0..10_000)
+            .map(|index| {
+                let mut entity =
+                    layout_entity(&format!("Scale entity {index:05}"), "PERSON", false);
+                entity.id = Uuid::from_u128(index as u128 + 1);
+                entity
+            })
+            .collect();
+        case.links.clear();
+
+        let mut app = App::automation_context(case, "/tmp/large-entity-chart.case.json");
+        app.page = super::WorkspacePage::Chart;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let overview = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let overview_text = collect_headless_texts(&overview);
+        assert!(
+            overview_text
+                .iter()
+                .any(|text| text.starts_with("DENSE OVERVIEW ·")),
+            "large entity-only imports should disclose their condensed overview"
+        );
+        assert!(
+            !overview_text
+                .iter()
+                .any(|text| text.starts_with("Scale entity ")),
+            "overview should not draw every entity label"
+        );
+
+        app.selected = Some(Uuid::from_u128(1));
+        let detail =
+            render_headless_app_frame(&context, &mut app, &mut frame, 1.0 / 60.0, Vec::new());
+        assert!(
+            collect_headless_texts(&detail)
+                .iter()
+                .any(|text| text == "Scale entity 00000"),
+            "selecting an entity should reveal its individual label"
+        );
     }
 
     #[test]
