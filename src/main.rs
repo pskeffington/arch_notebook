@@ -35840,6 +35840,7 @@ fn timeline_event_buckets(
     columns.into_iter().flatten().collect()
 }
 
+#[cfg(test)]
 fn timeline_date_domain(links: &[Link]) -> Option<(i64, i64)> {
     let ordinals = links
         .iter()
