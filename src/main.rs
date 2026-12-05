@@ -54357,6 +54357,10 @@ mod tests {
         let refreshed = app.cached_theme_line_events();
         assert!(!std::sync::Arc::ptr_eq(&initial, &refreshed));
         assert!(!refreshed.contains_key(&theme_id));
+
+        app.case.active_chart_id = Uuid::new_v4();
+        let switched_chart = app.cached_theme_line_events();
+        assert!(!std::sync::Arc::ptr_eq(&refreshed, &switched_chart));
     }
 
     #[test]
