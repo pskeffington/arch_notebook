@@ -994,6 +994,8 @@ struct ChartCreationOptionsCache {
     entity_types: Arc<Vec<String>>,
     link_types: Arc<Vec<String>>,
     link_entities: Arc<Vec<(Uuid, String)>>,
+    entity_ids: Arc<HashSet<Uuid>>,
+    entity_label_indices: Arc<HashMap<Uuid, usize>>,
 }
 
 struct ChartVectorGeometry {
@@ -5861,6 +5863,12 @@ impl App {
                 .entities
                 .iter()
                 .map(|entity| (entity.id, format!("{} · {}", entity.name, entity.kind)))
+                .collect::<Vec<_>>();
+            let entity_ids = link_entities.iter().map(|(id, _)| *id).collect();
+            let entity_label_indices = link_entities
+                .iter()
+                .enumerate()
+                .map(|(index, (id, _))| (*id, index))
                 .collect();
             self.chart_creation_options_cache = Some(ChartCreationOptionsCache {
                 chart_id,
@@ -5868,6 +5876,8 @@ impl App {
                 entity_types: Arc::new(entity_types),
                 link_types: Arc::new(link_types),
                 link_entities: Arc::new(link_entities),
+                entity_ids: Arc::new(entity_ids),
+                entity_label_indices: Arc::new(entity_label_indices),
             });
         }
         self.chart_creation_options_cache
@@ -22769,17 +22779,22 @@ impl eframe::App for App {
                             ui.close_menu();
                         }
                     });
-                    let (link_types, link_entities) = {
+                    let (link_types, link_entities, entity_ids, entity_label_indices) = {
                         let options = self.chart_creation_options();
-                        (Arc::clone(&options.link_types), Arc::clone(&options.link_entities))
+                        (
+                            Arc::clone(&options.link_types),
+                            Arc::clone(&options.link_entities),
+                            Arc::clone(&options.entity_ids),
+                            Arc::clone(&options.entity_label_indices),
+                        )
                     };
-                    if self.new_link_from.is_none_or(|id| !link_entities.iter().any(|(entity, _)| *entity == id)) {
+                    if self.new_link_from.is_none_or(|id| !entity_ids.contains(&id)) {
                         self.new_link_from = self
                             .selected
-                            .filter(|id| link_entities.iter().any(|(entity, _)| entity == id))
+                            .filter(|id| entity_ids.contains(id))
                             .or_else(|| link_entities.first().map(|(id, _)| *id));
                     }
-                    if self.new_link_to.is_none_or(|id| !link_entities.iter().any(|(entity, _)| *entity == id))
+                    if self.new_link_to.is_none_or(|id| !entity_ids.contains(&id))
                         || self.new_link_to == self.new_link_from
                     {
                         self.new_link_to = link_entities
@@ -22827,7 +22842,8 @@ impl eframe::App for App {
                                 }
                             });
                         let entity_label = |id: Option<Uuid>| {
-                            id.and_then(|id| link_entities.iter().find(|(entity, _)| *entity == id))
+                            id.and_then(|id| entity_label_indices.get(&id))
+                                .and_then(|index| link_entities.get(*index))
                                 .map(|(_, label)| label.as_str())
                                 .unwrap_or("Choose an entity")
                         };
@@ -54195,6 +54211,8 @@ mod tests {
                 entity_types: std::sync::Arc::clone(&options.entity_types),
                 link_types: std::sync::Arc::clone(&options.link_types),
                 link_entities: std::sync::Arc::clone(&options.link_entities),
+                entity_ids: std::sync::Arc::clone(&options.entity_ids),
+                entity_label_indices: std::sync::Arc::clone(&options.entity_label_indices),
             }
         };
         let repeated = {
@@ -54205,11 +54223,40 @@ mod tests {
                 entity_types: std::sync::Arc::clone(&options.entity_types),
                 link_types: std::sync::Arc::clone(&options.link_types),
                 link_entities: std::sync::Arc::clone(&options.link_entities),
+                entity_ids: std::sync::Arc::clone(&options.entity_ids),
+                entity_label_indices: std::sync::Arc::clone(&options.entity_label_indices),
             }
         };
         assert_eq!(initial.entity_types, repeated.entity_types);
         assert_eq!(initial.link_types, repeated.link_types);
         assert_eq!(initial.link_entities, repeated.link_entities);
+        assert!(std::sync::Arc::ptr_eq(
+            &initial.entity_types,
+            &repeated.entity_types
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &initial.link_types,
+            &repeated.link_types
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &initial.link_entities,
+            &repeated.link_entities
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &initial.entity_ids,
+            &repeated.entity_ids
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &initial.entity_label_indices,
+            &repeated.entity_label_indices
+        ));
+        assert_eq!(initial.link_entities.len(), initial.entity_ids.len());
+        assert!(
+            initial
+                .link_entities
+                .iter()
+                .all(|(id, _)| initial.entity_ids.contains(id))
+        );
         assert_eq!(initial.graph_revision, repeated.graph_revision);
 
         app.case.entities[0].name = "Renamed toolbar entity".into();
