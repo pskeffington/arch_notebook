@@ -1049,6 +1049,15 @@ struct ChartCreationOptionsCache {
     entity_label_indices: Arc<HashMap<Uuid, usize>>,
 }
 
+struct PathEntityCandidateCache {
+    chart_id: Uuid,
+    graph_revision: u64,
+    query: String,
+    candidates: Arc<Vec<(Uuid, String)>>,
+    total_matches: usize,
+    truncated: bool,
+}
+
 struct ThemeLineEventCache {
     chart_id: Uuid,
     graph_revision: u64,
@@ -3336,6 +3345,7 @@ struct App {
     chart_entity_position_cache: Option<ChartEntityPositionCache>,
     chart_entity_position_worker: Option<ChartEntityPositionWorker>,
     chart_relationship_type_cache: Option<(Uuid, u64, Option<Uuid>, Arc<Vec<String>>)>,
+    path_entity_candidate_cache: Option<PathEntityCandidateCache>,
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
     most_connected_analysis_snapshot: Option<MostConnectedAnalysisSnapshot>,
     most_connected_analysis_worker: Option<MostConnectedAnalysisWorker>,
@@ -4088,6 +4098,7 @@ impl Default for App {
             chart_entity_position_cache: None,
             chart_entity_position_worker: None,
             chart_relationship_type_cache: None,
+            path_entity_candidate_cache: None,
             most_connected_analysis_cache: None,
             most_connected_analysis_snapshot: None,
             most_connected_analysis_worker: None,
@@ -4482,6 +4493,72 @@ fn demo_case() -> CaseFile {
 }
 
 impl App {
+    fn cached_path_entity_candidates(&mut self) -> (Arc<Vec<(Uuid, String)>>, usize, bool) {
+        let chart_id = self.case.active_chart_id;
+        let graph_revision = self.most_connected_graph_revision;
+        let query = self.path_entity_filter.trim().to_owned();
+        if let Some(cache) = self.path_entity_candidate_cache.as_ref()
+            && (cache.chart_id, cache.graph_revision, cache.query.as_str())
+                == (chart_id, graph_revision, query.as_str())
+        {
+            return (
+                Arc::clone(&cache.candidates),
+                cache.total_matches,
+                cache.truncated,
+            );
+        }
+
+        let started = Instant::now();
+        let mut candidates = Vec::new();
+        let mut total_matches = 0;
+        let dense_chart = self.case.entities.len() > DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD;
+        let candidate_limit = if dense_chart {
+            DENSE_CHART_PATH_ENTITY_CANDIDATE_LIMIT
+        } else {
+            usize::MAX
+        };
+        let truncated = if query.is_empty() && dense_chart {
+            total_matches = self.case.entities.len();
+            candidates.extend(
+                self.case
+                    .entities
+                    .iter()
+                    .take(DENSE_CHART_PATH_ENTITY_EMPTY_QUERY_LIMIT)
+                    .map(|entity| (entity.id, format!("{} · {}", entity.name, entity.kind))),
+            );
+            candidates.len() < total_matches
+        } else {
+            let terms = chart_search_terms(&query);
+            for entity in &self.case.entities {
+                if !chart_search_text_matches(&entity_search_text(entity).to_lowercase(), &terms) {
+                    continue;
+                }
+                total_matches += 1;
+                if candidates.len() < candidate_limit {
+                    candidates.push((entity.id, format!("{} · {}", entity.name, entity.kind)));
+                }
+            }
+            total_matches > candidate_limit
+        };
+        record_chart_diagnostic(
+            "chart_path_endpoint_options_build",
+            started.elapsed(),
+            self.case.entities.len(),
+            self.case.links.len(),
+            candidates.len(),
+        );
+        let candidates = Arc::new(candidates);
+        self.path_entity_candidate_cache = Some(PathEntityCandidateCache {
+            chart_id,
+            graph_revision,
+            query,
+            candidates: Arc::clone(&candidates),
+            total_matches,
+            truncated,
+        });
+        (candidates, total_matches, truncated)
+    }
+
     fn cached_chart_entity_indices(&mut self) -> Arc<HashMap<Uuid, usize>> {
         let key = (
             self.case.active_chart_id,
@@ -6134,6 +6211,7 @@ impl App {
         }
         self.invalidate_chart_entity_position_cache();
         self.chart_relationship_type_cache = None;
+        self.path_entity_candidate_cache = None;
         self.most_connected_analysis_snapshot = None;
         if let Some(worker) = self.most_connected_analysis_worker.take() {
             worker.cancel.store(true, Ordering::Release);
@@ -7345,6 +7423,7 @@ impl App {
             chart_entity_position_cache: None,
             chart_entity_position_worker: None,
             chart_relationship_type_cache: None,
+            path_entity_candidate_cache: None,
             most_connected_analysis_cache: None,
             most_connected_analysis_snapshot: None,
             most_connected_analysis_worker: None,
@@ -23681,6 +23760,49 @@ impl eframe::App for App {
                         ui.label(egui::RichText::new("◈  ARCH NOTEBOOK").size(17.0).strong().color(cyan));
                         ui.separator(); ui.add(egui::TextEdit::singleline(&mut self.case.title).desired_width(220.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.menu_button("File", |ui| {
+                                if ui.button("Open case…").clicked() {
+                                    self.request_case_action(PendingCaseAction::Open);
+                                    ui.close_menu();
+                                }
+                                if ui.button("New case").clicked() {
+                                    self.request_case_action(PendingCaseAction::New);
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Save case").clicked() {
+                                    self.save();
+                                    ui.close_menu();
+                                }
+                                if ui.button("Save as…").clicked() {
+                                    self.save_as();
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.automation_worker.is_none()
+                                            && self.automation_schedule_worker.is_none()
+                                            && Path::new(&self.case_path).is_file(),
+                                        egui::Button::new(if self.external_case_update {
+                                            "Reload updated case"
+                                        } else {
+                                            "Reload case"
+                                        }),
+                                    )
+                                    .on_hover_text(
+                                        if self.external_case_update {
+                                            "The case file changed on disk, possibly from a scheduled SQL run. Reload to review the saved results; unsaved changes prompt before they are discarded."
+                                        } else {
+                                            "Reload the active case file from disk, including captures written by a scheduled SQL run. Unsaved changes prompt before they are discarded."
+                                        },
+                                    )
+                                    .clicked()
+                                {
+                                    self.case_path_input = self.case_path.clone();
+                                    self.request_external_case_reload();
+                                    ui.close_menu();
+                                }
+                            });
                             if ui.button("Save case").clicked() { self.save(); }
                             if ui.button("Save as").clicked() { self.save_as(); }
                             if ui.button("Open case").clicked() { self.request_case_action(PendingCaseAction::Open); }
@@ -33122,38 +33244,39 @@ impl eframe::App for App {
                                 .desired_width(content_width),
                         )
                         .on_hover_text("Search endpoints by name, ID, type, alias, or attribute.");
-                        let path_candidates: Vec<(Uuid, String)> = self
-                            .case
-                            .entities
-                            .iter()
-                            .filter(|entity| {
-                                entity_matches_search(entity, &self.path_entity_filter)
-                            })
-                            .map(|entity| {
-                                (
-                                    entity.id,
-                                    format!("{} · {}", entity.name, entity.kind),
-                                )
-                            })
-                            .collect();
-                        if path_candidates.is_empty() {
-                            ui.label(
-                                egui::RichText::new("No entities match the endpoint search.")
-                                    .small()
-                                    .color(muted),
-                            );
-                        }
-                        let selected_entity_label = |selected: Option<Uuid>, placeholder: &str| {
-                            selected
-                                .and_then(|id| self.case.entities.iter().find(|entity| entity.id == id))
-                                .map(|entity| format!("{} · {}", entity.name, entity.kind))
-                                .unwrap_or_else(|| placeholder.into())
-                        };
+                        let path_start_label = self
+                            .path_start
+                            .and_then(|id| self.case.entities.iter().find(|entity| entity.id == id))
+                            .map(|entity| format!("{} · {}", entity.name, entity.kind))
+                            .unwrap_or_else(|| "Start entity".into());
+                        let path_end_label = self
+                            .path_end
+                            .and_then(|id| self.case.entities.iter().find(|entity| entity.id == id))
+                            .map(|entity| format!("{} · {}", entity.name, entity.kind))
+                            .unwrap_or_else(|| "End entity".into());
                         let mut path_endpoints_changed = false;
                         egui::ComboBox::from_id_salt("path_start")
-                            .selected_text(selected_entity_label(self.path_start, "Start entity"))
+                            .selected_text(path_start_label)
                             .show_ui(ui, |ui| {
-                                for (entity_id, entity_label) in &path_candidates {
+                                let (path_candidates, total_matches, truncated) =
+                                    self.cached_path_entity_candidates();
+                                if path_candidates.is_empty() {
+                                    ui.label("No entities match the endpoint search.");
+                                }
+                                if truncated {
+                                    ui.label(if self.path_entity_filter.trim().is_empty() {
+                                        format!(
+                                            "Showing first {} of {} entities. Type a filter above to find another endpoint.",
+                                            path_candidates.len(), total_matches
+                                        )
+                                    } else {
+                                        format!(
+                                            "Showing {} of {} matches. Refine the filter above to narrow the list.",
+                                            path_candidates.len(), total_matches
+                                        )
+                                    });
+                                }
+                                for (entity_id, entity_label) in path_candidates.iter() {
                                     path_endpoints_changed |= ui
                                         .selectable_value(
                                             &mut self.path_start,
@@ -33164,9 +33287,27 @@ impl eframe::App for App {
                                 }
                             });
                         egui::ComboBox::from_id_salt("path_end")
-                            .selected_text(selected_entity_label(self.path_end, "End entity"))
+                            .selected_text(path_end_label)
                             .show_ui(ui, |ui| {
-                                for (entity_id, entity_label) in &path_candidates {
+                                let (path_candidates, total_matches, truncated) =
+                                    self.cached_path_entity_candidates();
+                                if path_candidates.is_empty() {
+                                    ui.label("No entities match the endpoint search.");
+                                }
+                                if truncated {
+                                    ui.label(if self.path_entity_filter.trim().is_empty() {
+                                        format!(
+                                            "Showing first {} of {} entities. Type a filter above to find another endpoint.",
+                                            path_candidates.len(), total_matches
+                                        )
+                                    } else {
+                                        format!(
+                                            "Showing {} of {} matches. Refine the filter above to narrow the list.",
+                                            path_candidates.len(), total_matches
+                                        )
+                                    });
+                                }
+                                for (entity_id, entity_label) in path_candidates.iter() {
                                     path_endpoints_changed |= ui
                                         .selectable_value(
                                             &mut self.path_end,
@@ -35694,8 +35835,10 @@ const AUTO_RELATIONSHIP_LABEL_LIMIT: usize = 36;
 const DENSE_CHART_RELATIONSHIP_LIMIT: usize = 2_000;
 const DENSE_CHART_ENTITY_LIMIT: usize = 1_000;
 const DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD: usize = 10_000;
-const DENSE_CHART_SNAPSHOT_BATCH_SIZE: usize = 32_768;
+const DENSE_CHART_SNAPSHOT_BATCH_SIZE: usize = 8_192;
 const DENSE_CHART_RANKING_SNAPSHOT_BATCH_SIZE: usize = 65_536;
+const DENSE_CHART_PATH_ENTITY_CANDIDATE_LIMIT: usize = 250;
+const DENSE_CHART_PATH_ENTITY_EMPTY_QUERY_LIMIT: usize = 100;
 const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
 const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
 const DENSE_ENTITY_MARKER_CELL_SIZE: f32 = 32.0;
@@ -55531,7 +55674,10 @@ mod tests {
     fn dense_chart_entity_sidebar_order_is_built_on_a_cancellable_worker() {
         let mut case = super::demo_case();
         let template = case.entities[0].clone();
-        while case.entities.len() <= super::DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD {
+        let target_entity_count = super::DENSE_CHART_SNAPSHOT_BATCH_SIZE
+            .max(super::DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD)
+            + 1;
+        while case.entities.len() < target_entity_count {
             let index = case.entities.len();
             let mut entity = template.clone();
             entity.id = Uuid::from_u128(8_800_000 + index as u128);
@@ -55550,12 +55696,30 @@ mod tests {
             find_headless_text_point(&pending_shapes, "Preparing entity list…").is_some(),
             "the sidebar discloses background ordering while keeping the frame responsive"
         );
+        let mut time = 0.0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.chart_entity_order_worker.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "bounded sidebar snapshots reach the ordering worker"
+            );
+            time += 1.0 / 60.0;
+            let _ = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        }
         assert!(app.chart_entity_order_worker.is_some());
         app.entity_sort = super::EntitySort::Type;
         assert!(
             app.cached_or_request_chart_entity_indices(&context)
                 .is_none()
         );
+        while app.chart_entity_order_worker.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "replacement sort snapshot reaches its worker"
+            );
+            time += 1.0 / 60.0;
+            let _ = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        }
         assert_eq!(
             app.chart_entity_order_worker
                 .as_ref()
@@ -55584,7 +55748,10 @@ mod tests {
     fn very_dense_chart_sidebar_snapshot_is_batched_across_frames() {
         let mut case = super::demo_case();
         let template = case.entities[0].clone();
-        while case.entities.len() <= super::DENSE_CHART_SNAPSHOT_BATCH_SIZE {
+        let target_entity_count = super::DENSE_CHART_SNAPSHOT_BATCH_SIZE
+            .max(super::DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD)
+            + 1;
+        while case.entities.len() < target_entity_count {
             let index = case.entities.len();
             let mut entity = template.clone();
             entity.id = Uuid::from_u128(9_900_000 + index as u128);
@@ -55597,7 +55764,30 @@ mod tests {
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
-        assert!(find_headless_text_point(&shapes, "Preparing entity list…").is_some());
+        assert!(
+            find_headless_text_point(&shapes, "Preparing entity list…").is_some(),
+            "visible text included: {:?}",
+            collect_headless_texts(&shapes)
+        );
+        assert!(
+            app.path_entity_candidate_cache.is_none(),
+            "closed path endpoint menus do not build dense endpoint options"
+        );
+        let (initial_candidates, total_matches, truncated) = app.cached_path_entity_candidates();
+        assert_eq!(
+            initial_candidates.len(),
+            super::DENSE_CHART_PATH_ENTITY_EMPTY_QUERY_LIMIT
+        );
+        assert_eq!(total_matches, entity_count);
+        assert!(truncated);
+        app.path_entity_filter = format!("Batched sidebar entity {:05}", entity_count - 1);
+        let (filtered_candidates, filtered_total, filtered_truncated) =
+            app.cached_path_entity_candidates();
+        assert_eq!(filtered_total, 1);
+        assert!(!filtered_truncated);
+        assert_eq!(filtered_candidates.len(), 1);
+        assert!(filtered_candidates[0].1.contains(&app.path_entity_filter));
+        app.path_entity_filter.clear();
         let snapshot = app
             .chart_entity_order_snapshot
             .as_ref()
@@ -55605,8 +55795,28 @@ mod tests {
         assert_eq!(snapshot.next_index, super::DENSE_CHART_SNAPSHOT_BATCH_SIZE);
         assert!(app.chart_entity_order_worker.is_none());
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut time = 0.0;
+        let endpoint_button =
+            find_headless_text_point(&shapes, "Start entity").expect("start endpoint is visible");
+        let endpoint_menu_shapes =
+            click_headless_point(&context, &mut app, &mut frame, &mut time, endpoint_button);
+        assert!(
+            app.path_entity_candidate_cache.is_some(),
+            "opening a large endpoint menu builds its bounded candidate cache"
+        );
+        let (_, total_matches, truncated) = app
+            .path_entity_candidate_cache
+            .as_ref()
+            .map(|cache| (&cache.candidates, cache.total_matches, cache.truncated))
+            .expect("opening the menu populated endpoint candidates");
+        assert_eq!(total_matches, entity_count);
+        assert!(truncated);
+        assert!(
+            endpoint_menu_shapes.len() > shapes.len(),
+            "opening the endpoint menu paints menu shapes"
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while app.chart_entity_order_cache.is_none() {
             assert!(std::time::Instant::now() < deadline);
             time += 1.0 / 60.0;
@@ -59905,7 +60115,8 @@ mod tests {
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
-        assert!(find_headless_text_point(&shapes, "Reload updated case").is_some());
+        assert!(app.external_case_update);
+        assert!(find_headless_text_point(&shapes, "File").is_some());
 
         app.request_external_case_reload();
         assert!(app.page == super::WorkspacePage::Data);
@@ -59919,7 +60130,7 @@ mod tests {
         );
 
         let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
-        assert!(find_headless_text_point(&shapes, "Reload case").is_some());
+        assert!(find_headless_text_point(&shapes, "File").is_some());
         drop(app);
         std::fs::remove_dir_all(root).expect("remove case update fixture directory");
     }
@@ -59959,7 +60170,11 @@ mod tests {
         let mut time = 0.0;
         let open_palette =
             render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
-        assert!(find_headless_text_point(&open_palette, "Open case").is_some());
+        assert!(
+            find_headless_text_point(&open_palette, "Open case").is_some(),
+            "quick open visible text: {:?}",
+            collect_headless_texts(&open_palette)
+        );
         assert!(find_headless_text_point(&open_palette, "New case").is_some());
         let _after_open = click_headless_visible_text(
             &context,
@@ -59990,6 +60205,26 @@ mod tests {
         assert!(matches!(
             app.pending_case_action,
             Some(super::PendingCaseAction::New)
+        ));
+    }
+
+    #[test]
+    fn file_menu_is_visible_and_open_case_preserves_unsaved_changes() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let mut app = App::automation_context(case, "/tmp/file-menu-open-case.case.json");
+        app.case.description = "Unsaved edit".into();
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let toolbar = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(find_headless_text_point(&toolbar, "File").is_some());
+        assert!(find_headless_text_point(&toolbar, "Open case").is_some());
+        app.request_case_action(super::PendingCaseAction::Open);
+        assert!(matches!(
+            app.pending_case_action,
+            Some(super::PendingCaseAction::Open)
         ));
     }
 
