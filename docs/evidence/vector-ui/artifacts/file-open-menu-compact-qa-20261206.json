@@ -1,0 +1,70 @@
+{
+  "baseline_commit": "911a9f3f94078d816c61eca6f4a151843c3cbcc4",
+  "binary": {
+    "path": "/tmp/arch-notebook-target/release/arch-notebook",
+    "sha256": "a227386caa5d118596118573393a3175586d9f04532f427efecd7b0e9e71abdb"
+  },
+  "branch": "codex/ui-00-chart-nested-conditions",
+  "checks": {
+    "diff_whitespace": {
+      "command": "git diff --check",
+      "exit_code": 0
+    },
+    "format": {
+      "command": "cargo fmt --all -- --check",
+      "exit_code": 0
+    },
+    "headless_compact_viewport": {
+      "assertions": [
+        "File button center inside 640x480",
+        "Open case menu item center inside 640x480",
+        "pointer activation selects PendingCaseAction::Open",
+        "unsaved-change prompt center inside 640x480"
+      ],
+      "exit_code": 0,
+      "result": "PASS",
+      "test": "tests::file_menu_open_case_remains_accessible_in_compact_window",
+      "viewport_points": [
+        640,
+        480
+      ]
+    },
+    "headless_unsaved_change_guard": {
+      "full_suite": "PASS",
+      "test": "tests::file_menu_is_visible_and_open_case_preserves_unsaved_changes",
+      "viewport_points": [
+        1440,
+        900
+      ]
+    },
+    "native_pointer_and_file_picker": "BLOCKED; no accessible compositor or X11 authorization in this session",
+    "native_wayland_launch": {
+      "command": [
+        "/tmp/arch-notebook-target/release/arch-notebook"
+      ],
+      "exit_code": 1,
+      "stderr": "Error: WinitEventLoop(Os(OsError { line: 89, file: \".../winit-0.30.13/src/platform_impl/linux/wayland/event_loop/mod.rs\", error: WaylandError(Connection(NoCompositor)) }))"
+    },
+    "native_x11_launch": {
+      "command": [
+        "env",
+        "-u",
+        "WAYLAND_DISPLAY",
+        "/tmp/arch-notebook-target/release/arch-notebook"
+      ],
+      "exit_code": 1,
+      "stderr": "Authorization required, but no authorization protocol specified\nError: WinitEventLoop(Os(OsError { line: 788, file: \".../winit-0.30.13/src/platform_impl/linux/mod.rs\", error: XNotSupported(XOpenDisplayFailed) }))"
+    },
+    "release_suite": {
+      "command": "CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1",
+      "exit_code": 0,
+      "failed": 0,
+      "ignored": 3,
+      "log_sha256": "dede84ffe6c9e461b13c1742009a628f800b290a794543cba3a0492e4ea0525c",
+      "passed": 171
+    }
+  },
+  "date_utc": "2026-12-06",
+  "scope": "egui-rendered UI and synthetic pointer events; no native system dialog/compositor assertion",
+  "task": "File open menu compact-window and native-launch QA"
+}

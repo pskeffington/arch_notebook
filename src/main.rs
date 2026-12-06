@@ -60269,6 +60269,130 @@ mod tests {
     }
 
     #[test]
+    fn file_menu_open_case_remains_accessible_in_compact_window() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let mut app = App::automation_context(case, "/tmp/file-menu-compact.case.json");
+        app.case.description = "Unsaved compact-window edit".into();
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let viewport = egui::vec2(640.0, 480.0);
+        let toolbar = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let file_button = find_headless_text_point(&toolbar, "File")
+            .expect("File menu remains visible at compact width");
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport).contains(file_button));
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(file_button),
+                egui::Event::PointerButton {
+                    pos: file_button,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            viewport,
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: file_button,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            viewport,
+        );
+        time += 1.0 / 60.0;
+        let menu = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let open_case = find_headless_text_point(&menu, "Open case…")
+            .expect("Open case remains available in the compact File menu");
+        assert!(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, viewport).contains(open_case),
+            "Open case menu item remains inside the compact viewport"
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(open_case),
+                egui::Event::PointerButton {
+                    pos: open_case,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            viewport,
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: open_case,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            viewport,
+        );
+        assert!(matches!(
+            app.pending_case_action,
+            Some(super::PendingCaseAction::Open)
+        ));
+        time += 1.0 / 60.0;
+        let confirmation = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let prompt = find_headless_text_point(
+            &confirmation,
+            "This case has unsaved changes. Discard them and continue?",
+        )
+        .expect("compact Open case flow preserves the unsaved-change confirmation");
+        assert!(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, viewport).contains(prompt),
+            "unsaved-change confirmation remains inside the compact viewport"
+        );
+    }
+
+    #[test]
     fn quick_open_loads_named_sql_search_without_running_it() {
         let mut case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
