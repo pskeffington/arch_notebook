@@ -24600,52 +24600,70 @@ impl eframe::App for App {
                 let mut requested_chart_delete = None;
                 let mut duplicate_chart_request = None;
                 let mut create_chart_request = None;
-                ui.horizontal_wrapped(|ui| {
+                // Keep the potentially unbounded tab scroller isolated from
+                // the action controls so offscreen tabs cannot paint or take
+                // clicks over the toolbar on compact windows.
+                ui.vertical(|ui| {
+                  ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("CHARTS").small().strong().color(muted));
-                    ui.selectable_label(true, &self.case.active_chart_title)
-                        .on_hover_text(
-                            "Active chart · Ctrl/Command+Tab or PageDown for next · Ctrl/Command+Shift+Tab or PageUp for previous",
+                    egui::ScrollArea::horizontal()
+                        .id_salt("chart_tab_strip")
+                        .auto_shrink([false, true])
+                        .max_height(42.0)
+                        .drag_to_scroll(false)
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
                         )
-                        .context_menu(|ui| {
-                            ui.label("Rename active chart");
-                            ui.text_edit_singleline(&mut self.case.active_chart_title);
-                            if ui.button("Duplicate active chart").clicked() {
-                                duplicate_chart_request = Some(self.case.active_chart_id);
-                                ui.close_menu();
-                            }
-                            if ui
-                                .add_enabled(
-                                    !self.case.chart_tabs.is_empty(),
-                                    egui::Button::new("Delete active chart…"),
-                                )
-                                .clicked()
-                            {
-                                requested_chart_delete = Some(self.case.active_chart_id);
-                                ui.close_menu();
-                            }
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.selectable_label(true, &self.case.active_chart_title)
+                                    .on_hover_text(
+                                        "Active chart · Ctrl/Command+Tab or PageDown for next · Ctrl/Command+Shift+Tab or PageUp for previous",
+                                    )
+                                    .context_menu(|ui| {
+                                        ui.label("Rename active chart");
+                                        ui.text_edit_singleline(&mut self.case.active_chart_title);
+                                        if ui.button("Duplicate active chart").clicked() {
+                                            duplicate_chart_request = Some(self.case.active_chart_id);
+                                            ui.close_menu();
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                !self.case.chart_tabs.is_empty(),
+                                                egui::Button::new("Delete active chart…"),
+                                            )
+                                            .clicked()
+                                        {
+                                            requested_chart_delete = Some(self.case.active_chart_id);
+                                            ui.close_menu();
+                                        }
+                                    });
+                                for chart in &mut self.case.chart_tabs {
+                                    let response = ui
+                                        .selectable_label(false, &chart.title)
+                                        .on_hover_text(
+                                            "Open chart · Ctrl/Command+Tab or PageDown for next · Ctrl/Command+Shift+Tab or PageUp for previous",
+                                        );
+                                    if response.clicked() {
+                                        requested_chart = Some(chart.id);
+                                    }
+                                    response.context_menu(|ui| {
+                                        ui.label("Rename chart");
+                                        ui.text_edit_singleline(&mut chart.title);
+                                        if ui.button("Duplicate chart").clicked() {
+                                            duplicate_chart_request = Some(chart.id);
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Delete chart…").clicked() {
+                                            requested_chart_delete = Some(chart.id);
+                                            ui.close_menu();
+                                        }
+                                    });
+                                }
+                            });
                         });
-                    for chart in &mut self.case.chart_tabs {
-                        let response = ui
-                            .selectable_label(false, &chart.title)
-                            .on_hover_text(
-                                "Open chart · Ctrl/Command+Tab or PageDown for next · Ctrl/Command+Shift+Tab or PageUp for previous",
-                            );
-                        if response.clicked() {
-                            requested_chart = Some(chart.id);
-                        }
-                        response.context_menu(|ui| {
-                            ui.label("Rename chart");
-                            ui.text_edit_singleline(&mut chart.title);
-                            if ui.button("Duplicate chart").clicked() {
-                                duplicate_chart_request = Some(chart.id);
-                                ui.close_menu();
-                            }
-                            if ui.button("Delete chart…").clicked() {
-                                requested_chart_delete = Some(chart.id);
-                                ui.close_menu();
-                            }
-                        });
-                    }
+                  });
+                  ui.horizontal(|ui| {
                     if ui.button("＋ New chart").clicked() {
                         create_chart_request = Some(false);
                     }
@@ -24674,6 +24692,7 @@ impl eframe::App for App {
                     {
                         create_chart_request = Some(true);
                     }
+                  });
                 });
                 if let Some(chart_id) = requested_chart
                     && chart_id != self.case.active_chart_id
@@ -62533,6 +62552,160 @@ mod tests {
                 .and_then(|chart| chart.coordinate_bounds),
             Some(original_bounds),
             "creating a blank chart preserves the duplicate's saved frame",
+        );
+    }
+
+    #[test]
+    fn large_chart_tab_strip_keeps_last_chart_reachable_at_minimum_window() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        case.chart_tabs = (0..500)
+            .map(|index| ChartDocument {
+                id: Uuid::from_u128(20_000 + index as u128),
+                title: format!("Saved chart QA {index:03}"),
+                zoom: super::default_chart_zoom(),
+                pan: [0.0, 0.0],
+                coordinate_bounds: None,
+                entities: Vec::new(),
+                links: Vec::new(),
+                labels: Vec::new(),
+                template_id: None,
+            })
+            .collect();
+        let mut app = App::automation_context(case, "/tmp/chart-tabs-500.case.json");
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1000.0, 650.0);
+        let shapes =
+            render_headless_app_frame_at(&context, &mut app, &mut frame, 0.0, Vec::new(), viewport);
+        let first_tab = find_headless_text_point(&shapes, "Saved chart QA 000")
+            .expect("first saved chart tab is visible before scrolling");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, viewport);
+        let mut time = 0.0;
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerMoved(first_tab)],
+            viewport,
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: first_tab,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+            viewport,
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: first_tab,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            viewport,
+        );
+        assert_eq!(app.case.active_chart_title, "Saved chart QA 000");
+        let mut scrolled_shapes = shapes;
+        for _ in 0..80 {
+            time += 1.0 / 60.0;
+            scrolled_shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                vec![
+                    egui::Event::PointerMoved(first_tab),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(-1_000.0, 0.0),
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                viewport,
+            );
+            if find_headless_text_point(&scrolled_shapes, "Saved chart QA 499")
+                .is_some_and(|point| screen.contains(point))
+            {
+                break;
+            }
+        }
+        for _ in 0..5 {
+            time += 1.0 / 60.0;
+            scrolled_shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+        }
+        let last_tab = find_headless_text_point(&scrolled_shapes, "Saved chart QA 499")
+            .expect("last saved chart tab is rendered after scrolling");
+        assert!(
+            screen.contains(last_tab),
+            "last chart tab at {last_tab:?} is outside the {viewport:?} viewport"
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerMoved(last_tab)],
+            viewport,
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: last_tab,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+            viewport,
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(last_tab),
+                egui::Event::PointerButton {
+                    pos: last_tab,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            viewport,
+        );
+        assert_eq!(
+            app.case.active_chart_title, "Saved chart QA 499",
+            "click at {last_tab:?} did not select the last tab; status: {}",
+            app.status
         );
     }
 

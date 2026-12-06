@@ -384,3 +384,12 @@ The “＋ Link” menu previously offered every chart entity in each endpoint c
 - **Release suite:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1` — **PASS**, 174 passed, 0 failed, 3 ignored. Formatting and diff checks — **PASS**. Full log [`case-open-cancel-release-tests-20261206.log`](artifacts/case-open-cancel-release-tests-20261206.log); focused log [`case-open-cancel-focused-20261206.log`](artifacts/case-open-cancel-focused-20261206.log).
 - **Evidence:** [`case-open-cancel-qa-20261206.json`](artifacts/case-open-cancel-qa-20261206.json) records the interaction assertions and test log digests.
 - **Acceptance:** canceling an Open action cannot discard an unsaved analyst edit (**PASS**). The test uses headless egui pointer events; native window-manager interaction remains unverified.
+
+## Saved chart tab strip at 500 tabs — 2026-12-06
+
+- **Task / owner:** Large saved-chart navigation UI stress and correction. Baseline `0d20484a985f4fda17443ed1faa089af3a21d95d` on `codex/ui-00-chart-nested-conditions`.
+- **Stress case:** Headless egui at the enforced 1000×650 minimum window with 500 saved chart tabs. The regression first confirms pointer activation of the first saved tab, scrolls horizontally to the last tab, then clicks the last tab and asserts it becomes active.
+- **Finding:** Baseline run **FAIL**. The last tab label was rendered inside the broad chart-panel clip but its click was intercepted by the chart toolbar. Test output: active chart remained `Saved chart QA 000` after clicking visible `Saved chart QA 499`.
+- **Correction:** Tab strip and chart actions now occupy separate rows. The horizontal tab scroller is bounded to the first row; action controls cannot overlap its scrolled content.
+- **Candidate checks:** `cargo fmt --all -- --check` — **PASS**; `git diff --check` — **PASS**. Post-fix targeted release test — **BLOCKED**: repeated Cargo invocations stalled while compiling `arch-notebook` and produced no process or completion status in this runtime; interrupted rather than treated as a pass. The full release suite was not rerun for this candidate.
+- **Acceptance:** Reproduction and root cause confirmed (**PASS**); post-fix tab pointer activation (**BLOCKED**, needs rerun); native compositor/pointer acceptance remains unavailable as documented above.

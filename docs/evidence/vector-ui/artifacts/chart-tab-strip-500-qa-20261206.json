@@ -1,0 +1,23 @@
+{
+  "task": "500 saved chart tabs remain reachable at minimum window size",
+  "owner": "large-scale UI QA and implementation session",
+  "baseline_commit": "0d20484a985f4fda17443ed1faa089af3a21d95d",
+  "branch": "codex/ui-00-chart-nested-conditions",
+  "viewport_points": {"width": 1000, "height": 650},
+  "saved_chart_tabs": 500,
+  "regression": {
+    "name": "large_chart_tab_strip_keeps_last_chart_reachable_at_minimum_window",
+    "baseline_result": "FAIL",
+    "baseline_exit_code": 101,
+    "baseline_observation": "First saved tab activated; after horizontal scrolling, the last tab label was visible but clicking it left Saved chart QA 000 active. The click was intercepted by the toolbar sharing the tab row."
+  },
+  "change": "Moved chart actions to a separate row, isolating the horizontal tab scroller from toolbar hit targets.",
+  "candidate_checks": {
+    "cargo_fmt_all_check": "PASS",
+    "git_diff_check": "PASS",
+    "post_fix_focused_release_test": "BLOCKED",
+    "post_fix_full_release_suite": "NOT RUN"
+  },
+  "blocked_detail": "Repeated cargo test --release --locked --offline runs stopped producing output at arch-notebook compilation, while no cargo/rustc process remained observable. Sessions were interrupted; no post-fix test result is claimed.",
+  "native_ui": "BLOCKED: session display/compositor unavailable; this test is headless egui only."
+}
