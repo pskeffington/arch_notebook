@@ -16,17 +16,17 @@
     },
     "headless_compact_viewport": {
       "assertions": [
-        "File button center inside 640x480",
-        "Open case menu item center inside 640x480",
+        "File button center inside the enforced 1000x650 minimum viewport",
+        "Open case menu item center inside viewport",
         "pointer activation selects PendingCaseAction::Open",
-        "unsaved-change prompt center inside 640x480"
+        "unsaved-change prompt center inside viewport"
       ],
       "exit_code": 0,
       "result": "PASS",
       "test": "tests::file_menu_open_case_remains_accessible_in_compact_window",
       "viewport_points": [
-        640,
-        480
+        1000,
+        650
       ]
     },
     "headless_unsaved_change_guard": {
@@ -60,7 +60,7 @@
       "exit_code": 0,
       "failed": 0,
       "ignored": 3,
-      "log_sha256": "dede84ffe6c9e461b13c1742009a628f800b290a794543cba3a0492e4ea0525c",
+      "log_sha256": "e307aa450ffd2238aba1bdb2f104e508e6b014fa6be19c33bc2b00e6c05c6572",
       "passed": 171
     }
   },

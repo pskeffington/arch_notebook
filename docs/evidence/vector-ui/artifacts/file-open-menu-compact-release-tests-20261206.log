@@ -1,5 +1,5 @@
    Compiling arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
-    Finished `release` profile [optimized] target(s) in 2m 33s
+    Finished `release` profile [optimized] target(s) in 2m 31s
      Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
 
 running 174 tests
@@ -178,4 +178,4 @@ test tests::undirected_connection_identity_is_endpoint_order_independent ... ok
 test tests::very_dense_chart_sidebar_snapshot_is_batched_across_frames ... ok
 test tests::xml_xslt_import_worker_reports_source_validation_errors_with_target_chart ... ok
 
-test result: ok. 171 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 2.83s
+test result: ok. 171 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 2.71s

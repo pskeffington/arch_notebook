@@ -60279,7 +60279,7 @@ mod tests {
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let mut time = 0.0;
-        let viewport = egui::vec2(640.0, 480.0);
+        let viewport = egui::vec2(1000.0, 650.0);
         let toolbar = render_headless_app_frame_at(
             &context,
             &mut app,
