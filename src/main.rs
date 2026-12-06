@@ -60441,6 +60441,79 @@ mod tests {
     }
 
     #[test]
+    fn open_case_loads_and_renders_50k_entity_500k_relationship_case() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let entity_template = case.entities[0].clone();
+        let link_template = case.links[0].clone();
+        case.title = "Synthetic File Open Stress · 50k / 500k".into();
+        case.active_chart_title = "50k entities · 500k relationships".into();
+        case.entities = (0..50_000)
+            .map(|index| Entity {
+                id: Uuid::from_u128(9_000_000 + index as u128),
+                name: format!("File Open QA Entity {index:05}"),
+                detail: "Synthetic fictional file-open stress fixture".into(),
+                ..entity_template.clone()
+            })
+            .collect();
+        case.links = (0..500_000)
+            .map(|index| {
+                let source = index % case.entities.len();
+                let stride = 1 + (index / case.entities.len()) * 17;
+                super::Link {
+                    from: case.entities[source].id,
+                    to: case.entities[(source + stride) % case.entities.len()].id,
+                    connection_id: format!("FILE-OPEN-QA-{index:06}"),
+                    ingest_source: Some("synthetic-file-open-qa".into()),
+                    ..link_template.clone()
+                }
+            })
+            .collect();
+
+        let serialized = serde_json::to_vec(&case).expect("stress case serializes");
+        let fixture_bytes = serialized.len();
+        let fixture_sha256 = super::sha256_hex(&serialized);
+        let case_path = std::env::temp_dir().join(format!(
+            "arch-notebook-file-open-stress-{}.case.json",
+            Uuid::new_v4()
+        ));
+        std::fs::write(&case_path, &serialized).expect("write synthetic stress case");
+        drop(serialized);
+        drop(case);
+
+        let initial_case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture remains a valid case");
+        let mut app =
+            App::automation_context(initial_case, "/tmp/file-open-stress-start.case.json");
+        app.case_path_input = case_path.to_string_lossy().into_owned();
+        let load_started = std::time::Instant::now();
+        app.load();
+        let load_elapsed_ms = load_started.elapsed().as_millis();
+        assert_eq!(app.status, "CASE LOADED");
+        assert_eq!(app.case.entities.len(), 50_000);
+        assert_eq!(app.case.links.len(), 500_000);
+        assert_eq!(
+            app.case.active_chart_title,
+            "50k entities · 500k relationships"
+        );
+        assert_eq!(app.case_path, case_path.to_string_lossy());
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let frame_started = std::time::Instant::now();
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let first_frame_elapsed_ms = frame_started.elapsed().as_millis();
+        assert!(find_headless_text_point(&shapes, "File").is_some());
+        println!(
+            "FILE_OPEN_STRESS_JSON bytes={fixture_bytes} sha256={fixture_sha256} entities=50000 relationships=500000 load_ms={load_elapsed_ms} first_frame_ms={first_frame_elapsed_ms}"
+        );
+        drop(app);
+        std::fs::remove_file(&case_path).expect("remove synthetic stress case");
+    }
+
+    #[test]
     fn quick_open_loads_named_sql_search_without_running_it() {
         let mut case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))

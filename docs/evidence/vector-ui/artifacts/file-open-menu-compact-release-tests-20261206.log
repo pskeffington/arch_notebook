@@ -1,7 +1,7 @@
-    Finished `release` profile [optimized] target(s) in 0.19s
+    Finished `release` profile [optimized] target(s) in 0.12s
      Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
 
-running 174 tests
+running 175 tests
 test community::tests::cycles_and_equal_score_ties_are_deterministic_and_connected ... ok
 test community::tests::disconnected_components_and_isolates_remain_separate ... ok
 test community::tests::simple_graph_input_ignores_duplicate_reversed_self_and_unknown_edges ... ok
@@ -113,6 +113,7 @@ test tests::natural_key_delimiters_cannot_collide ... ok
 test tests::navigator_entity_sample_is_bounded_and_prioritizes_selection ... ok
 test tests::navigator_projection_maps_anomalous_entities_and_clips_offscreen_viewports ... ok
 test tests::network_analysis_invalidation_discards_a_cached_method_card ... ok
+test tests::open_case_loads_and_renders_50k_entity_500k_relationship_case ... ok
 test tests::path_pair_record_index_handles_hundred_thousand_parallel_links_and_invalidates ... ok
 test tests::path_record_inspector_bounds_hundred_thousand_parallel_rows ... ok
 test tests::path_worker_rejects_results_for_changed_graph_or_criteria ... ok
@@ -177,4 +178,4 @@ test tests::undirected_connection_identity_is_endpoint_order_independent ... ok
 test tests::very_dense_chart_sidebar_snapshot_is_batched_across_frames ... ok
 test tests::xml_xslt_import_worker_reports_source_validation_errors_with_target_chart ... ok
 
-test result: ok. 171 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 2.64s
+test result: ok. 172 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 5.71s
