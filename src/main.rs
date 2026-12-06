@@ -60441,6 +60441,51 @@ mod tests {
     }
 
     #[test]
+    fn failed_open_case_keeps_the_active_case_and_reports_the_bad_path() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let original_title = case.title.clone();
+        let original_description = case.description.clone();
+        let original_entity_count = case.entities.len();
+        let active_path = std::env::temp_dir().join(format!(
+            "arch-notebook-active-case-{}.case.json",
+            Uuid::new_v4()
+        ));
+        let invalid_path = std::env::temp_dir().join(format!(
+            "arch-notebook-invalid-case-{}.case.json",
+            Uuid::new_v4()
+        ));
+        let active_path_string = active_path.to_string_lossy().into_owned();
+        let invalid_path_string = invalid_path.to_string_lossy().into_owned();
+        std::fs::write(&invalid_path, b"{ this is not a case file }")
+            .expect("write invalid case fixture");
+
+        let mut app = App::automation_context(case, &active_path_string);
+        app.case_path_input = invalid_path_string.clone();
+        app.request_case_action(super::PendingCaseAction::Open);
+
+        assert!(app.status.starts_with("LOAD FAILED ·"));
+        assert!(app.status.contains("key must be a string"));
+        assert_eq!(app.case.title, original_title);
+        assert_eq!(app.case.description, original_description);
+        assert_eq!(app.case.entities.len(), original_entity_count);
+        assert_eq!(app.case_path, active_path_string);
+        assert_eq!(app.case_path_input, invalid_path_string);
+        assert!(app.pending_case_action.is_none());
+        assert!(!app.has_unsaved_changes());
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(
+            find_headless_text_point(&shapes, "LOAD FAILED ·").is_some(),
+            "failed-open feedback must be visible in the app frame"
+        );
+
+        std::fs::remove_file(&invalid_path).expect("remove invalid case fixture");
+    }
+
+    #[test]
     fn open_case_loads_and_renders_50k_entity_500k_relationship_case() {
         let mut case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
