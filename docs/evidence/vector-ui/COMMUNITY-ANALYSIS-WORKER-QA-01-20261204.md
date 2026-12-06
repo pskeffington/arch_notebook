@@ -376,3 +376,11 @@ The “＋ Link” menu previously offered every chart entity in each endpoint c
 - **Release suite:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1` — **PASS**, 173 passed, 0 failed, 3 ignored. `cargo fmt --all -- --check` and `git diff --check` — **PASS**. Full log [`case-open-failure-release-tests-20261206.log`](artifacts/case-open-failure-release-tests-20261206.log); focused run [`case-open-failure-focused-20261206.log`](artifacts/case-open-failure-focused-20261206.log).
 - **Evidence:** [`case-open-failure-qa-20261206.json`](artifacts/case-open-failure-qa-20261206.json) contains injected input, assertions, and test log digests.
 - **Acceptance:** malformed selection does not destroy or replace the active case and provides visible failure feedback (**PASS**). Native file-picker behavior remains separately blocked by the unavailable compositor/X11 authorization.
+
+## File → Open cancel preserves analyst edits — 2026-12-06
+
+- **Task / owner:** Destructive-action cancellation and unsaved-state QA / implementation session. Baseline `bb22293c173fb1accb817bcc228bfb6c88c9ebf1` on `codex/ui-00-chart-nested-conditions`.
+- **Interaction:** pointer clicks **File → Open case…**, then **Cancel** in the unsaved-change confirmation. **PASS**: pending Open action clears, existing case title and active path remain, analyst's unsaved description remains, and the workspace still reports dirty state.
+- **Release suite:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1` — **PASS**, 174 passed, 0 failed, 3 ignored. Formatting and diff checks — **PASS**. Full log [`case-open-cancel-release-tests-20261206.log`](artifacts/case-open-cancel-release-tests-20261206.log); focused log [`case-open-cancel-focused-20261206.log`](artifacts/case-open-cancel-focused-20261206.log).
+- **Evidence:** [`case-open-cancel-qa-20261206.json`](artifacts/case-open-cancel-qa-20261206.json) records the interaction assertions and test log digests.
+- **Acceptance:** canceling an Open action cannot discard an unsaved analyst edit (**PASS**). The test uses headless egui pointer events; native window-manager interaction remains unverified.

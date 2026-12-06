@@ -60269,6 +60269,68 @@ mod tests {
     }
 
     #[test]
+    fn cancel_open_case_confirmation_preserves_unsaved_edits() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let original_title = case.title.clone();
+        let active_path = "/tmp/file-open-cancel-active.case.json";
+        let mut app = App::automation_context(case, active_path);
+        app.case.description = "Keep this unsaved analyst note".into();
+        app.case_path_input = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/chart/correctness.case.json"
+        )
+        .into();
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let toolbar = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let _file = click_headless_visible_text(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File",
+        );
+        time += 1.0 / 60.0;
+        let menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let _open = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+        );
+        assert!(matches!(
+            app.pending_case_action,
+            Some(super::PendingCaseAction::Open)
+        ));
+        time += 1.0 / 60.0;
+        let confirmation =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(
+            find_headless_text_point(&confirmation, "Cancel").is_some(),
+            "Open confirmation text: {:?}",
+            collect_headless_texts(&confirmation)
+        );
+        let _after_cancel = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &confirmation,
+            "Cancel",
+        );
+
+        assert!(app.pending_case_action.is_none());
+        assert_eq!(app.case.title, original_title);
+        assert_eq!(app.case.description, "Keep this unsaved analyst note");
+        assert_eq!(app.case_path, active_path);
+        assert!(!app.case_path_input.is_empty());
+        assert!(app.has_unsaved_changes());
+        assert_ne!(app.status, "CASE LOADED");
+    }
+
+    #[test]
     fn file_menu_open_case_remains_accessible_in_compact_window() {
         let case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
