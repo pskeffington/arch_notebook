@@ -1,5 +1,5 @@
 {
-  "baseline_commit": "911a9f3f94078d816c61eca6f4a151843c3cbcc4",
+  "baseline_commit": "12df0fc597369a38268654745831601849f48328",
   "binary": {
     "path": "/tmp/arch-notebook-target/release/arch-notebook",
     "sha256": "a227386caa5d118596118573393a3175586d9f04532f427efecd7b0e9e71abdb"
@@ -19,7 +19,10 @@
         "File button center inside the enforced 1000x650 minimum viewport",
         "Open case menu item center inside viewport",
         "pointer activation selects PendingCaseAction::Open",
-        "unsaved-change prompt center inside viewport"
+        "unsaved-change prompt center inside viewport",
+        "click Discard and open loads the local correctness case",
+        "loaded 8 entities and 8 relationships",
+        "pending action cleared and loaded case is saved/clean"
       ],
       "exit_code": 0,
       "result": "PASS",
@@ -60,7 +63,7 @@
       "exit_code": 0,
       "failed": 0,
       "ignored": 3,
-      "log_sha256": "e307aa450ffd2238aba1bdb2f104e508e6b014fa6be19c33bc2b00e6c05c6572",
+      "log_sha256": "cb79409a45ef29cc62fabb6ca1fc8133da44515e3b3bdcf176b5053bea54c991",
       "passed": 171
     }
   },

@@ -60275,6 +60275,11 @@ mod tests {
                 .expect("correctness fixture is a valid case");
         let mut app = App::automation_context(case, "/tmp/file-menu-compact.case.json");
         app.case.description = "Unsaved compact-window edit".into();
+        app.case_path_input = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/chart/correctness.case.json"
+        )
+        .into();
 
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
@@ -60390,6 +60395,49 @@ mod tests {
             egui::Rect::from_min_size(egui::Pos2::ZERO, viewport).contains(prompt),
             "unsaved-change confirmation remains inside the compact viewport"
         );
+        let discard = find_headless_text_point(&confirmation, "Discard and open")
+            .expect("Open case confirmation action is visible");
+        assert!(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, viewport).contains(discard),
+            "discard-and-open action remains inside the compact viewport"
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(discard),
+                egui::Event::PointerButton {
+                    pos: discard,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            viewport,
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: discard,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            viewport,
+        );
+        assert!(app.pending_case_action.is_none());
+        assert_eq!(app.case_path, app.case_path_input);
+        assert_eq!(app.case.entities.len(), 8);
+        assert_eq!(app.case.links.len(), 8);
+        assert_eq!(app.status, "CASE LOADED");
+        assert!(!app.has_unsaved_changes());
     }
 
     #[test]
