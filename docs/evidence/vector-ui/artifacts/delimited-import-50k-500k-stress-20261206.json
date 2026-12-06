@@ -1,0 +1,173 @@
+{
+  "binary": {
+    "path": "/home/sysadmin/.cache/arch-notebook-qa-target/release/arch-notebook",
+    "sha256": "12bb453fb011f5e27a0ee5b3010924bc25f1c59b641a98ffd1221f44f6785310",
+    "version": {
+      "name": "arch-notebook",
+      "schema_version": 1,
+      "version": "0.1.0"
+    }
+  },
+  "branch": "codex/ui-00-chart-nested-conditions",
+  "build": {
+    "command": "CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-qa-target cargo build --release --locked --offline",
+    "exit_code": 0
+  },
+  "checks": {
+    "all_relationship_endpoints_resolve": true,
+    "all_relationships_are_SENT": true,
+    "all_relationships_have_synthetic_provenance": true,
+    "connection_ids_unique": true,
+    "duplicate_id_was_rejected": true,
+    "duplicate_rejection_left_case_unchanged": true,
+    "entity_count_50000": true,
+    "entity_ids_unique": true,
+    "entity_names_unique": true,
+    "initial_import_created_500000": true,
+    "relationship_count_500000": true,
+    "repeat_replay_kept_case_byte_identical": true,
+    "repeat_replay_updated_500000": true,
+    "replay_updated_500000": true
+  },
+  "dataset": {
+    "entities": 50000,
+    "final_case_sha256": "6003a6443469b3f24b61982e45ffec10350dcf395ac5113d71da25a240b5f566",
+    "generator": "repository fixture entity/link constructors; fixed UUID5 namespace; source index i mod 50000; target stride 1 + floor(i/50000)*17; unique STRESS-<row> connection IDs",
+    "input_bytes": 55000107,
+    "input_sha256": "ba9d0dd7ec5644cd14ce3c0eed22901b0f0adf56a97fc4ef42ad3a159a837644",
+    "kind": "synthetic_fictional",
+    "relationship_records": 500000,
+    "saved_case_bytes": 233485609,
+    "seed_case_sha256": "57ee640c36101ad0fdc93c5ccb145a745b008c802d6bbd0b8ab95748670d9ff8"
+  },
+  "initial_import": {
+    "result": {
+      "case": "/home/sysadmin/tmp/arch-notebook-import-stress-50k.case.json",
+      "chart_id": "f80e8e8d-c190-40a5-b95f-e276443bcfec",
+      "chart_title": "Chart 2",
+      "created": 500000,
+      "design": "Large Synthetic Acceptance",
+      "design_id": "22222222-2222-4222-8222-222222222222",
+      "input": "/home/sysadmin/tmp/arch-notebook-import-stress-500k.csv",
+      "ok": true,
+      "saved": true,
+      "schema_version": 1,
+      "skipped": 0,
+      "summary": "500000 NEW \u00b7 0 UPDATED \u00b7 0 SKIPPED",
+      "updated": 0
+    },
+    "run": {
+      "child_max_rss_kib": 556392,
+      "command": [
+        "/home/sysadmin/.cache/arch-notebook-qa-target/release/arch-notebook",
+        "--import-delimited",
+        "/home/sysadmin/tmp/arch-notebook-import-stress-50k.case.json",
+        "/home/sysadmin/tmp/arch-notebook-import-stress-500k.csv",
+        "--design",
+        "Large Synthetic Acceptance",
+        "--new-chart",
+        "--source",
+        "synthetic-import-qa",
+        "--json"
+      ],
+      "elapsed_seconds": 2.209,
+      "exit_code": 0
+    }
+  },
+  "limitations": [
+    "Synthetic input only; Clinton corpus unavailable because the research mount is absent.",
+    "Process RSS and headless import timings do not measure desktop UI, GPU, or compositor behavior."
+  ],
+  "negative_test": {
+    "case_sha256_after": "6003a6443469b3f24b61982e45ffec10350dcf395ac5113d71da25a240b5f566",
+    "case_sha256_before": "6003a6443469b3f24b61982e45ffec10350dcf395ac5113d71da25a240b5f566",
+    "case_unchanged": true,
+    "command": [
+      "/home/sysadmin/.cache/arch-notebook-qa-target/release/arch-notebook",
+      "--import-delimited",
+      "/home/sysadmin/tmp/arch-notebook-import-stress-50k.case.json",
+      "/home/sysadmin/tmp/arch-notebook-import-duplicate-id.csv",
+      "--design",
+      "Large Synthetic Acceptance",
+      "--source",
+      "synthetic-import-qa",
+      "--json"
+    ],
+    "elapsed_seconds": 1.116,
+    "exit_code": 1,
+    "expected_error": "duplicate connection_id",
+    "stderr": "delimited import failed: CSV row 3 \u00b7 CSV rows 2 and 3 contain duplicate connection_id: DUPLICATE-QA-ID\n",
+    "stdout": "{\n  \"error\": \"CSV row 3 \u00b7 CSV rows 2 and 3 contain duplicate connection_id: DUPLICATE-QA-ID\",\n  \"ok\": false,\n  \"schema_version\": 1\n}\n"
+  },
+  "repeat_replay": {
+    "result": {
+      "case": "/home/sysadmin/tmp/arch-notebook-import-stress-50k.case.json",
+      "chart_id": "f80e8e8d-c190-40a5-b95f-e276443bcfec",
+      "chart_title": "Chart 2",
+      "created": 0,
+      "design": "Large Synthetic Acceptance",
+      "design_id": "22222222-2222-4222-8222-222222222222",
+      "input": "/home/sysadmin/tmp/arch-notebook-import-stress-500k.csv",
+      "ok": true,
+      "saved": true,
+      "schema_version": 1,
+      "skipped": 0,
+      "summary": "0 NEW \u00b7 500000 UPDATED \u00b7 0 SKIPPED",
+      "updated": 500000
+    },
+    "run": {
+      "case_sha256_after": "6003a6443469b3f24b61982e45ffec10350dcf395ac5113d71da25a240b5f566",
+      "case_sha256_before": "6003a6443469b3f24b61982e45ffec10350dcf395ac5113d71da25a240b5f566",
+      "child_max_rss_kib": 1078840,
+      "command": [
+        "/home/sysadmin/.cache/arch-notebook-qa-target/release/arch-notebook",
+        "--import-delimited",
+        "/home/sysadmin/tmp/arch-notebook-import-stress-50k.case.json",
+        "/home/sysadmin/tmp/arch-notebook-import-stress-500k.csv",
+        "--design",
+        "Large Synthetic Acceptance",
+        "--source",
+        "synthetic-import-qa",
+        "--json"
+      ],
+      "elapsed_seconds": 2.944,
+      "exit_code": 0
+    }
+  },
+  "replay": {
+    "result": {
+      "case": "/home/sysadmin/tmp/arch-notebook-import-stress-50k.case.json",
+      "chart_id": "f80e8e8d-c190-40a5-b95f-e276443bcfec",
+      "chart_title": "Chart 2",
+      "created": 0,
+      "design": "Large Synthetic Acceptance",
+      "design_id": "22222222-2222-4222-8222-222222222222",
+      "input": "/home/sysadmin/tmp/arch-notebook-import-stress-500k.csv",
+      "ok": true,
+      "saved": true,
+      "schema_version": 1,
+      "skipped": 0,
+      "summary": "0 NEW \u00b7 500000 UPDATED \u00b7 0 SKIPPED",
+      "updated": 500000
+    },
+    "run": {
+      "child_max_rss_kib": 1076388,
+      "command": [
+        "/home/sysadmin/.cache/arch-notebook-qa-target/release/arch-notebook",
+        "--import-delimited",
+        "/home/sysadmin/tmp/arch-notebook-import-stress-50k.case.json",
+        "/home/sysadmin/tmp/arch-notebook-import-stress-500k.csv",
+        "--design",
+        "Large Synthetic Acceptance",
+        "--source",
+        "synthetic-import-qa",
+        "--json"
+      ],
+      "elapsed_seconds": 2.987,
+      "exit_code": 0
+    }
+  },
+  "schema_version": 1,
+  "source_commit": "e8f42b3c07e541df423aeb588677b8eb87f1e0ac",
+  "task": "Large-scale delimited import QA"
+}
