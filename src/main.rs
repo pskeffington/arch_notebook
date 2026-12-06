@@ -1029,6 +1029,16 @@ struct MostConnectedAnalysisWorker {
     receiver: Receiver<MostConnectedAnalysisWorkerResult>,
 }
 
+struct MostConnectedAnalysisSnapshot {
+    key: MostConnectedCacheKey,
+    relationship_types: Arc<Vec<String>>,
+    entities: Vec<(Uuid, String)>,
+    links: Vec<MostConnectedWorkerLink>,
+    next_entity: usize,
+    next_link: usize,
+    accumulated_work: Duration,
+}
+
 struct ChartCreationOptionsCache {
     chart_id: Uuid,
     graph_revision: u64,
@@ -1128,6 +1138,12 @@ struct ChartEntityOrderWorkerKey {
 struct ChartEntityOrderWorkerResult {
     key: ChartEntityOrderWorkerKey,
     indices: Vec<usize>,
+}
+
+struct ChartEntityOrderSnapshot {
+    key: ChartEntityOrderWorkerKey,
+    next_index: usize,
+    entities: Vec<(usize, String, String)>,
 }
 
 struct ChartEntityOrderWorker {
@@ -3313,11 +3329,13 @@ struct App {
     page: WorkspacePage,
     entity_sort: EntitySort,
     chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Arc<Vec<usize>>)>,
+    chart_entity_order_snapshot: Option<ChartEntityOrderSnapshot>,
     chart_entity_order_worker: Option<ChartEntityOrderWorker>,
     chart_entity_position_cache: Option<ChartEntityPositionCache>,
     chart_entity_position_worker: Option<ChartEntityPositionWorker>,
     chart_relationship_type_cache: Option<(Uuid, u64, Option<Uuid>, Arc<Vec<String>>)>,
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
+    most_connected_analysis_snapshot: Option<MostConnectedAnalysisSnapshot>,
     most_connected_analysis_worker: Option<MostConnectedAnalysisWorker>,
     most_connected_graph_revision: u64,
     timeline_domain_cache: Option<TimelineDateCache>,
@@ -4062,11 +4080,13 @@ impl Default for App {
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
+            chart_entity_order_snapshot: None,
             chart_entity_order_worker: None,
             chart_entity_position_cache: None,
             chart_entity_position_worker: None,
             chart_relationship_type_cache: None,
             most_connected_analysis_cache: None,
+            most_connected_analysis_snapshot: None,
             most_connected_analysis_worker: None,
             most_connected_graph_revision: 0,
             timeline_domain_cache: None,
@@ -4527,6 +4547,13 @@ impl App {
         {
             worker.cancel.store(true, Ordering::Release);
         }
+        if self
+            .chart_entity_order_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.key != key)
+        {
+            self.chart_entity_order_snapshot = None;
+        }
         let completed = self
             .chart_entity_order_worker
             .as_ref()
@@ -4553,21 +4580,43 @@ impl App {
         }
 
         if self.chart_entity_order_worker.is_none() {
+            if self.chart_entity_order_snapshot.is_none() {
+                self.chart_entity_order_snapshot = Some(ChartEntityOrderSnapshot {
+                    key: key.clone(),
+                    next_index: 0,
+                    entities: Vec::with_capacity(self.case.entities.len()),
+                });
+            }
             let snapshot_started = Instant::now();
-            let entities = self
-                .case
-                .entities
-                .iter()
-                .enumerate()
-                .map(|(index, entity)| (index, entity.name.clone(), entity.kind.clone()))
-                .collect::<Vec<_>>();
+            let snapshot = self
+                .chart_entity_order_snapshot
+                .as_mut()
+                .expect("dense entity order snapshot initialized");
+            let next_index = (snapshot.next_index + DENSE_CHART_SNAPSHOT_BATCH_SIZE)
+                .min(self.case.entities.len());
+            for index in snapshot.next_index..next_index {
+                let entity = &self.case.entities[index];
+                snapshot
+                    .entities
+                    .push((index, entity.name.clone(), entity.kind.clone()));
+            }
+            snapshot.next_index = next_index;
             record_chart_diagnostic(
-                "chart_sidebar_order_snapshot",
+                "chart_sidebar_order_snapshot_batch",
                 snapshot_started.elapsed(),
-                entities.len(),
+                next_index,
                 self.case.links.len(),
                 0,
             );
+            if next_index < self.case.entities.len() {
+                context.request_repaint_after(Duration::from_millis(16));
+                return None;
+            }
+            let entities = self
+                .chart_entity_order_snapshot
+                .take()
+                .expect("dense entity order snapshot complete")
+                .entities;
             let worker_key = key.clone();
             let (sender, receiver) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
@@ -6052,11 +6101,13 @@ impl App {
     fn invalidate_network_groups(&mut self) {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
         self.chart_entity_order_cache = None;
+        self.chart_entity_order_snapshot = None;
         if let Some(worker) = self.chart_entity_order_worker.take() {
             worker.cancel.store(true, Ordering::Release);
         }
         self.invalidate_chart_entity_position_cache();
         self.chart_relationship_type_cache = None;
+        self.most_connected_analysis_snapshot = None;
         if let Some(worker) = self.most_connected_analysis_worker.take() {
             worker.cancel.store(true, Ordering::Release);
         }
@@ -7040,19 +7091,40 @@ impl App {
                 worker.cancel.store(true, Ordering::Release);
             }
         }
+        if self
+            .most_connected_analysis_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.key != key)
+        {
+            self.most_connected_analysis_snapshot = None;
+        }
         if self.most_connected_analysis_worker.is_none() {
+            if self.most_connected_analysis_snapshot.is_none() {
+                self.most_connected_analysis_snapshot = Some(MostConnectedAnalysisSnapshot {
+                    key: key.clone(),
+                    relationship_types: Arc::clone(&relationship_types),
+                    entities: Vec::with_capacity(self.case.entities.len()),
+                    links: Vec::with_capacity(self.case.links.len()),
+                    next_entity: 0,
+                    next_link: 0,
+                    accumulated_work: Duration::ZERO,
+                });
+            }
             let snapshot_started = Instant::now();
-            let entities = self
-                .case
-                .entities
-                .iter()
-                .map(|entity| (entity.id, entity.name.clone()))
-                .collect::<Vec<_>>();
-            let links = self
-                .case
-                .links
-                .iter()
-                .map(|link| MostConnectedWorkerLink {
+            let snapshot = self
+                .most_connected_analysis_snapshot
+                .as_mut()
+                .expect("large ranking snapshot initialized");
+            let mut remaining = DENSE_CHART_RANKING_SNAPSHOT_BATCH_SIZE;
+            let entity_end = (snapshot.next_entity + remaining).min(self.case.entities.len());
+            for entity in &self.case.entities[snapshot.next_entity..entity_end] {
+                snapshot.entities.push((entity.id, entity.name.clone()));
+            }
+            remaining -= entity_end - snapshot.next_entity;
+            snapshot.next_entity = entity_end;
+            let link_end = (snapshot.next_link + remaining).min(self.case.links.len());
+            for link in &self.case.links[snapshot.next_link..link_end] {
+                snapshot.links.push(MostConnectedWorkerLink {
                     from: link.from,
                     to: link.to,
                     directed: link.directed,
@@ -7060,20 +7132,49 @@ impl App {
                         .relationship_filter
                         .as_deref()
                         .is_none_or(|filter| link.label.eq_ignore_ascii_case(filter)),
-                })
-                .collect::<Vec<_>>();
+                });
+            }
+            snapshot.next_link = link_end;
+            let snapshot_complete = snapshot.next_entity == self.case.entities.len()
+                && snapshot.next_link == self.case.links.len();
+            let batch_elapsed = snapshot_started.elapsed();
+            snapshot.accumulated_work += batch_elapsed;
             record_chart_diagnostic(
-                "most_connected_worker_snapshot",
-                snapshot_started.elapsed(),
-                entities.len(),
-                links.len(),
+                "most_connected_worker_snapshot_batch",
+                batch_elapsed,
+                snapshot.next_entity,
+                snapshot.next_link,
                 relationship_types.len(),
             );
+            if !snapshot_complete {
+                context.request_repaint_after(Duration::from_millis(16));
+                return (
+                    MostConnectedAnalysisCache {
+                        key: key.clone(),
+                        relationship_types,
+                        ranking: Arc::new(Vec::new()),
+                    },
+                    true,
+                );
+            }
+            let snapshot = self
+                .most_connected_analysis_snapshot
+                .take()
+                .expect("large ranking snapshot complete");
+            record_chart_diagnostic(
+                "most_connected_worker_snapshot",
+                snapshot.accumulated_work,
+                snapshot.entities.len(),
+                snapshot.links.len(),
+                snapshot.relationship_types.len(),
+            );
+            let entities = snapshot.entities;
+            let links = snapshot.links;
             let (sender, receiver) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
             let worker_cancel = Arc::clone(&cancel);
             let worker_key = key.clone();
-            let worker_types = Arc::clone(&relationship_types);
+            let worker_types = snapshot.relationship_types;
             let worker_started = std::thread::Builder::new()
                 .name("most-connected-analysis".into())
                 .spawn(move || {
@@ -7200,11 +7301,13 @@ impl App {
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
+            chart_entity_order_snapshot: None,
             chart_entity_order_worker: None,
             chart_entity_position_cache: None,
             chart_entity_position_worker: None,
             chart_relationship_type_cache: None,
             most_connected_analysis_cache: None,
+            most_connected_analysis_snapshot: None,
             most_connected_analysis_worker: None,
             most_connected_graph_revision: 0,
             timeline_domain_cache: None,
@@ -35522,6 +35625,8 @@ const AUTO_RELATIONSHIP_LABEL_LIMIT: usize = 36;
 const DENSE_CHART_RELATIONSHIP_LIMIT: usize = 2_000;
 const DENSE_CHART_ENTITY_LIMIT: usize = 1_000;
 const DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD: usize = 10_000;
+const DENSE_CHART_SNAPSHOT_BATCH_SIZE: usize = 32_768;
+const DENSE_CHART_RANKING_SNAPSHOT_BATCH_SIZE: usize = 65_536;
 const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
 const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
 const DENSE_ENTITY_MARKER_CELL_SIZE: f32 = 32.0;
@@ -53909,21 +54014,24 @@ mod tests {
                 }
             }
             if sample == 0 {
-                for app in &mut apps {
-                    if let Some(worker) = app.most_connected_analysis_worker.take() {
-                        let result = worker
-                            .receiver
-                            .recv_timeout(std::time::Duration::from_secs(30))
-                            .expect(
-                                "large-chart Most connected worker completes for stable samples",
-                            );
-                        if result.cache.key == worker.key {
-                            app.most_connected_analysis_cache = Some(result.cache);
-                        }
-                    }
-                }
                 for variant_index in 0..2 {
                     let deadline = Instant::now() + std::time::Duration::from_secs(30);
+                    while apps[variant_index].most_connected_analysis_cache.is_none()
+                        && Instant::now() < deadline
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        let _ = render_headless_app_frame(
+                            &contexts[variant_index],
+                            &mut apps[variant_index],
+                            &mut frames[variant_index],
+                            (sample + benchmark_time_offset + 1) as f64 / 60.0,
+                            Vec::new(),
+                        );
+                    }
+                    assert!(
+                        apps[variant_index].most_connected_analysis_cache.is_some(),
+                        "large-chart Most connected snapshot and worker complete for stable samples"
+                    );
                     while apps[variant_index].chart_entity_position_cache.is_none()
                         && Instant::now() < deadline
                     {
@@ -55380,6 +55488,46 @@ mod tests {
     }
 
     #[test]
+    fn very_dense_chart_sidebar_snapshot_is_batched_across_frames() {
+        let mut case = super::demo_case();
+        let template = case.entities[0].clone();
+        while case.entities.len() <= super::DENSE_CHART_SNAPSHOT_BATCH_SIZE {
+            let index = case.entities.len();
+            let mut entity = template.clone();
+            entity.id = Uuid::from_u128(9_900_000 + index as u128);
+            entity.name = format!("Batched sidebar entity {index:05}");
+            case.entities.push(entity);
+        }
+        let entity_count = case.entities.len();
+        let mut app = App::automation_context(case, "/tmp/dense-sidebar-batched.case.json");
+        app.page = super::WorkspacePage::Chart;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(find_headless_text_point(&shapes, "Preparing entity list…").is_some());
+        let snapshot = app
+            .chart_entity_order_snapshot
+            .as_ref()
+            .expect("large sidebar snapshot remains pending after one bounded batch");
+        assert_eq!(snapshot.next_index, super::DENSE_CHART_SNAPSHOT_BATCH_SIZE);
+        assert!(app.chart_entity_order_worker.is_none());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut time = 0.0;
+        while app.chart_entity_order_cache.is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            time += 1.0 / 60.0;
+            let _ = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let (_, _, _, indices) = app
+            .chart_entity_order_cache
+            .as_ref()
+            .expect("batched snapshot is sorted and cached");
+        assert_eq!(indices.len(), entity_count);
+    }
+
+    #[test]
     fn chart_entity_position_cache_reuses_and_tracks_transform_and_graph_edits() {
         let case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
@@ -55631,7 +55779,7 @@ mod tests {
     fn large_most_connected_analysis_shows_pending_then_applies_worker_result() {
         let mut case = super::demo_case();
         let first_link = case.links[0].clone();
-        case.links = vec![first_link.clone(); 20_000];
+        case.links = vec![first_link.clone(); 70_000];
         let mut app = App::automation_context(case, "/tmp/most-connected-worker.case.json");
         app.page = super::WorkspacePage::Chart;
         let context = egui::Context::default();
@@ -55648,13 +55796,19 @@ mod tests {
             app.chart_relationship_type_cache.is_none(),
             "closed relationship filters do not scan every dense link on the first chart frame"
         );
+        let snapshot = app
+            .most_connected_analysis_snapshot
+            .as_ref()
+            .expect("dense ranking snapshot remains pending after the first batch");
+        assert!(snapshot.next_link < app.case.links.len());
+        assert!(app.most_connected_analysis_worker.is_none());
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut time = 0.0;
         loop {
             time += 1.0 / 60.0;
             let _ = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
-            if app.most_connected_analysis_worker.is_none() {
+            if app.most_connected_analysis_cache.is_some() {
                 break;
             }
             assert!(
