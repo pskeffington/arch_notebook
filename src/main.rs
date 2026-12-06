@@ -60148,7 +60148,6 @@ mod tests {
             app.pending_case_action,
             Some(super::PendingCaseAction::Open)
         ));
-
         app.request_case_action(super::PendingCaseAction::New);
         assert!(matches!(
             app.pending_case_action,
@@ -60244,6 +60243,17 @@ mod tests {
             app.pending_case_action,
             Some(super::PendingCaseAction::Open)
         ));
+        time += 1.0 / 60.0;
+        let confirmation =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(
+            find_headless_text_point(
+                &confirmation,
+                "This case has unsaved changes. Discard them and continue?"
+            )
+            .is_some(),
+            "File → Open case must expose the unsaved-change confirmation"
+        );
     }
 
     #[test]
