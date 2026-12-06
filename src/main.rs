@@ -3273,6 +3273,7 @@ struct App {
     chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Arc<Vec<usize>>)>,
     chart_entity_position_cache: Option<ChartEntityPositionCache>,
     chart_entity_position_worker: Option<ChartEntityPositionWorker>,
+    chart_relationship_type_cache: Option<(Uuid, u64, Option<Uuid>, Arc<Vec<String>>)>,
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
     most_connected_analysis_worker: Option<MostConnectedAnalysisWorker>,
     most_connected_graph_revision: u64,
@@ -3781,6 +3782,7 @@ enum EntitySort {
     Connections,
 }
 
+#[cfg(test)]
 fn compare_casefolded(first: &str, second: &str) -> std::cmp::Ordering {
     first
         .chars()
@@ -4019,6 +4021,7 @@ impl Default for App {
             chart_entity_order_cache: None,
             chart_entity_position_cache: None,
             chart_entity_position_worker: None,
+            chart_relationship_type_cache: None,
             most_connected_analysis_cache: None,
             most_connected_analysis_worker: None,
             most_connected_graph_revision: 0,
@@ -4424,22 +4427,23 @@ impl App {
 
         let mut indices: Vec<usize> = (0..self.case.entities.len()).collect();
         match self.entity_sort {
-            EntitySort::Name => indices.sort_by(|left, right| {
-                compare_casefolded(
-                    &self.case.entities[*left].name,
-                    &self.case.entities[*right].name,
-                )
+            EntitySort::Name => indices.sort_by_cached_key(|index| {
+                self.case.entities[*index]
+                    .name
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .collect::<String>()
             }),
-            EntitySort::Type => indices.sort_by(|left, right| {
-                compare_casefolded(
-                    &self.case.entities[*left].kind,
-                    &self.case.entities[*right].kind,
+            EntitySort::Type => indices.sort_by_cached_key(|index| {
+                let entity = &self.case.entities[*index];
+                (
+                    entity
+                        .kind
+                        .chars()
+                        .flat_map(char::to_lowercase)
+                        .collect::<String>(),
+                    entity.name.clone(),
                 )
-                .then_with(|| {
-                    self.case.entities[*left]
-                        .name
-                        .cmp(&self.case.entities[*right].name)
-                })
             }),
             EntitySort::Connections => {}
         }
@@ -5891,6 +5895,7 @@ impl App {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
         self.chart_entity_order_cache = None;
         self.invalidate_chart_entity_position_cache();
+        self.chart_relationship_type_cache = None;
         if let Some(worker) = self.most_connected_analysis_worker.take() {
             worker.cancel.store(true, Ordering::Release);
         }
@@ -6274,6 +6279,58 @@ impl App {
         overview
     }
 
+    fn chart_relationship_types(&mut self) -> Arc<Vec<String>> {
+        let chart_id = self.case.active_chart_id;
+        let graph_revision = self.most_connected_graph_revision;
+        let active_template = self.case.active_chart_template;
+        if let Some((cached_chart, cached_revision, cached_template, types)) =
+            self.chart_relationship_type_cache.as_ref()
+            && (*cached_chart, *cached_revision, *cached_template)
+                == (chart_id, graph_revision, active_template)
+        {
+            return Arc::clone(types);
+        }
+
+        let mut link_types = [
+            "ASSOCIATED WITH",
+            "TRANSACTED WITH",
+            "CONTACTED",
+            "TRAVELED TO",
+            "OWNS",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        let mut seen_link_types = link_types
+            .iter()
+            .map(|label| label.to_ascii_lowercase())
+            .collect::<HashSet<_>>();
+        for link in &self.case.links {
+            let label = link.label.trim();
+            if !label.is_empty() && seen_link_types.insert(label.to_ascii_lowercase()) {
+                link_types.push(label.to_owned());
+            }
+        }
+        if let Some(template) = active_template
+            .and_then(|id| self.case.chart_templates.iter().find(|item| item.id == id))
+        {
+            for label in &template.relationship_types {
+                if seen_link_types.insert(label.to_ascii_lowercase()) {
+                    link_types.push(label.clone());
+                }
+            }
+        }
+        link_types.sort_by_key(|label| label.to_ascii_lowercase());
+        let link_types = Arc::new(link_types);
+        self.chart_relationship_type_cache = Some((
+            chart_id,
+            graph_revision,
+            active_template,
+            Arc::clone(&link_types),
+        ));
+        link_types
+    }
+
     fn chart_creation_options(&mut self) -> &ChartCreationOptionsCache {
         let chart_id = self.case.active_chart_id;
         let graph_revision = self.most_connected_graph_revision;
@@ -6307,38 +6364,7 @@ impl App {
             }
             entity_types.sort_by_key(|kind| kind.to_ascii_lowercase());
 
-            let mut link_types = [
-                "ASSOCIATED WITH",
-                "TRANSACTED WITH",
-                "CONTACTED",
-                "TRAVELED TO",
-                "OWNS",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-            let mut seen_link_types = link_types
-                .iter()
-                .map(|label| label.to_ascii_lowercase())
-                .collect::<HashSet<_>>();
-            for link in &self.case.links {
-                let label = link.label.trim();
-                if !label.is_empty() && seen_link_types.insert(label.to_ascii_lowercase()) {
-                    link_types.push(label.to_owned());
-                }
-            }
-            if let Some(template) = self
-                .case
-                .active_chart_template
-                .and_then(|id| self.case.chart_templates.iter().find(|item| item.id == id))
-            {
-                for label in &template.relationship_types {
-                    if seen_link_types.insert(label.to_ascii_lowercase()) {
-                        link_types.push(label.clone());
-                    }
-                }
-            }
-            link_types.sort_by_key(|label| label.to_ascii_lowercase());
+            let link_types = self.chart_relationship_types();
             let link_entities = self
                 .case
                 .entities
@@ -6362,7 +6388,7 @@ impl App {
                 chart_id,
                 graph_revision,
                 entity_types: Arc::new(entity_types),
-                link_types: Arc::new(link_types),
+                link_types,
                 link_entities: Arc::new(link_entities),
                 entity_ids: Arc::new(entity_ids),
                 entity_label_indices: Arc::new(entity_label_indices),
@@ -6782,7 +6808,7 @@ impl App {
             return (self.most_connected_analysis(), false);
         }
 
-        let relationship_types = Arc::clone(&self.chart_creation_options().link_types);
+        let relationship_types = self.chart_relationship_types();
         if self
             .most_connected_relationship
             .as_deref()
@@ -6990,6 +7016,7 @@ impl App {
             chart_entity_order_cache: None,
             chart_entity_position_cache: None,
             chart_entity_position_worker: None,
+            chart_relationship_type_cache: None,
             most_connected_analysis_cache: None,
             most_connected_analysis_worker: None,
             most_connected_graph_revision: 0,
@@ -23486,30 +23513,30 @@ impl eframe::App for App {
                             ui.close_menu();
                         }
                     });
-                    let (link_types, link_entities, entity_ids, entity_label_indices) = {
-                        let options = self.chart_creation_options();
-                        (
-                            Arc::clone(&options.link_types),
-                            Arc::clone(&options.link_entities),
-                            Arc::clone(&options.entity_ids),
-                            Arc::clone(&options.entity_label_indices),
-                        )
-                    };
-                    if self.new_link_from.is_none_or(|id| !entity_ids.contains(&id)) {
-                        self.new_link_from = self
-                            .selected
-                            .filter(|id| entity_ids.contains(id))
-                            .or_else(|| link_entities.first().map(|option| option.id));
-                    }
-                    if self.new_link_to.is_none_or(|id| !entity_ids.contains(&id))
-                        || self.new_link_to == self.new_link_from
-                    {
-                        self.new_link_to = link_entities
-                            .iter()
-                            .map(|option| option.id)
-                            .find(|id| Some(*id) != self.new_link_from);
-                    }
                     ui.menu_button("＋ Link", |ui| {
+                        let (link_types, link_entities, entity_ids, entity_label_indices) = {
+                            let options = self.chart_creation_options();
+                            (
+                                Arc::clone(&options.link_types),
+                                Arc::clone(&options.link_entities),
+                                Arc::clone(&options.entity_ids),
+                                Arc::clone(&options.entity_label_indices),
+                            )
+                        };
+                        if self.new_link_from.is_none_or(|id| !entity_ids.contains(&id)) {
+                            self.new_link_from = self
+                                .selected
+                                .filter(|id| entity_ids.contains(id))
+                                .or_else(|| link_entities.first().map(|option| option.id));
+                        }
+                        if self.new_link_to.is_none_or(|id| !entity_ids.contains(&id))
+                            || self.new_link_to == self.new_link_from
+                        {
+                            self.new_link_to = link_entities
+                                .iter()
+                                .map(|option| option.id)
+                                .find(|id| Some(*id) != self.new_link_from);
+                        }
                         if link_entities.len() < 2 {
                             ui.label("Add another entity before creating a link.");
                             return;
@@ -55492,6 +55519,12 @@ mod tests {
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
                 .expect("checked-in chart fixture is valid");
         let mut app = App::automation_context(case, "/tmp/chart-creation-options-cache.case.json");
+        let initial_relationship_types = app.chart_relationship_types();
+        let repeated_relationship_types = app.chart_relationship_types();
+        assert!(std::sync::Arc::ptr_eq(
+            &initial_relationship_types,
+            &repeated_relationship_types
+        ));
 
         let initial = {
             let options = app.chart_creation_options();
@@ -55547,6 +55580,10 @@ mod tests {
                 .all(|option| initial.entity_ids.contains(&option.id))
         );
         assert_eq!(initial.graph_revision, repeated.graph_revision);
+        assert!(std::sync::Arc::ptr_eq(
+            &initial_relationship_types,
+            &initial.link_types
+        ));
 
         app.case.entities[0].name = "Renamed toolbar entity".into();
         app.invalidate_network_groups();
@@ -55558,6 +55595,11 @@ mod tests {
             )
         };
         assert_ne!(initial.graph_revision, refreshed.0);
+        let refreshed_relationship_types = app.chart_relationship_types();
+        assert!(!std::sync::Arc::ptr_eq(
+            &initial_relationship_types,
+            &refreshed_relationship_types
+        ));
         assert!(
             refreshed
                 .1
@@ -55570,6 +55612,11 @@ mod tests {
         let refreshed = std::sync::Arc::clone(&app.chart_creation_options().link_types);
         assert!(
             refreshed
+                .iter()
+                .any(|label| label == "New toolbar relation")
+        );
+        assert!(
+            app.chart_relationship_types()
                 .iter()
                 .any(|label| label == "New toolbar relation")
         );
@@ -55681,13 +55728,22 @@ mod tests {
         app.page = super::WorkspacePage::Chart;
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
+        assert!(app.chart_creation_options_cache.is_none());
         let initial = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(
+            app.chart_creation_options_cache.is_none(),
+            "closed link menu must not build 10k entity options"
+        );
         let mut time = 0.0;
         let _clicked = click_headless_visible_text(
             &context, &mut app, &mut frame, &mut time, &initial, "＋ Link",
         );
         time += 1.0 / 60.0;
         let menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(
+            app.chart_creation_options_cache.is_some(),
+            "opening the link menu builds its endpoint options on demand"
+        );
         let texts = collect_headless_texts(&menu);
         assert_eq!(
             texts

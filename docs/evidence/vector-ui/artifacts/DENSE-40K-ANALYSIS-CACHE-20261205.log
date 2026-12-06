@@ -1,0 +1,125 @@
+    Finished `release` profile [optimized] target(s) in 0.14s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::benchmark_headless_chart_ui_and_tessellation_cpu ... {
+  "benchmark": "headless_chart_ui_and_egui_tessellation_cpu",
+  "culling_order": [
+    true,
+    false
+  ],
+  "dataset_label": "Synthetic 40k entities / 400k links, post sidebar and relationship-type cache",
+  "fixture_path": "/home/sysadmin/tmp/arch-notebook-dense-40k-400k-analysis.case.json",
+  "fixture_sha256": "1c2aa2bfea0ae3cb3b02ee6a2c22f5645847637014b5f46f71c24bd360a6cce7",
+  "pan_points": [
+    0.0,
+    0.0
+  ],
+  "picking_probe": {
+    "nearby_routes_for_pointer": 2,
+    "outcome": "Only currently rendered route indices are considered and the selected test route resolves",
+    "pick_scan": {
+      "max_ns": 22504,
+      "mean_ns": 4633,
+      "median_ns": 4015,
+      "min_ns": 3943,
+      "p95_ns": 4176,
+      "samples": 30
+    },
+    "repeated_pick_samples": 30,
+    "selected_test_route_index": 0,
+    "status": "PASS",
+    "visible_route_candidates": 24
+  },
+  "sample_order": "culling variants alternate order within each warmup and measurement pair",
+  "schema_version": 2,
+  "scope": "headless full-app egui frame build and egui CPU tessellation on the same input chart, viewport, zoom, and pan; opt-in show-all-labels and whole-chart-group-focus modes exercise dense overview bounds; focused records are prioritized within the zoom-sized route sample; both culling variants have identical dense draw output because the sample is selected before that toggle; excludes GPU, compositor, presentation, input-to-display latency, and FPS",
+  "show_timeline": false,
+  "timeline_range": null,
+  "variants": [
+    {
+      "analysis_sections_collapsed": false,
+      "culling_enabled": true,
+      "draw_output": {
+        "clipped_shapes": 3328,
+        "mesh_indices": 277218,
+        "mesh_vertices": 82861,
+        "tessellated_primitives": 13
+      },
+      "entities": 40000,
+      "first_frame_update_ns": 88124134,
+      "focus_mode": "none",
+      "iterations": 30,
+      "labels": 0,
+      "relationship_records": 400000,
+      "show_all_relationship_labels": false,
+      "show_timeline": false,
+      "timeline_range": null,
+      "timings": {
+        "app_update_frame_build": {
+          "max_ns": 18202327,
+          "mean_ns": 14085396,
+          "median_ns": 13638105,
+          "min_ns": 13184504,
+          "p95_ns": 15350939,
+          "samples": 30
+        },
+        "egui_cpu_tessellation": {
+          "max_ns": 1164683,
+          "mean_ns": 892762,
+          "median_ns": 853715,
+          "min_ns": 782544,
+          "p95_ns": 1089337,
+          "samples": 30
+        }
+      },
+      "warmup_runs": 5
+    },
+    {
+      "analysis_sections_collapsed": false,
+      "culling_enabled": false,
+      "draw_output": {
+        "clipped_shapes": 3328,
+        "mesh_indices": 277218,
+        "mesh_vertices": 82861,
+        "tessellated_primitives": 13
+      },
+      "entities": 40000,
+      "first_frame_update_ns": 91033826,
+      "focus_mode": "none",
+      "iterations": 30,
+      "labels": 0,
+      "relationship_records": 400000,
+      "show_all_relationship_labels": false,
+      "show_timeline": false,
+      "timeline_range": null,
+      "timings": {
+        "app_update_frame_build": {
+          "max_ns": 15312712,
+          "mean_ns": 13962872,
+          "median_ns": 13674097,
+          "min_ns": 12877857,
+          "p95_ns": 15225629,
+          "samples": 30
+        },
+        "egui_cpu_tessellation": {
+          "max_ns": 1192658,
+          "mean_ns": 913921,
+          "median_ns": 879079,
+          "min_ns": 792925,
+          "p95_ns": 1116689,
+          "samples": 30
+        }
+      },
+      "warmup_runs": 5
+    }
+  ],
+  "viewport_points": {
+    "height": 900,
+    "width": 1440
+  }
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 167 filtered out; finished in 4.95s
+
