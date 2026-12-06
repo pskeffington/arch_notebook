@@ -1072,6 +1072,28 @@ struct ChartEntityPositionCache {
     dense_overview: Option<(Option<Uuid>, Arc<DenseEntityOverview>)>,
 }
 
+#[derive(Clone, PartialEq)]
+struct ChartEntityPositionWorkerKey {
+    chart_id: Uuid,
+    graph_revision: u64,
+    viewport: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    coordinates: ChartCoordinateMap,
+    included_link_indices: Vec<usize>,
+}
+
+struct ChartEntityPositionWorkerResult {
+    key: ChartEntityPositionWorkerKey,
+    positions: HashMap<Uuid, egui::Pos2>,
+}
+
+struct ChartEntityPositionWorker {
+    key: ChartEntityPositionWorkerKey,
+    cancel: Arc<AtomicBool>,
+    receiver: Receiver<ChartEntityPositionWorkerResult>,
+}
+
 #[derive(Clone)]
 struct CommunityLayoutWorkerResult {
     chart_id: Uuid,
@@ -3250,6 +3272,7 @@ struct App {
     entity_sort: EntitySort,
     chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Arc<Vec<usize>>)>,
     chart_entity_position_cache: Option<ChartEntityPositionCache>,
+    chart_entity_position_worker: Option<ChartEntityPositionWorker>,
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
     most_connected_analysis_worker: Option<MostConnectedAnalysisWorker>,
     most_connected_graph_revision: u64,
@@ -3995,6 +4018,7 @@ impl Default for App {
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
             chart_entity_position_cache: None,
+            chart_entity_position_worker: None,
             most_connected_analysis_cache: None,
             most_connected_analysis_worker: None,
             most_connected_graph_revision: 0,
@@ -5216,7 +5240,7 @@ impl App {
     }
 
     fn normalize_active_chart_coordinates(&mut self) {
-        self.chart_entity_position_cache = None;
+        self.invalidate_chart_entity_position_cache();
         match rebase_case_chart_coordinates(&mut self.case) {
             Some((out_of_range_entities, entity_count, label_count)) => {
                 self.status = format!(
@@ -5326,7 +5350,7 @@ impl App {
         self.chart_pan = chart_pan_from_saved(target.pan);
         self.reset_chart_creation_drafts();
         self.chart_creation_options_cache = None;
-        self.chart_entity_position_cache = None;
+        self.invalidate_chart_entity_position_cache();
         self.clear_chart_entity_selection();
         self.selected_link = None;
         self.chart_focus = None;
@@ -5856,9 +5880,17 @@ impl App {
         self.status = format!("CHART TEMPLATE DELETED · {template}");
     }
 
+    fn invalidate_chart_entity_position_cache(&mut self) {
+        self.chart_entity_position_cache = None;
+        if let Some(worker) = self.chart_entity_position_worker.take() {
+            worker.cancel.store(true, Ordering::Release);
+        }
+    }
+
     fn invalidate_network_groups(&mut self) {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
         self.chart_entity_order_cache = None;
+        self.invalidate_chart_entity_position_cache();
         if let Some(worker) = self.most_connected_analysis_worker.take() {
             worker.cancel.store(true, Ordering::Release);
         }
@@ -6080,6 +6112,138 @@ impl App {
             .as_ref()
             .expect("chart positions and routes were just cached");
         (Arc::clone(&cache.positions), route_lanes)
+    }
+
+    fn cached_or_request_dense_chart_entity_positions(
+        &mut self,
+        context: &egui::Context,
+        rect: egui::Rect,
+        zoom: f32,
+        pan: egui::Vec2,
+        coordinates: ChartCoordinateMap,
+        included_link_indices: &[usize],
+    ) -> Option<(Arc<HashMap<Uuid, egui::Pos2>>, Arc<Vec<f32>>)> {
+        let key = ChartEntityPositionWorkerKey {
+            chart_id: self.case.active_chart_id,
+            graph_revision: self.most_connected_graph_revision,
+            viewport: rect,
+            zoom,
+            pan,
+            coordinates,
+            included_link_indices: included_link_indices.to_vec(),
+        };
+        if let Some(cache) = self.chart_entity_position_cache.as_ref()
+            && cache.chart_id == key.chart_id
+            && cache.graph_revision == key.graph_revision
+            && cache.viewport == key.viewport
+            && cache.zoom == key.zoom
+            && cache.pan == key.pan
+            && cache.coordinates.min == key.coordinates.min
+            && cache.coordinates.max == key.coordinates.max
+            && cache.coordinates.identity == key.coordinates.identity
+            && cache.included_link_indices == key.included_link_indices
+        {
+            return Some((Arc::clone(&cache.positions), Arc::clone(&cache.route_lanes)));
+        }
+
+        if self
+            .chart_entity_position_worker
+            .as_ref()
+            .is_some_and(|worker| worker.key != key)
+        {
+            if let Some(worker) = self.chart_entity_position_worker.take() {
+                worker.cancel.store(true, Ordering::Release);
+            }
+        }
+
+        let completed = self
+            .chart_entity_position_worker
+            .as_ref()
+            .map(|worker| worker.receiver.try_recv());
+        match completed {
+            Some(Ok(result)) => {
+                self.chart_entity_position_worker = None;
+                if result.key == key {
+                    let positions = Arc::new(result.positions);
+                    let route_lanes = Arc::new(chart_route_lanes_with_positions(
+                        &self.case,
+                        &positions,
+                        included_link_indices,
+                    ));
+                    self.chart_entity_position_cache = Some(ChartEntityPositionCache {
+                        chart_id: key.chart_id,
+                        graph_revision: key.graph_revision,
+                        viewport: key.viewport,
+                        zoom: key.zoom,
+                        pan: key.pan,
+                        coordinates: key.coordinates,
+                        included_link_indices: key.included_link_indices,
+                        positions: Arc::clone(&positions),
+                        route_lanes: Arc::clone(&route_lanes),
+                        dense_overview: None,
+                    });
+                    return Some((positions, route_lanes));
+                }
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.chart_entity_position_worker = None;
+            }
+            Some(Err(mpsc::TryRecvError::Empty)) | None => {}
+        }
+
+        if self.chart_entity_position_worker.is_none() {
+            let entities = self
+                .case
+                .entities
+                .iter()
+                .map(|entity| (entity.id, entity.x, entity.y))
+                .collect::<Vec<_>>();
+            let worker_key = key.clone();
+            let (sender, receiver) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker_cancel = Arc::clone(&cancel);
+            let worker_started = std::thread::Builder::new()
+                .name("chart-entity-positions".into())
+                .spawn(move || {
+                    let transform = ChartTransform::with_coordinates(
+                        worker_key.viewport,
+                        worker_key.zoom,
+                        worker_key.pan,
+                        worker_key.coordinates,
+                    );
+                    let mut positions = HashMap::with_capacity(entities.len());
+                    for (index, (id, x, y)) in entities.into_iter().enumerate() {
+                        if index % 512 == 0 && worker_cancel.load(Ordering::Acquire) {
+                            return;
+                        }
+                        positions.insert(id, transform.normalized_to_screen(x, y));
+                    }
+                    if !worker_cancel.load(Ordering::Acquire) {
+                        let _ = sender.send(ChartEntityPositionWorkerResult {
+                            key: worker_key,
+                            positions,
+                        });
+                    }
+                });
+            if worker_started.is_ok() {
+                self.chart_entity_position_worker = Some(ChartEntityPositionWorker {
+                    key,
+                    cancel,
+                    receiver,
+                });
+            } else {
+                return Some(self.cached_chart_entity_positions(
+                    rect,
+                    zoom,
+                    pan,
+                    coordinates,
+                    included_link_indices,
+                ));
+            }
+        }
+
+        context.request_repaint_after(Duration::from_millis(16));
+        None
     }
 
     fn cached_dense_entity_overview(
@@ -6825,6 +6989,7 @@ impl App {
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
             chart_entity_position_cache: None,
+            chart_entity_position_worker: None,
             most_connected_analysis_cache: None,
             most_connected_analysis_worker: None,
             most_connected_graph_revision: 0,
@@ -15670,7 +15835,7 @@ impl App {
             }
         }
         self.case.chart_coordinate_bounds = None;
-        self.chart_entity_position_cache = None;
+        self.invalidate_chart_entity_position_cache();
         self.chart_zoom = 1.0;
         self.chart_pan = egui::Vec2::ZERO;
         self.chart_focus = None;
@@ -15788,7 +15953,7 @@ impl App {
                     }
                 }
                 self.case.chart_coordinate_bounds = None;
-                self.chart_entity_position_cache = None;
+                self.invalidate_chart_entity_position_cache();
                 self.chart_zoom = 1.0;
                 self.chart_pan = egui::Vec2::ZERO;
                 self.chart_focus = None;
@@ -15835,7 +16000,7 @@ impl App {
             entity.y = *y;
         }
         self.case.chart_coordinate_bounds = None;
-        self.chart_entity_position_cache = None;
+        self.invalidate_chart_entity_position_cache();
         self.chart_zoom = 1.0;
         self.chart_pan = egui::Vec2::ZERO;
         self.chart_focus = None;
@@ -17420,7 +17585,7 @@ struct ChartTransform {
     coordinates: ChartCoordinateMap,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct ChartCoordinateMap {
     min: egui::Pos2,
     max: egui::Pos2,
@@ -28661,13 +28826,41 @@ impl eframe::App for App {
                         let chart_transform=ChartTransform::with_coordinates(rect,chart_zoom,chart_pan,coordinates);
                         let center=|e:&Entity|chart_transform.normalized_to_screen(e.x,e.y);
                         let chart_prepare_started = Instant::now();
-                        let (chart_entity_positions, route_lanes) = self.cached_chart_entity_positions(
-                            rect,
-                            chart_zoom,
-                            chart_pan,
-                            coordinates,
-                            &visible_link_indices,
-                        );
+                        let chart_geometry = if dense_node_mode {
+                            self.cached_or_request_dense_chart_entity_positions(
+                                ctx,
+                                rect,
+                                chart_zoom,
+                                chart_pan,
+                                coordinates,
+                                &visible_link_indices,
+                            )
+                        } else {
+                            Some(self.cached_chart_entity_positions(
+                                rect,
+                                chart_zoom,
+                                chart_pan,
+                                coordinates,
+                                &visible_link_indices,
+                            ))
+                        };
+                        let Some((chart_entity_positions, route_lanes)) = chart_geometry else {
+                            record_chart_diagnostic(
+                                "chart_prepare",
+                                chart_prepare_started.elapsed(),
+                                self.case.entities.len(),
+                                self.case.links.len(),
+                                self.case.labels.len(),
+                            );
+                            p.text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "PREPARING DENSE CHART VIEW…",
+                                egui::FontId::proportional(14.0),
+                                muted,
+                            );
+                            return;
+                        };
                         let entity_positions = chart_entity_positions.as_ref();
                         let hovered_entity_id = response
                             .hover_pos()
@@ -30166,7 +30359,7 @@ impl eframe::App for App {
                                             entity.y = origin_y + dy;
                                         }
                                     }
-                                    self.chart_entity_position_cache = None;
+                                    self.invalidate_chart_entity_position_cache();
                                 } else if self.selected.is_none() {
                                     self.chart_pan = self.chart_pan_origin + response.drag_delta();
                                 }
@@ -33677,6 +33870,7 @@ impl eframe::App for App {
                             self.community_analysis = None;
                             self.selected_community_interaction = None;
                         }
+
                         if most_connected_graph_changed {
                             self.invalidate_network_groups();
                         }
@@ -53294,6 +53488,28 @@ mod tests {
             .shapes
     }
 
+    fn render_until_dense_chart_geometry_ready(
+        context: &egui::Context,
+        app: &mut super::App,
+        frame: &mut eframe::Frame,
+        time: &mut f64,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.chart_entity_position_cache.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "dense chart geometry worker completes within five seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            *time += 1.0 / 60.0;
+            let shapes = render_headless_app_frame(context, app, frame, *time, Vec::new());
+            if app.chart_entity_position_cache.is_some() {
+                return shapes;
+            }
+        }
+        render_headless_app_frame(context, app, frame, *time, Vec::new())
+    }
+
     #[test]
     #[ignore = "opt-in headless UI/tessellation CPU benchmark; see SNG-DELIVERY-002 G4 evidence"]
     fn benchmark_headless_chart_ui_and_tessellation_cpu() {
@@ -53471,6 +53687,25 @@ mod tests {
                             app.most_connected_analysis_cache = Some(result.cache);
                         }
                     }
+                }
+                for variant_index in 0..2 {
+                    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+                    while apps[variant_index].chart_entity_position_cache.is_none()
+                        && Instant::now() < deadline
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        let _ = render_headless_app_frame(
+                            &contexts[variant_index],
+                            &mut apps[variant_index],
+                            &mut frames[variant_index],
+                            (sample + benchmark_time_offset + 1) as f64 / 60.0,
+                            Vec::new(),
+                        );
+                    }
+                    assert!(
+                        apps[variant_index].chart_entity_position_cache.is_some(),
+                        "dense chart geometry worker completes for stable samples"
+                    );
                 }
             }
         }
@@ -54058,6 +54293,14 @@ mod tests {
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(
+            collect_headless_texts(&shapes)
+                .iter()
+                .any(|text| text == "PREPARING DENSE CHART VIEW…")
+        );
+        let mut time = 0.0;
+        let shapes =
+            render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
         assert!(
             !shapes.is_empty(),
             "chart frame should render during analysis"
@@ -54914,6 +55157,89 @@ mod tests {
     }
 
     #[test]
+    fn dense_chart_geometry_worker_publishes_only_the_current_transform() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/chart-position-worker.case.json");
+        while app.case.entities.len() <= super::DENSE_CHART_ENTITY_LIMIT {
+            let mut entity = app.case.entities[0].clone();
+            entity.id = Uuid::new_v4();
+            entity.x = (app.case.entities.len() % 97) as f32 / 97.0;
+            entity.y = (app.case.entities.len() % 89) as f32 / 89.0;
+            app.case.entities.push(entity);
+        }
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let coordinates = super::ChartCoordinateMap::for_case(&app.case);
+        let included_links = (0..app.case.links.len()).collect::<Vec<_>>();
+        let context = egui::Context::default();
+
+        assert!(
+            app.cached_or_request_dense_chart_entity_positions(
+                &context,
+                rect,
+                1.0,
+                egui::Vec2::ZERO,
+                coordinates,
+                &included_links,
+            )
+            .is_none()
+        );
+        assert!(app.chart_entity_position_worker.is_some());
+
+        let changed_zoom = 1.4;
+        assert!(
+            app.cached_or_request_dense_chart_entity_positions(
+                &context,
+                rect,
+                changed_zoom,
+                egui::Vec2::ZERO,
+                coordinates,
+                &included_links,
+            )
+            .is_none()
+        );
+        assert_eq!(
+            app.chart_entity_position_worker
+                .as_ref()
+                .expect("replacement worker is scheduled")
+                .key
+                .zoom,
+            changed_zoom
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let geometry = loop {
+            if let Some(geometry) = app.cached_or_request_dense_chart_entity_positions(
+                &context,
+                rect,
+                changed_zoom,
+                egui::Vec2::ZERO,
+                coordinates,
+                &included_links,
+            ) {
+                break geometry;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "dense chart position worker completes within five seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert_eq!(geometry.0.len(), app.case.entities.len());
+        let entity = &app.case.entities[0];
+        let expected = super::ChartTransform::with_coordinates(
+            rect,
+            changed_zoom,
+            egui::Vec2::ZERO,
+            coordinates,
+        )
+        .normalized_to_screen(entity.x, entity.y);
+        assert_eq!(geometry.0[&entity.id], expected);
+        assert!(app.chart_entity_position_worker.is_none());
+    }
+
+    #[test]
     fn analysis_filter_label_truncation_is_unicode_safe_and_stable() {
         assert_eq!(analysis_filter_visible_chars(240.0), 10);
         assert_eq!(analysis_filter_visible_chars(320.0), 16);
@@ -55302,6 +55628,21 @@ mod tests {
         assert!(
             overview_text
                 .iter()
+                .any(|text| text == "PREPARING DENSE CHART VIEW…")
+        );
+        assert!(
+            !overview_text
+                .iter()
+                .any(|text| text.starts_with("Scale entity ")),
+            "preparation state should not draw individual entity labels"
+        );
+        let mut time = 0.0;
+        let overview =
+            render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
+        let overview_text = collect_headless_texts(&overview);
+        assert!(
+            overview_text
+                .iter()
                 .any(|text| text.starts_with("DENSE OVERVIEW ·")),
             "large entity-only imports should disclose their condensed overview"
         );
@@ -55313,8 +55654,8 @@ mod tests {
         );
 
         app.selected = Some(Uuid::from_u128(1));
-        let detail =
-            render_headless_app_frame(&context, &mut app, &mut frame, 1.0 / 60.0, Vec::new());
+        time += 1.0 / 60.0;
+        let detail = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         assert!(
             collect_headless_texts(&detail)
                 .iter()
@@ -58161,6 +58502,14 @@ mod tests {
         assert!(app.status.contains("CHART REMAINS RESPONSIVE"));
         let mut frame = eframe::Frame::_new_kittest();
         let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(
+            collect_headless_texts(&shapes)
+                .iter()
+                .any(|text| text == "PREPARING DENSE CHART VIEW…")
+        );
+        let mut time = 0.0;
+        let shapes =
+            render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
         assert!(
             !shapes.is_empty(),
             "large chart produces a frame during analysis"
@@ -62851,6 +63200,14 @@ mod tests {
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(
+            collect_headless_texts(&shapes)
+                .iter()
+                .any(|text| text == "PREPARING DENSE CHART VIEW…")
+        );
+        let mut time = 0.0;
+        let shapes =
+            render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
         let visible_text = collect_headless_texts(&shapes);
 
         assert!(
