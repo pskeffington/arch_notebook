@@ -1102,6 +1102,7 @@ struct ChartEntityPositionCache {
     coordinates: ChartCoordinateMap,
     included_link_indices: Vec<usize>,
     positions: Arc<HashMap<Uuid, egui::Pos2>>,
+    visible_entity_indices: Arc<Vec<usize>>,
     route_lanes: Arc<Vec<f32>>,
     dense_overview: Option<(Option<Uuid>, Arc<DenseEntityOverview>)>,
 }
@@ -3328,6 +3329,7 @@ struct App {
     chart_link_overlap_cycle: usize,
     page: WorkspacePage,
     entity_sort: EntitySort,
+    chart_entity_index_cache: Option<(Uuid, u64, Arc<HashMap<Uuid, usize>>)>,
     chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Arc<Vec<usize>>)>,
     chart_entity_order_snapshot: Option<ChartEntityOrderSnapshot>,
     chart_entity_order_worker: Option<ChartEntityOrderWorker>,
@@ -4079,6 +4081,7 @@ impl Default for App {
             chart_link_overlap_cycle: 0,
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
+            chart_entity_index_cache: None,
             chart_entity_order_cache: None,
             chart_entity_order_snapshot: None,
             chart_entity_order_worker: None,
@@ -4479,6 +4482,29 @@ fn demo_case() -> CaseFile {
 }
 
 impl App {
+    fn cached_chart_entity_indices(&mut self) -> Arc<HashMap<Uuid, usize>> {
+        let key = (
+            self.case.active_chart_id,
+            self.most_connected_graph_revision,
+        );
+        if let Some((chart_id, revision, indices)) = &self.chart_entity_index_cache
+            && (*chart_id, *revision) == key
+        {
+            return Arc::clone(indices);
+        }
+        let started = Instant::now();
+        let indices = Arc::new(chart_entity_indices(&self.case));
+        record_chart_diagnostic(
+            "chart_entity_index_cache_build",
+            started.elapsed(),
+            self.case.entities.len(),
+            self.case.links.len(),
+            self.case.labels.len(),
+        );
+        self.chart_entity_index_cache = Some((key.0, key.1, Arc::clone(&indices)));
+        indices
+    }
+
     fn sorted_chart_entity_indices(&mut self) -> Arc<Vec<usize>> {
         let graph_revision = self.most_connected_graph_revision;
         if let Some((chart_id, sort, cached_revision, indices)) = &self.chart_entity_order_cache
@@ -6100,6 +6126,7 @@ impl App {
 
     fn invalidate_network_groups(&mut self) {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
+        self.chart_entity_index_cache = None;
         self.chart_entity_order_cache = None;
         self.chart_entity_order_snapshot = None;
         if let Some(worker) = self.chart_entity_order_worker.take() {
@@ -6307,6 +6334,9 @@ impl App {
         }
 
         let positions = chart_entity_positions_for_case(&self.case, rect, zoom, pan, coordinates);
+        let visible_entity_indices = Arc::new(chart_visible_entity_paint_indices(
+            &self.case, &positions, rect, zoom,
+        ));
         let route_lanes = Arc::new(chart_route_lanes_with_positions(
             &self.case,
             &positions,
@@ -6321,6 +6351,7 @@ impl App {
             coordinates,
             included_link_indices: included_link_indices.to_vec(),
             positions: Arc::new(positions),
+            visible_entity_indices,
             route_lanes: Arc::clone(&route_lanes),
             dense_overview: None,
         });
@@ -6382,6 +6413,12 @@ impl App {
                 self.chart_entity_position_worker = None;
                 if result.key == key {
                     let positions = Arc::new(result.positions);
+                    let visible_entity_indices = Arc::new(chart_visible_entity_paint_indices(
+                        &self.case,
+                        &positions,
+                        key.viewport,
+                        key.zoom,
+                    ));
                     let route_lanes = Arc::new(chart_route_lanes_with_positions(
                         &self.case,
                         &positions,
@@ -6396,6 +6433,7 @@ impl App {
                         coordinates: key.coordinates,
                         included_link_indices: key.included_link_indices,
                         positions: Arc::clone(&positions),
+                        visible_entity_indices,
                         route_lanes: Arc::clone(&route_lanes),
                         dense_overview: None,
                     });
@@ -7300,6 +7338,7 @@ impl App {
             chart_link_overlap_cycle: 0,
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
+            chart_entity_index_cache: None,
             chart_entity_order_cache: None,
             chart_entity_order_snapshot: None,
             chart_entity_order_worker: None,
@@ -29210,7 +29249,7 @@ impl eframe::App for App {
                         {
                             response = response.on_hover_text(&entity.name);
                         }
-                        let entity_indices = chart_entity_indices(&self.case);
+                        let entity_indices = self.cached_chart_entity_indices();
                         let path_entities: HashSet<Uuid> = self.path_result.iter().copied().collect();
                         let selected_link_entities: HashSet<Uuid> = self
                             .selected_link
@@ -29374,9 +29413,16 @@ impl eframe::App for App {
                             let mut indices: Vec<_> =
                                 dense_entity_overview.markers.keys().copied().collect();
                             indices.sort_unstable();
-                            indices
+                            Arc::new(indices)
+                        } else if dense_node_mode {
+                            self.chart_entity_position_cache
+                                .as_ref()
+                                .map(|cache| Arc::clone(&cache.visible_entity_indices))
+                                .unwrap_or_else(|| {
+                                    Arc::new((0..self.case.entities.len()).collect())
+                                })
                         } else {
-                            (0..self.case.entities.len()).collect()
+                            Arc::new((0..self.case.entities.len()).collect())
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if dense_node_overview {
@@ -29802,7 +29848,7 @@ impl eframe::App for App {
                             self.case.labels.len(),
                         );
                         let chart_entity_paint_started = Instant::now();
-                        for entity_index in entity_paint_indices {
+                        for entity_index in entity_paint_indices.iter().copied() {
                             let Some(e) = self.case.entities.get(entity_index) else {
                                 continue;
                             };
@@ -35542,6 +35588,29 @@ fn chart_entity_positions_for_case(
                 entity.id,
                 transform.normalized_to_screen(entity.x, entity.y),
             )
+        })
+        .collect()
+}
+
+fn chart_visible_entity_paint_indices(
+    case: &CaseFile,
+    positions: &HashMap<Uuid, egui::Pos2>,
+    viewport: egui::Rect,
+    zoom: f32,
+) -> Vec<usize> {
+    case.entities
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entity)| {
+            let center = positions.get(&entity.id)?;
+            let bounds = egui::Rect::from_center_size(*center, egui::vec2(142.0, 56.0) * zoom);
+            chart_entity_paint_may_intersect_viewport(
+                bounds,
+                viewport,
+                zoom,
+                entity.attributes.len(),
+            )
+            .then_some(index)
         })
         .collect()
 }
@@ -55391,6 +55460,30 @@ mod tests {
     }
 
     #[test]
+    fn chart_entity_index_cache_reuses_and_invalidates_on_graph_edits() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/entity-index-cache.case.json");
+        let first = app.cached_chart_entity_indices();
+        let repeated = app.cached_chart_entity_indices();
+        assert!(std::sync::Arc::ptr_eq(&first, &repeated));
+        assert_eq!(first.len(), app.case.entities.len());
+
+        let mut added_entity = app.case.entities[0].clone();
+        added_entity.id = Uuid::from_u128(7_777_777);
+        app.case.entities.push(added_entity);
+        app.invalidate_network_groups();
+        let updated = app.cached_chart_entity_indices();
+        assert!(!std::sync::Arc::ptr_eq(&first, &updated));
+        assert_eq!(updated.len(), app.case.entities.len());
+        assert_eq!(
+            updated.get(&Uuid::from_u128(7_777_777)),
+            Some(&(updated.len() - 1))
+        );
+    }
+
+    #[test]
     fn chart_entity_order_cache_rebuilds_for_name_and_kind_edits() {
         let case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
@@ -55533,7 +55626,7 @@ mod tests {
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
                 .expect("checked-in chart fixture is valid");
         let mut app = App::automation_context(case, "/tmp/chart-position-cache.case.json");
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 260.0));
         let coordinates = super::ChartCoordinateMap::for_case(&app.case);
 
         let included_links = (0..app.case.links.len()).collect::<Vec<_>>();
@@ -55553,6 +55646,23 @@ mod tests {
         );
         assert!(std::sync::Arc::ptr_eq(&first, &repeated));
         assert!(std::sync::Arc::ptr_eq(&first_routes, &repeated_routes));
+        let visible_indices = &app
+            .chart_entity_position_cache
+            .as_ref()
+            .expect("position cache retains its viewport query")
+            .visible_entity_indices;
+        assert!(!visible_indices.is_empty());
+        assert!(visible_indices.len() <= app.case.entities.len());
+        assert!(visible_indices.iter().all(|index| {
+            let entity = &app.case.entities[*index];
+            let center = first[&entity.id];
+            super::chart_entity_paint_may_intersect_viewport(
+                egui::Rect::from_center_size(center, egui::vec2(142.0, 56.0)),
+                rect,
+                1.0,
+                entity.attributes.len(),
+            )
+        }));
         let reduced_route_sample = included_links.iter().take(1).copied().collect::<Vec<_>>();
         let (_, reduced_routes) = app.cached_chart_entity_positions(
             rect,
@@ -55570,19 +55680,26 @@ mod tests {
 
         let (zoomed, _) = app.cached_chart_entity_positions(
             rect,
-            1.2,
+            2.0,
             egui::Vec2::ZERO,
             coordinates,
             &included_links,
         );
         assert!(!std::sync::Arc::ptr_eq(&first, &zoomed));
+        let zoom2_visible_indices = &app
+            .chart_entity_position_cache
+            .as_ref()
+            .expect("zoomed cache retains viewport-visible entities")
+            .visible_entity_indices;
+        assert!(!zoom2_visible_indices.is_empty());
+        assert!(zoom2_visible_indices.len() < app.case.entities.len());
         let previous_position = zoomed[&app.case.entities[0].id];
 
         app.case.entities[0].x += 0.1;
         app.invalidate_network_groups();
         let (updated, _) = app.cached_chart_entity_positions(
             rect,
-            1.2,
+            2.0,
             egui::Vec2::ZERO,
             super::ChartCoordinateMap::for_case(&app.case),
             &included_links,
