@@ -60218,10 +60218,28 @@ mod tests {
 
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
-        let toolbar = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let mut time = 0.0;
+        let toolbar = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         assert!(find_headless_text_point(&toolbar, "File").is_some());
         assert!(find_headless_text_point(&toolbar, "Open case").is_some());
-        app.request_case_action(super::PendingCaseAction::Open);
+        let _clicked = click_headless_visible_text(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File",
+        );
+        time += 1.0 / 60.0;
+        let menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(
+            find_headless_text_point(&menu, "Open case…").is_some(),
+            "File menu visible text: {:?}",
+            collect_headless_texts(&menu)
+        );
+        let _opened = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+        );
         assert!(matches!(
             app.pending_case_action,
             Some(super::PendingCaseAction::Open)
