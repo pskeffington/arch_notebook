@@ -1059,6 +1059,19 @@ struct ChartVectorGeometry {
     route_lanes: Vec<f32>,
 }
 
+struct ChartEntityPositionCache {
+    chart_id: Uuid,
+    graph_revision: u64,
+    viewport: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    coordinates: ChartCoordinateMap,
+    included_link_indices: Vec<usize>,
+    positions: Arc<HashMap<Uuid, egui::Pos2>>,
+    route_lanes: Arc<Vec<f32>>,
+    dense_overview: Option<(Option<Uuid>, Arc<DenseEntityOverview>)>,
+}
+
 #[derive(Clone)]
 struct CommunityLayoutWorkerResult {
     chart_id: Uuid,
@@ -3235,7 +3248,8 @@ struct App {
     chart_link_overlap_cycle: usize,
     page: WorkspacePage,
     entity_sort: EntitySort,
-    chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Vec<usize>)>,
+    chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Arc<Vec<usize>>)>,
+    chart_entity_position_cache: Option<ChartEntityPositionCache>,
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
     most_connected_analysis_worker: Option<MostConnectedAnalysisWorker>,
     most_connected_graph_revision: u64,
@@ -3980,6 +3994,7 @@ impl Default for App {
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
+            chart_entity_position_cache: None,
             most_connected_analysis_cache: None,
             most_connected_analysis_worker: None,
             most_connected_graph_revision: 0,
@@ -4373,20 +4388,14 @@ fn demo_case() -> CaseFile {
 }
 
 impl App {
-    fn sorted_chart_entity_indices(&mut self) -> Vec<usize> {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for entity in &self.case.entities {
-            std::hash::Hash::hash(&entity.id, &mut hasher);
-            std::hash::Hash::hash(&entity.name, &mut hasher);
-            std::hash::Hash::hash(&entity.kind, &mut hasher);
-        }
-        let fingerprint = std::hash::Hasher::finish(&hasher);
-        if let Some((chart_id, sort, cached_fingerprint, indices)) = &self.chart_entity_order_cache
+    fn sorted_chart_entity_indices(&mut self) -> Arc<Vec<usize>> {
+        let graph_revision = self.most_connected_graph_revision;
+        if let Some((chart_id, sort, cached_revision, indices)) = &self.chart_entity_order_cache
             && *chart_id == self.case.active_chart_id
             && *sort == self.entity_sort
-            && *cached_fingerprint == fingerprint
+            && *cached_revision == graph_revision
         {
-            return indices.clone();
+            return Arc::clone(indices);
         }
 
         let mut indices: Vec<usize> = (0..self.case.entities.len()).collect();
@@ -4410,11 +4419,12 @@ impl App {
             }),
             EntitySort::Connections => {}
         }
+        let indices = Arc::new(indices);
         self.chart_entity_order_cache = Some((
             self.case.active_chart_id,
             self.entity_sort,
-            fingerprint,
-            indices.clone(),
+            graph_revision,
+            Arc::clone(&indices),
         ));
         indices
     }
@@ -5206,6 +5216,7 @@ impl App {
     }
 
     fn normalize_active_chart_coordinates(&mut self) {
+        self.chart_entity_position_cache = None;
         match rebase_case_chart_coordinates(&mut self.case) {
             Some((out_of_range_entities, entity_count, label_count)) => {
                 self.status = format!(
@@ -5315,6 +5326,7 @@ impl App {
         self.chart_pan = chart_pan_from_saved(target.pan);
         self.reset_chart_creation_drafts();
         self.chart_creation_options_cache = None;
+        self.chart_entity_position_cache = None;
         self.clear_chart_entity_selection();
         self.selected_link = None;
         self.chart_focus = None;
@@ -5846,6 +5858,7 @@ impl App {
 
     fn invalidate_network_groups(&mut self) {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
+        self.chart_entity_order_cache = None;
         if let Some(worker) = self.most_connected_analysis_worker.take() {
             worker.cancel.store(true, Ordering::Release);
         }
@@ -6018,6 +6031,83 @@ impl App {
             route_indices: Arc::clone(&route_indices),
         });
         route_indices
+    }
+
+    fn cached_chart_entity_positions(
+        &mut self,
+        rect: egui::Rect,
+        zoom: f32,
+        pan: egui::Vec2,
+        coordinates: ChartCoordinateMap,
+        included_link_indices: &[usize],
+    ) -> (Arc<HashMap<Uuid, egui::Pos2>>, Arc<Vec<f32>>) {
+        let chart_id = self.case.active_chart_id;
+        let graph_revision = self.most_connected_graph_revision;
+        if let Some(cache) = self.chart_entity_position_cache.as_ref()
+            && cache.chart_id == chart_id
+            && cache.graph_revision == graph_revision
+            && cache.viewport == rect
+            && cache.zoom == zoom
+            && cache.pan == pan
+            && cache.coordinates.min == coordinates.min
+            && cache.coordinates.max == coordinates.max
+            && cache.coordinates.identity == coordinates.identity
+            && cache.included_link_indices == included_link_indices
+        {
+            return (Arc::clone(&cache.positions), Arc::clone(&cache.route_lanes));
+        }
+
+        let positions = chart_entity_positions_for_case(&self.case, rect, zoom, pan, coordinates);
+        let route_lanes = Arc::new(chart_route_lanes_with_positions(
+            &self.case,
+            &positions,
+            included_link_indices,
+        ));
+        self.chart_entity_position_cache = Some(ChartEntityPositionCache {
+            chart_id,
+            graph_revision,
+            viewport: rect,
+            zoom,
+            pan,
+            coordinates,
+            included_link_indices: included_link_indices.to_vec(),
+            positions: Arc::new(positions),
+            route_lanes: Arc::clone(&route_lanes),
+            dense_overview: None,
+        });
+        let cache = self
+            .chart_entity_position_cache
+            .as_ref()
+            .expect("chart positions and routes were just cached");
+        (Arc::clone(&cache.positions), route_lanes)
+    }
+
+    fn cached_dense_entity_overview(
+        &mut self,
+        individually_painted_entity: Option<Uuid>,
+    ) -> Arc<DenseEntityOverview> {
+        if let Some(cache) = self.chart_entity_position_cache.as_ref()
+            && let Some((cached_entity, overview)) = &cache.dense_overview
+            && *cached_entity == individually_painted_entity
+        {
+            return Arc::clone(overview);
+        }
+        let Some(cache) = self.chart_entity_position_cache.as_ref() else {
+            return Arc::new(DenseEntityOverview::default());
+        };
+        let rect = cache.viewport;
+        let positions = Arc::clone(&cache.positions);
+        let individually_painted = individually_painted_entity.into_iter().collect();
+        let overview = Arc::new(chart_dense_entity_overview(
+            &self.case.entities,
+            &positions,
+            rect,
+            &individually_painted,
+        ));
+        if let Some(cache) = self.chart_entity_position_cache.as_mut() {
+            cache.dense_overview = Some((individually_painted_entity, Arc::clone(&overview)));
+        }
+        overview
     }
 
     fn chart_creation_options(&mut self) -> &ChartCreationOptionsCache {
@@ -6734,6 +6824,7 @@ impl App {
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
+            chart_entity_position_cache: None,
             most_connected_analysis_cache: None,
             most_connected_analysis_worker: None,
             most_connected_graph_revision: 0,
@@ -15579,6 +15670,7 @@ impl App {
             }
         }
         self.case.chart_coordinate_bounds = None;
+        self.chart_entity_position_cache = None;
         self.chart_zoom = 1.0;
         self.chart_pan = egui::Vec2::ZERO;
         self.chart_focus = None;
@@ -15696,6 +15788,7 @@ impl App {
                     }
                 }
                 self.case.chart_coordinate_bounds = None;
+                self.chart_entity_position_cache = None;
                 self.chart_zoom = 1.0;
                 self.chart_pan = egui::Vec2::ZERO;
                 self.chart_focus = None;
@@ -15742,6 +15835,7 @@ impl App {
             entity.y = *y;
         }
         self.case.chart_coordinate_bounds = None;
+        self.chart_entity_position_cache = None;
         self.chart_zoom = 1.0;
         self.chart_pan = egui::Vec2::ZERO;
         self.chart_focus = None;
@@ -24313,12 +24407,8 @@ impl eframe::App for App {
                             && self.entity_sort != EntitySort::Connections;
                         let cached_indices = use_cached_order
                             .then(|| self.sorted_chart_entity_indices());
-                        let mut sorted: Vec<(usize, &Entity, String, String)> = if let Some(indices) = cached_indices {
-                            indices
-                                .into_iter()
-                                .filter_map(|index| self.case.entities.get(index))
-                                .map(|entity| (0, entity, String::new(), String::new()))
-                                .collect()
+                        let mut sorted: Vec<(usize, &Entity, String, String)> = if use_cached_order {
+                            Vec::new()
                         } else {
                             self.case.entities.iter()
                                 .filter(|_| search_entities)
@@ -24352,7 +24442,9 @@ impl eframe::App for App {
                             });
                         }
                         egui::ScrollArea::vertical().show(ui,|ui| {
-                            let entity_matches = sorted.len();
+                            let entity_matches = cached_indices
+                                .as_ref()
+                                .map_or(sorted.len(), |indices| indices.len());
                             if query_terms.is_empty()
                                 && self.chart_search_scope == ChartSearchScope::Relationships
                             {
@@ -24365,9 +24457,19 @@ impl eframe::App for App {
                             }
                             egui::ScrollArea::vertical()
                                 .id_salt("chart_entity_search_results")
-                                .show_rows(ui, 20.0, sorted.len(), |ui, visible_rows| {
+                                .show_rows(ui, 20.0, entity_matches, |ui, visible_rows| {
                                     for row_index in visible_rows {
-                                        let ent = sorted[row_index].1;
+                                        let ent = if let Some(indices) = cached_indices.as_ref() {
+                                            let Some(entity) = indices
+                                                .get(row_index)
+                                                .and_then(|index| self.case.entities.get(*index))
+                                            else {
+                                                continue;
+                                            };
+                                            entity
+                                        } else {
+                                            sorted[row_index].1
+                                        };
                                         let chosen=self.selected_entities.contains(&ent.id);
                                         if ui.selectable_label(chosen,format!("● {}",ent.name)).clicked(){
                                             entity_to_focus = Some((self.case.active_chart_id, ent.id));
@@ -28559,18 +28661,14 @@ impl eframe::App for App {
                         let chart_transform=ChartTransform::with_coordinates(rect,chart_zoom,chart_pan,coordinates);
                         let center=|e:&Entity|chart_transform.normalized_to_screen(e.x,e.y);
                         let chart_prepare_started = Instant::now();
-                        let ChartVectorGeometry {
-                            link_lanes: _,
-                            entity_positions,
-                            route_lanes,
-                        } = chart_vector_geometry_with_coordinates_and_routes(
-                            &self.case,
+                        let (chart_entity_positions, route_lanes) = self.cached_chart_entity_positions(
                             rect,
                             chart_zoom,
                             chart_pan,
                             coordinates,
                             &visible_link_indices,
                         );
+                        let entity_positions = chart_entity_positions.as_ref();
                         let hovered_entity_id = response
                             .hover_pos()
                             .filter(|pointer| {
@@ -28749,17 +28847,10 @@ impl eframe::App for App {
                             && self.chart_focus_group.is_none()
                             && timeline_range.is_none()
                             && self.link_creation_from.is_none();
-                        let individually_painted: HashSet<Uuid> =
-                            hovered_entity_id.into_iter().collect();
                         let dense_entity_overview = if dense_node_overview {
-                            chart_dense_entity_overview(
-                                &self.case.entities,
-                                &entity_positions,
-                                rect,
-                                &individually_painted,
-                            )
+                            self.cached_dense_entity_overview(hovered_entity_id)
                         } else {
-                            DenseEntityOverview::default()
+                            Arc::new(DenseEntityOverview::default())
                         };
                         let entity_paint_indices = if dense_node_overview {
                             let mut indices: Vec<_> =
@@ -30075,6 +30166,7 @@ impl eframe::App for App {
                                             entity.y = origin_y + dy;
                                         }
                                     }
+                                    self.chart_entity_position_cache = None;
                                 } else if self.selected.is_none() {
                                     self.chart_pan = self.chart_pan_origin + response.drag_delta();
                                 }
@@ -31101,6 +31193,7 @@ impl eframe::App for App {
                                 }
                             });
                         ui.add_space(12.0);
+                        let most_connected_panel_started = Instant::now();
                         egui::CollapsingHeader::new("MOST CONNECTED")
                             .id_salt("most_connected_section")
                             .default_open(true)
@@ -31303,6 +31396,13 @@ impl eframe::App for App {
                             self.start_proximity_analysis(origin);
                         }
                         });
+                        record_chart_diagnostic(
+                            "chart_most_connected_panel_submit",
+                            most_connected_panel_started.elapsed(),
+                            self.case.entities.len(),
+                            self.case.links.len(),
+                            self.case.labels.len(),
+                        );
                         ui.add_space(16.0);
                         ui.label(egui::RichText::new("GEODESIC LAYERS").size(9.0).strong().color(cyan));
                         ui.label(egui::RichText::new(
@@ -34878,25 +34978,42 @@ fn chart_vector_geometry_with_coordinates_and_routes(
     coordinates: ChartCoordinateMap,
     included_links: &[usize],
 ) -> ChartVectorGeometry {
-    let transform = ChartTransform::with_coordinates(rect, zoom, pan, coordinates);
-    let center = |entity: &Entity| transform.normalized_to_screen(entity.x, entity.y);
     let link_lanes = link_lane_offsets_for_indices(case, included_links);
-    let entity_positions: HashMap<Uuid, egui::Pos2> = case
-        .entities
-        .iter()
-        .map(|entity| (entity.id, center(entity)))
-        .collect();
-    let route_lanes = geometric_link_lane_offsets_for_indices(
-        case,
-        &entity_positions,
-        &link_lanes,
-        included_links,
-    );
+    let entity_positions = chart_entity_positions_for_case(case, rect, zoom, pan, coordinates);
+    let route_lanes = chart_route_lanes_with_positions(case, &entity_positions, included_links);
     ChartVectorGeometry {
         link_lanes,
         entity_positions,
         route_lanes,
     }
+}
+
+fn chart_route_lanes_with_positions(
+    case: &CaseFile,
+    entity_positions: &HashMap<Uuid, egui::Pos2>,
+    included_links: &[usize],
+) -> Vec<f32> {
+    let link_lanes = link_lane_offsets_for_indices(case, included_links);
+    geometric_link_lane_offsets_for_indices(case, entity_positions, &link_lanes, included_links)
+}
+
+fn chart_entity_positions_for_case(
+    case: &CaseFile,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    coordinates: ChartCoordinateMap,
+) -> HashMap<Uuid, egui::Pos2> {
+    let transform = ChartTransform::with_coordinates(rect, zoom, pan, coordinates);
+    case.entities
+        .iter()
+        .map(|entity| {
+            (
+                entity.id,
+                transform.normalized_to_screen(entity.x, entity.y),
+            )
+        })
+        .collect()
 }
 
 fn chart_entity_indices(case: &CaseFile) -> HashMap<Uuid, usize> {
@@ -54707,6 +54824,7 @@ mod tests {
         );
 
         app.case.entities[0].name = "000 cache invalidation".into();
+        app.invalidate_network_groups();
         let updated_order = app.sorted_chart_entity_indices();
         assert_eq!(
             app.case.entities[updated_order[0]].name,
@@ -54723,11 +54841,76 @@ mod tests {
                 .is_le()
         }));
         app.case.entities[0].kind = "000 changed type".into();
+        app.invalidate_network_groups();
         let changed_type_order = app.sorted_chart_entity_indices();
         assert_eq!(
             app.case.entities[changed_type_order[0]].kind,
             "000 changed type"
         );
+    }
+
+    #[test]
+    fn chart_entity_position_cache_reuses_and_tracks_transform_and_graph_edits() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/chart-position-cache.case.json");
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let coordinates = super::ChartCoordinateMap::for_case(&app.case);
+
+        let included_links = (0..app.case.links.len()).collect::<Vec<_>>();
+        let (first, first_routes) = app.cached_chart_entity_positions(
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            coordinates,
+            &included_links,
+        );
+        let (repeated, repeated_routes) = app.cached_chart_entity_positions(
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            coordinates,
+            &included_links,
+        );
+        assert!(std::sync::Arc::ptr_eq(&first, &repeated));
+        assert!(std::sync::Arc::ptr_eq(&first_routes, &repeated_routes));
+        let reduced_route_sample = included_links.iter().take(1).copied().collect::<Vec<_>>();
+        let (_, reduced_routes) = app.cached_chart_entity_positions(
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            coordinates,
+            &reduced_route_sample,
+        );
+        assert!(!std::sync::Arc::ptr_eq(&first_routes, &reduced_routes));
+        let overview = app.cached_dense_entity_overview(None);
+        let repeated_overview = app.cached_dense_entity_overview(None);
+        assert!(std::sync::Arc::ptr_eq(&overview, &repeated_overview));
+        let hovered_overview = app.cached_dense_entity_overview(Some(app.case.entities[0].id));
+        assert!(!std::sync::Arc::ptr_eq(&overview, &hovered_overview));
+
+        let (zoomed, _) = app.cached_chart_entity_positions(
+            rect,
+            1.2,
+            egui::Vec2::ZERO,
+            coordinates,
+            &included_links,
+        );
+        assert!(!std::sync::Arc::ptr_eq(&first, &zoomed));
+        let previous_position = zoomed[&app.case.entities[0].id];
+
+        app.case.entities[0].x += 0.1;
+        app.invalidate_network_groups();
+        let (updated, _) = app.cached_chart_entity_positions(
+            rect,
+            1.2,
+            egui::Vec2::ZERO,
+            super::ChartCoordinateMap::for_case(&app.case),
+            &included_links,
+        );
+        assert!(!std::sync::Arc::ptr_eq(&zoomed, &updated));
+        assert_ne!(updated[&app.case.entities[0].id], previous_position);
     }
 
     #[test]
