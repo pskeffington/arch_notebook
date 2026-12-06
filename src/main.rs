@@ -9056,12 +9056,24 @@ impl App {
                 } else {
                     parse_entity_id(target_entity_id, "target")?
                 };
+                let entity_count_before_row = entities.len();
                 let a = entity_index.find_or_add_entity_with_id(
                     source_name,
                     source_type_value,
                     source_id,
                     &mut entities,
                 )?;
+                // Entity-only imports (such as approved document handoffs) do
+                // not produce relationship rows. Include their record counts
+                // in the import summary so a successful import is not reported
+                // as "0 NEW" while hundreds of entities were added.
+                if entity_only {
+                    if entities.len() > entity_count_before_row {
+                        created += 1;
+                    } else {
+                        updated += 1;
+                    }
+                }
                 let b = if entity_only {
                     a
                 } else {

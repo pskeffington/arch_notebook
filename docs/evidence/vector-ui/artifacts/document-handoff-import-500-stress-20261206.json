@@ -1,0 +1,145 @@
+{
+  "acceptance": {
+    "active_chart_title": "Document evidence \u00b7 trans-release",
+    "active_entities": 500,
+    "active_links": 0,
+    "all_names_document_packets": true,
+    "duplicate_release_rejected_without_case_write": true,
+    "names_unique": true,
+    "new_packet_count_reported": true,
+    "over_limit_rejected_without_case_write": true,
+    "replay_packet_count_reported": true,
+    "trans_release_ids_unique": true
+  },
+  "binary": {
+    "path": "/tmp/arch-notebook-target/release/arch-notebook",
+    "sha256": "a227386caa5d118596118573393a3175586d9f04532f427efecd7b0e9e71abdb"
+  },
+  "branch": "codex/ui-00-chart-nested-conditions",
+  "build": {
+    "command": "CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo build --release --locked --offline",
+    "exit_code": 0
+  },
+  "case_sha256_after_initial": "10b5bc17060c9619d760e066a247ef230db34a421e7e7d2915c6ae3c5d34682a",
+  "case_sha256_after_replay": "10b5bc17060c9619d760e066a247ef230db34a421e7e7d2915c6ae3c5d34682a",
+  "case_sha256_before_after_duplicate": [
+    "10b5bc17060c9619d760e066a247ef230db34a421e7e7d2915c6ae3c5d34682a",
+    "10b5bc17060c9619d760e066a247ef230db34a421e7e7d2915c6ae3c5d34682a"
+  ],
+  "case_sha256_before_after_over_cap": [
+    "10b5bc17060c9619d760e066a247ef230db34a421e7e7d2915c6ae3c5d34682a",
+    "10b5bc17060c9619d760e066a247ef230db34a421e7e7d2915c6ae3c5d34682a"
+  ],
+  "commands": {
+    "check": {
+      "command": "CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline",
+      "exit_code": 0
+    },
+    "diff_check": {
+      "command": "git diff --check",
+      "exit_code": 0
+    },
+    "format_check": {
+      "command": "cargo fmt --all -- --check",
+      "exit_code": 0
+    },
+    "initial_import": [
+      "/tmp/arch-notebook-target/release/arch-notebook",
+      "--import-document-packets",
+      "/tmp/arch-notebook-document-packet-qa/stress.case.json",
+      "/tmp/arch-notebook-document-packet-qa/packets-500.jsonl",
+      "--json"
+    ],
+    "replay": [
+      "/tmp/arch-notebook-target/release/arch-notebook",
+      "--import-document-packets",
+      "/tmp/arch-notebook-document-packet-qa/stress.case.json",
+      "/tmp/arch-notebook-document-packet-qa/packets-500.jsonl",
+      "--json"
+    ],
+    "test": {
+      "command": "CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1",
+      "exit_code": 0,
+      "failed": 0,
+      "ignored": 3,
+      "passed": 170
+    }
+  },
+  "date_utc": "2026-12-06",
+  "duplicate_negative": {
+    "elapsed_seconds": 0.001911,
+    "exit_code": 1,
+    "stderr": "document packet import failed: document packet line 2 repeats release_packet_id \"release_packet_id-qa0000\"",
+    "stdout": {
+      "error": "document packet line 2 repeats release_packet_id \"release_packet_id-qa0000\"",
+      "ok": false,
+      "schema_version": 1
+    }
+  },
+  "initial_import": {
+    "elapsed_seconds": 0.020131,
+    "exit_code": 0,
+    "stderr": "",
+    "stdout": {
+      "case": "/tmp/arch-notebook-document-packet-qa/stress.case.json",
+      "chart_id": "6ac65686-9bad-4396-b88f-e5173746230f",
+      "chart_title": "Document evidence \u00b7 trans-release",
+      "created": 500,
+      "input": "/tmp/arch-notebook-document-packet-qa/packets-500.jsonl",
+      "ok": true,
+      "packets": 500,
+      "saved": true,
+      "schema_version": 1,
+      "skipped": 0,
+      "summary": "500 NEW \u00b7 0 UPDATED \u00b7 0 SKIPPED",
+      "updated": 0
+    }
+  },
+  "input": {
+    "bytes": 478000,
+    "generator": "sanitized public-notices approved packet fixture shape from trans-downstream; unique synthetic workflow IDs and issuer labels",
+    "packets": 500,
+    "sha256": "e45ee7ebe18440b3089e250815f5b1aaba99a2bf24bcec16c66d594cc776bcc1",
+    "type": "synthetic_fictional"
+  },
+  "limits_tested": {
+    "500_packet_limit": "500 accepted; 501 rejected",
+    "duplicate_release_packet_id": "rejected before case modification"
+  },
+  "over_cap_negative": {
+    "elapsed_seconds": 0.010868,
+    "exit_code": 1,
+    "stderr": "document packet import failed: document packet file exceeds the 500 packet limit",
+    "stdout": {
+      "error": "document packet file exceeds the 500 packet limit",
+      "ok": false,
+      "schema_version": 1
+    }
+  },
+  "replay": {
+    "elapsed_seconds": 0.027058,
+    "exit_code": 0,
+    "stderr": "",
+    "stdout": {
+      "case": "/tmp/arch-notebook-document-packet-qa/stress.case.json",
+      "chart_id": "6ac65686-9bad-4396-b88f-e5173746230f",
+      "chart_title": "Document evidence \u00b7 trans-release",
+      "created": 0,
+      "input": "/tmp/arch-notebook-document-packet-qa/packets-500.jsonl",
+      "ok": true,
+      "packets": 500,
+      "saved": true,
+      "schema_version": 1,
+      "skipped": 0,
+      "summary": "0 NEW \u00b7 500 UPDATED \u00b7 0 SKIPPED",
+      "updated": 500
+    }
+  },
+  "source_commit": "5125f13dcee27798a4effa56d93dca50a7ca207e",
+  "source_patch_sha256": "bd5d5ed7934ff0e3376a5eb5f641fa4b67dfe76458b3b7aafe7804098a364155",
+  "system": {
+    "platform": "Linux-7.3.6-zen1-2-zen-x86_64-with-glibc2.44"
+  },
+  "task": "approved document handoff import scale QA",
+  "test_log_sha256": "175d42b9965b9a96e590ccc7d3fee453807b9e253d6935a3e7589d83fa75b10a"
+}
