@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     env, fs,
-    hash::Hash,
+    hash::{Hash, Hasher},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -979,6 +979,30 @@ struct MostConnectedCacheKey {
     graph_revision: u64,
     measure: MostConnectedMeasure,
     relationship_filter: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct AsciiCaseInsensitive<'a>(&'a str);
+
+impl PartialEq for AsciiCaseInsensitive<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(other.0)
+    }
+}
+
+impl Eq for AsciiCaseInsensitive<'_> {}
+
+impl Hash for AsciiCaseInsensitive<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.len().hash(state);
+        let mut folded = [0_u8; 128];
+        for chunk in self.0.as_bytes().chunks(folded.len()) {
+            for (output, input) in folded.iter_mut().zip(chunk) {
+                *output = input.to_ascii_lowercase();
+            }
+            state.write(&folded[..chunk.len()]);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -6291,23 +6315,29 @@ impl App {
             return Arc::clone(types);
         }
 
-        let mut link_types = [
+        let started = Instant::now();
+        let default_link_types = [
             "ASSOCIATED WITH",
             "TRANSACTED WITH",
             "CONTACTED",
             "TRAVELED TO",
             "OWNS",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-        let mut seen_link_types = link_types
+        ];
+        let mut link_types = default_link_types
             .iter()
-            .map(|label| label.to_ascii_lowercase())
+            .map(|label| (*label).to_owned())
+            .collect::<Vec<_>>();
+        let mut seen_link_types = default_link_types
+            .iter()
+            .map(|label| AsciiCaseInsensitive(label))
             .collect::<HashSet<_>>();
+        let mut seen_exact_link_types = HashSet::new();
         for link in &self.case.links {
             let label = link.label.trim();
-            if !label.is_empty() && seen_link_types.insert(label.to_ascii_lowercase()) {
+            if !label.is_empty()
+                && seen_exact_link_types.insert(label)
+                && seen_link_types.insert(AsciiCaseInsensitive(label))
+            {
                 link_types.push(label.to_owned());
             }
         }
@@ -6315,13 +6345,20 @@ impl App {
             .and_then(|id| self.case.chart_templates.iter().find(|item| item.id == id))
         {
             for label in &template.relationship_types {
-                if seen_link_types.insert(label.to_ascii_lowercase()) {
+                if seen_link_types.insert(AsciiCaseInsensitive(label)) {
                     link_types.push(label.clone());
                 }
             }
         }
-        link_types.sort_by_key(|label| label.to_ascii_lowercase());
+        link_types.sort_by_cached_key(|label| label.to_ascii_lowercase());
         let link_types = Arc::new(link_types);
+        record_chart_diagnostic(
+            "chart_relationship_type_cache_build",
+            started.elapsed(),
+            self.case.entities.len(),
+            self.case.links.len(),
+            link_types.len(),
+        );
         self.chart_relationship_type_cache = Some((
             chart_id,
             graph_revision,
@@ -6731,14 +6768,17 @@ impl App {
             return cache.clone();
         }
 
-        let mut labels: Vec<String> = self
-            .case
-            .links
-            .iter()
-            .map(|link| link.label.clone())
-            .collect();
-        labels.sort_by_key(|label| label.to_lowercase());
-        labels.dedup_by(|first, second| first.eq_ignore_ascii_case(second));
+        let mut labels = Vec::new();
+        let mut seen_labels = HashSet::new();
+        let mut seen_exact_labels = HashSet::new();
+        for link in &self.case.links {
+            if seen_exact_labels.insert(link.label.as_str())
+                && seen_labels.insert(AsciiCaseInsensitive(&link.label))
+            {
+                labels.push(link.label.clone());
+            }
+        }
+        labels.sort_by_cached_key(|label: &String| label.to_lowercase());
         if self
             .most_connected_relationship
             .as_deref()
@@ -6808,18 +6848,19 @@ impl App {
             return (self.most_connected_analysis(), false);
         }
 
-        let relationship_types = self.chart_relationship_types();
-        if self
-            .most_connected_relationship
-            .as_deref()
-            .is_some_and(|filter| {
-                !relationship_types
-                    .iter()
-                    .any(|label| label.eq_ignore_ascii_case(filter))
+        let relationship_types = self
+            .chart_relationship_type_cache
+            .as_ref()
+            .filter(|(chart_id, revision, template_id, _)| {
+                (*chart_id, *revision, *template_id)
+                    == (
+                        self.case.active_chart_id,
+                        self.most_connected_graph_revision,
+                        self.case.active_chart_template,
+                    )
             })
-        {
-            self.most_connected_relationship = None;
-        }
+            .map(|(_, _, _, relationship_types)| Arc::clone(relationship_types))
+            .unwrap_or_else(|| Arc::new(Vec::new()));
         let key = MostConnectedCacheKey {
             chart_id: self.case.active_chart_id,
             graph_revision: self.most_connected_graph_revision,
@@ -6863,6 +6904,7 @@ impl App {
             }
         }
         if self.most_connected_analysis_worker.is_none() {
+            let snapshot_started = Instant::now();
             let entities = self
                 .case
                 .entities
@@ -6883,6 +6925,13 @@ impl App {
                         .is_none_or(|filter| link.label.eq_ignore_ascii_case(filter)),
                 })
                 .collect::<Vec<_>>();
+            record_chart_diagnostic(
+                "most_connected_worker_snapshot",
+                snapshot_started.elapsed(),
+                entities.len(),
+                links.len(),
+                relationship_types.len(),
+            );
             let (sender, receiver) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
             let worker_cancel = Arc::clone(&cancel);
@@ -31420,7 +31469,6 @@ impl eframe::App for App {
                             .show(ui, |ui| {
                         let (mut ranking_summary, mut ranking_pending) =
                             self.most_connected_analysis_for_ui(ctx);
-                        let relationship_types = Arc::clone(&ranking_summary.relationship_types);
                         let previous_measure = self.most_connected_measure;
                         let previous_relationship = self.most_connected_relationship.clone();
                         ui.label("Rank by");
@@ -31473,6 +31521,18 @@ impl eframe::App for App {
                                     analysis_filter_visible_chars(right),
                                 ))
                                 .show_ui(ui, |ui| {
+                                    let relationship_types = self.chart_relationship_types();
+                                    if self
+                                        .most_connected_relationship
+                                        .as_deref()
+                                        .is_some_and(|filter| {
+                                            !relationship_types.iter().any(|label| {
+                                                label.eq_ignore_ascii_case(filter)
+                                            })
+                                        })
+                                    {
+                                        self.most_connected_relationship = None;
+                                    }
                                     ui.selectable_value(
                                         &mut self.most_connected_relationship,
                                         None,
@@ -55384,6 +55444,10 @@ mod tests {
                 .is_some(),
             "large ranking work should disclose progress without blocking the chart frame"
         );
+        assert!(
+            app.chart_relationship_type_cache.is_none(),
+            "closed relationship filters do not scan every dense link on the first chart frame"
+        );
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut time = 0.0;
@@ -55417,6 +55481,18 @@ mod tests {
             assert_eq!(entry.count, 1);
             assert_eq!(expected.get(&endpoint), Some(&entry.count));
         }
+        let mut time = 1.0;
+        let _ = click_headless_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            "Any relationship",
+        );
+        assert!(
+            app.chart_relationship_type_cache.is_some(),
+            "opening the relationship filter prepares its options on demand"
+        );
     }
 
     #[test]
@@ -55619,6 +55695,43 @@ mod tests {
             app.chart_relationship_types()
                 .iter()
                 .any(|label| label == "New toolbar relation")
+        );
+    }
+
+    #[test]
+    fn dense_relationship_type_collection_deduplicates_without_casefold_allocations() {
+        let mut case = super::demo_case();
+        let first_link = case.links[0].clone();
+        case.links = (0..20_000)
+            .map(|index| {
+                let mut link = first_link.clone();
+                link.label = if index % 2 == 0 {
+                    "Advises".into()
+                } else {
+                    "  ADVISES  ".into()
+                };
+                link
+            })
+            .collect();
+        let mut app =
+            App::automation_context(case, "/tmp/chart-relationship-types-dense.case.json");
+
+        let relationship_types = app.chart_relationship_types();
+        assert_eq!(
+            relationship_types
+                .iter()
+                .filter(|label| label.eq_ignore_ascii_case("Advises"))
+                .count(),
+            1,
+            "trimmed relationship labels differing only in ASCII case appear once"
+        );
+        assert_eq!(
+            relationship_types
+                .iter()
+                .find(|label| label.eq_ignore_ascii_case("Advises"))
+                .map(String::as_str),
+            Some("Advises"),
+            "the first observed display spelling is retained"
         );
     }
 
