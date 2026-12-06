@@ -1118,6 +1118,24 @@ struct ChartEntityPositionWorker {
     receiver: Receiver<ChartEntityPositionWorkerResult>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ChartEntityOrderWorkerKey {
+    chart_id: Uuid,
+    graph_revision: u64,
+    sort: EntitySort,
+}
+
+struct ChartEntityOrderWorkerResult {
+    key: ChartEntityOrderWorkerKey,
+    indices: Vec<usize>,
+}
+
+struct ChartEntityOrderWorker {
+    key: ChartEntityOrderWorkerKey,
+    cancel: Arc<AtomicBool>,
+    receiver: Receiver<ChartEntityOrderWorkerResult>,
+}
+
 #[derive(Clone)]
 struct CommunityLayoutWorkerResult {
     chart_id: Uuid,
@@ -3295,6 +3313,7 @@ struct App {
     page: WorkspacePage,
     entity_sort: EntitySort,
     chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Arc<Vec<usize>>)>,
+    chart_entity_order_worker: Option<ChartEntityOrderWorker>,
     chart_entity_position_cache: Option<ChartEntityPositionCache>,
     chart_entity_position_worker: Option<ChartEntityPositionWorker>,
     chart_relationship_type_cache: Option<(Uuid, u64, Option<Uuid>, Arc<Vec<String>>)>,
@@ -3799,7 +3818,7 @@ fn quick_command_matches(query: &str, label: &str, keywords: &str) -> bool {
     terms.iter().all(|term| searchable.contains(term))
 }
 
-#[derive(PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum EntitySort {
     Name,
     Type,
@@ -4043,6 +4062,7 @@ impl Default for App {
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
+            chart_entity_order_worker: None,
             chart_entity_position_cache: None,
             chart_entity_position_worker: None,
             chart_relationship_type_cache: None,
@@ -4479,6 +4499,120 @@ impl App {
             Arc::clone(&indices),
         ));
         indices
+    }
+
+    fn cached_or_request_chart_entity_indices(
+        &mut self,
+        context: &egui::Context,
+    ) -> Option<Arc<Vec<usize>>> {
+        let key = ChartEntityOrderWorkerKey {
+            chart_id: self.case.active_chart_id,
+            graph_revision: self.most_connected_graph_revision,
+            sort: self.entity_sort,
+        };
+        if let Some((chart_id, sort, revision, indices)) = &self.chart_entity_order_cache
+            && (*chart_id, *sort, *revision) == (key.chart_id, key.sort, key.graph_revision)
+        {
+            return Some(Arc::clone(indices));
+        }
+        if self.case.entities.len() <= DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD {
+            return Some(self.sorted_chart_entity_indices());
+        }
+
+        if self
+            .chart_entity_order_worker
+            .as_ref()
+            .is_some_and(|worker| worker.key != key)
+            && let Some(worker) = self.chart_entity_order_worker.take()
+        {
+            worker.cancel.store(true, Ordering::Release);
+        }
+        let completed = self
+            .chart_entity_order_worker
+            .as_ref()
+            .filter(|worker| worker.key == key)
+            .map(|worker| worker.receiver.try_recv());
+        match completed {
+            Some(Ok(result)) => {
+                self.chart_entity_order_worker = None;
+                if result.key == key && result.indices.len() == self.case.entities.len() {
+                    let indices = Arc::new(result.indices);
+                    self.chart_entity_order_cache = Some((
+                        key.chart_id,
+                        key.sort,
+                        key.graph_revision,
+                        Arc::clone(&indices),
+                    ));
+                    return Some(indices);
+                }
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.chart_entity_order_worker = None;
+            }
+            Some(Err(mpsc::TryRecvError::Empty)) | None => {}
+        }
+
+        if self.chart_entity_order_worker.is_none() {
+            let snapshot_started = Instant::now();
+            let entities = self
+                .case
+                .entities
+                .iter()
+                .enumerate()
+                .map(|(index, entity)| (index, entity.name.clone(), entity.kind.clone()))
+                .collect::<Vec<_>>();
+            record_chart_diagnostic(
+                "chart_sidebar_order_snapshot",
+                snapshot_started.elapsed(),
+                entities.len(),
+                self.case.links.len(),
+                0,
+            );
+            let worker_key = key.clone();
+            let (sender, receiver) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker_cancel = Arc::clone(&cancel);
+            let worker_started = std::thread::Builder::new()
+                .name("chart-entity-order".into())
+                .spawn(move || {
+                    let mut keyed_indices = Vec::with_capacity(entities.len());
+                    for (position, (index, name, kind)) in entities.into_iter().enumerate() {
+                        if position % 512 == 0 && worker_cancel.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let sort_key = match worker_key.sort {
+                            EntitySort::Name => (name.to_lowercase(), String::new()),
+                            EntitySort::Type => (kind.to_lowercase(), name),
+                            EntitySort::Connections => unreachable!(),
+                        };
+                        keyed_indices.push((index, sort_key));
+                    }
+                    keyed_indices.sort_by(|(left_index, left_key), (right_index, right_key)| {
+                        left_key
+                            .cmp(right_key)
+                            .then_with(|| left_index.cmp(right_index))
+                    });
+                    if !worker_cancel.load(Ordering::Acquire) {
+                        let indices = keyed_indices.into_iter().map(|(index, _)| index).collect();
+                        let _ = sender.send(ChartEntityOrderWorkerResult {
+                            key: worker_key,
+                            indices,
+                        });
+                    }
+                });
+            if worker_started.is_ok() {
+                self.chart_entity_order_worker = Some(ChartEntityOrderWorker {
+                    key,
+                    cancel,
+                    receiver,
+                });
+            } else {
+                return Some(self.sorted_chart_entity_indices());
+            }
+        }
+
+        context.request_repaint_after(Duration::from_millis(16));
+        None
     }
 
     fn new_saved_sql_search_draft(&self, id: Uuid) -> Result<SavedSqlSearch, String> {
@@ -5918,6 +6052,9 @@ impl App {
     fn invalidate_network_groups(&mut self) {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
         self.chart_entity_order_cache = None;
+        if let Some(worker) = self.chart_entity_order_worker.take() {
+            worker.cancel.store(true, Ordering::Release);
+        }
         self.invalidate_chart_entity_position_cache();
         self.chart_relationship_type_cache = None;
         if let Some(worker) = self.most_connected_analysis_worker.take() {
@@ -7063,6 +7200,7 @@ impl App {
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
             chart_entity_order_cache: None,
+            chart_entity_order_worker: None,
             chart_entity_position_cache: None,
             chart_entity_position_worker: None,
             chart_relationship_type_cache: None,
@@ -24647,7 +24785,8 @@ impl eframe::App for App {
                             && search_entities
                             && self.entity_sort != EntitySort::Connections;
                         let cached_indices = use_cached_order
-                            .then(|| self.sorted_chart_entity_indices());
+                            .then(|| self.cached_or_request_chart_entity_indices(ctx))
+                            .flatten();
                         let mut sorted: Vec<(usize, &Entity, String, String)> = if use_cached_order {
                             Vec::new()
                         } else {
@@ -24686,6 +24825,13 @@ impl eframe::App for App {
                             let entity_matches = cached_indices
                                 .as_ref()
                                 .map_or(sorted.len(), |indices| indices.len());
+                            if use_cached_order && cached_indices.is_none() {
+                                ui.label(
+                                    egui::RichText::new("Preparing entity list…")
+                                        .small()
+                                        .color(muted),
+                                );
+                            }
                             if query_terms.is_empty()
                                 && self.chart_search_scope == ChartSearchScope::Relationships
                             {
@@ -35375,6 +35521,7 @@ fn chart_link_cycle_candidates_from_indices(
 const AUTO_RELATIONSHIP_LABEL_LIMIT: usize = 36;
 const DENSE_CHART_RELATIONSHIP_LIMIT: usize = 2_000;
 const DENSE_CHART_ENTITY_LIMIT: usize = 1_000;
+const DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD: usize = 10_000;
 const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
 const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
 const DENSE_ENTITY_MARKER_CELL_SIZE: f32 = 32.0;
@@ -55177,6 +55324,59 @@ mod tests {
             app.case.entities[changed_type_order[0]].kind,
             "000 changed type"
         );
+    }
+
+    #[test]
+    fn dense_chart_entity_sidebar_order_is_built_on_a_cancellable_worker() {
+        let mut case = super::demo_case();
+        let template = case.entities[0].clone();
+        while case.entities.len() <= super::DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD {
+            let index = case.entities.len();
+            let mut entity = template.clone();
+            entity.id = Uuid::from_u128(8_800_000 + index as u128);
+            entity.name = format!("Dense sidebar entity {index:05}");
+            entity.kind = format!("TYPE {:02}", index % 7);
+            case.entities.push(entity);
+        }
+        let mut app = App::automation_context(case, "/tmp/dense-sidebar-order.case.json");
+        app.page = super::WorkspacePage::Chart;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+
+        let pending_shapes =
+            render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(
+            find_headless_text_point(&pending_shapes, "Preparing entity list…").is_some(),
+            "the sidebar discloses background ordering while keeping the frame responsive"
+        );
+        assert!(app.chart_entity_order_worker.is_some());
+        app.entity_sort = super::EntitySort::Type;
+        assert!(
+            app.cached_or_request_chart_entity_indices(&context)
+                .is_none()
+        );
+        assert_eq!(
+            app.chart_entity_order_worker
+                .as_ref()
+                .expect("replacement sort worker starts")
+                .key
+                .sort,
+            super::EntitySort::Type
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let indices = loop {
+            if let Some(indices) = app.cached_or_request_chart_entity_indices(&context) {
+                break indices;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "dense entity-order worker completes within five seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert!(app.chart_entity_order_worker.is_none());
+        assert_eq!(indices.as_ref(), app.sorted_chart_entity_indices().as_ref());
     }
 
     #[test]
