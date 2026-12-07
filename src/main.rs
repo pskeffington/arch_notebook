@@ -9041,7 +9041,9 @@ impl App {
         match spawn_result {
             Ok(_) => {
                 self.import_record_count = 0;
+                self.import_headers.clear();
                 self.import_preview.clear();
+                self.show_import_wizard = false;
                 self.import_inspection_worker = Some(receiver);
                 self.import_inspection_cancel = Some(cancel);
                 self.import_inspection_progress = Some(progress);
@@ -60211,6 +60213,63 @@ mod tests {
             selected_overlay_positions.last().unwrap() < &first_entity_card_position,
             "the selected route remains below entity cards"
         );
+    }
+
+    #[test]
+    fn new_delimited_inspection_replaces_stale_import_preview() {
+        let root = std::env::temp_dir().join(format!(
+            "arch-notebook-import-preview-refresh-{}",
+            Uuid::new_v4()
+        ));
+        let _cleanup = TemporaryCaseDirectory(root.clone());
+        std::fs::create_dir_all(&root).expect("create import preview refresh directory");
+        let source_path = root.join("new-source.csv");
+        std::fs::write(
+            &source_path,
+            "source,target,connection_id\nNew Alpha,New Beta,NEW-001\n",
+        )
+        .expect("write replacement source");
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let mut app = App::automation_context(case, "/tmp/import-preview-refresh.case.json");
+        app.show_import_wizard = true;
+        app.import_headers = vec!["stale_source".into(), "stale_target".into()];
+        app.import_preview = vec![vec!["Old Alpha".into(), "Old Beta".into()]];
+        app.import_record_count = 500_000;
+        app.import_path = source_path.to_string_lossy().into_owned();
+
+        app.inspect_delimited_import();
+        assert!(app.import_inspection_worker.is_some());
+        assert!(
+            !app.show_import_wizard,
+            "old preview wizard must be hidden while a replacement source is inspected"
+        );
+        assert!(app.import_headers.is_empty());
+        assert!(app.import_preview.is_empty());
+        assert_eq!(app.import_record_count, 0);
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let opening = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let opening_text = collect_headless_texts(&opening);
+        assert!(!opening_text.iter().any(|text| {
+            text.contains("stale_source") || text.contains("Old Alpha") || text.contains("Old Beta")
+        }));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.import_inspection_worker.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "replacement CSV inspection completes within five seconds"
+            );
+            render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+            std::thread::yield_now();
+        }
+        assert!(app.show_import_wizard);
+        assert_eq!(app.import_headers, ["source", "target", "connection_id"]);
+        assert_eq!(app.import_record_count, 1);
+        assert_eq!(app.import_preview[0][0], "New Alpha");
+        assert_eq!(app.import_preview[0][1], "New Beta");
     }
 
     #[test]
