@@ -62951,6 +62951,147 @@ mod tests {
     }
 
     #[test]
+    fn compact_file_open_confirmation_keeps_large_unsaved_case_reachable() {
+        let directory = std::env::temp_dir().join(format!(
+            "arch-notebook-compact-large-open-confirmation-{}",
+            Uuid::new_v4()
+        ));
+        let _cleanup = TemporaryCaseDirectory(directory.clone());
+        std::fs::create_dir_all(&directory).expect("create compact confirmation directory");
+        let selected_path = directory.join("selected.case.json");
+        std::fs::write(
+            &selected_path,
+            include_bytes!("../fixtures/chart/correctness.case.json"),
+        )
+        .expect("write selected case fixture");
+
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let entity_template = case.entities[0].clone();
+        case.entities = (0..10_000)
+            .map(|index| Entity {
+                id: Uuid::from_u128(20_000_000 + index as u128),
+                name: format!("Compact confirmation entity {index:05}"),
+                ..entity_template.clone()
+            })
+            .collect();
+        let original_count = case.entities.len();
+        let mut app = App::automation_context(case, "/tmp/compact-large-active.case.json");
+        app.case.description = "Keep this unsaved note if opening is cancelled".into();
+        app.case_path_input = selected_path.to_string_lossy().into_owned();
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1000.0, 650.0);
+        let mut time = 0.0;
+        let toolbar = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _file = click_headless_visible_text_at(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File", viewport,
+        );
+        let menu = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _open = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+            viewport,
+        );
+        wait_for_case_open_directory(&mut app, &context);
+        time += 1.0 / 60.0;
+        let picker = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let selected = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &picker,
+            "selected.case.json",
+            viewport,
+        );
+        let confirmation_action = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &selected,
+            "Open selected case",
+            viewport,
+        );
+        assert!(matches!(
+            app.pending_case_action,
+            Some(super::PendingCaseAction::Open)
+        ));
+        time += 1.0 / 60.0;
+        let confirmation = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        for text in [
+            "Opening or creating a case replaces the current case.",
+            "Any unsaved changes will be lost.",
+            "Continue to open",
+            "Cancel",
+        ] {
+            let point = find_headless_text_point(&confirmation, text).unwrap_or_else(|| {
+                panic!(
+                    "compact confirmation must show {text:?}: {:?}",
+                    collect_headless_texts(&confirmation)
+                )
+            });
+            assert!(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, viewport).contains(point),
+                "compact confirmation control or warning {text:?} must remain in the viewport"
+            );
+        }
+        let _cancelled = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &confirmation,
+            "Cancel",
+            viewport,
+        );
+        assert!(app.pending_case_action.is_none());
+        assert_eq!(app.case.entities.len(), original_count);
+        assert_eq!(
+            app.case.description,
+            "Keep this unsaved note if opening is cancelled"
+        );
+        assert_eq!(app.case_path, "/tmp/compact-large-active.case.json");
+        assert!(app.has_unsaved_changes());
+        drop(confirmation_action);
+    }
+
+    #[test]
     #[ignore = "opt-in File-menu load and first complete frame of a generated 100k / 1m case"]
     fn file_menu_opens_and_renders_100k_entity_1m_link_case() {
         let case_directory = std::env::temp_dir().join(format!(
