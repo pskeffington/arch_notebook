@@ -63780,6 +63780,132 @@ mod tests {
     }
 
     #[test]
+    fn compact_overflowed_case_picker_guides_user_to_narrow_folder() {
+        let directory = std::env::temp_dir().join(format!(
+            "arch-notebook-case-picker-overflow-{}",
+            Uuid::new_v4()
+        ));
+        let _cleanup = TemporaryCaseDirectory(directory.clone());
+        std::fs::create_dir_all(&directory).expect("create overflowed case directory");
+        for index in 0..2_100 {
+            std::fs::write(directory.join(format!("case-{index:04}.json")), b"{}")
+                .expect("write overflow stress entry");
+        }
+        let narrow = directory.join("target-folder");
+        std::fs::create_dir_all(&narrow).expect("create narrow target folder");
+        let selected_path = narrow.join("selected.case.json");
+        std::fs::write(
+            &selected_path,
+            include_bytes!("../fixtures/chart/correctness.case.json"),
+        )
+        .expect("write valid nested case");
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let mut app =
+            App::automation_context(case, &directory.join("active.case.json").to_string_lossy());
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1000.0, 650.0);
+        let mut time = 0.0;
+        let toolbar = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _file = click_headless_visible_text_at(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File", viewport,
+        );
+        let menu = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _open = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+            viewport,
+        );
+        wait_for_case_open_directory(&mut app, &context);
+        assert_eq!(app.case_open_entries.len(), 2_000);
+        assert!(app.case_open_entries_truncated);
+        time += 1.0 / 60.0;
+        let overflow = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        assert!(
+            find_headless_text_point(
+                &overflow,
+                "Folder listing is limited for responsiveness. Enter a narrower folder to continue."
+            )
+            .is_some(),
+            "overflow guidance should remain visible in compact picker: {:?}",
+            collect_headless_texts(&overflow)
+        );
+        assert!(find_headless_text_point(&overflow, "selected.case.json").is_none());
+
+        app.case_open_directory = narrow.to_string_lossy().into_owned();
+        let before_go = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _go = click_headless_visible_text_at(
+            &context, &mut app, &mut frame, &mut time, &before_go, "Go", viewport,
+        );
+        wait_for_case_open_directory(&mut app, &context);
+        time += 1.0 / 60.0;
+        let narrowed = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let selected = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &narrowed,
+            "selected.case.json",
+            viewport,
+        );
+        let _open_selected = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &selected,
+            "Open selected case",
+            viewport,
+        );
+        wait_for_case_load(&mut app, &context);
+        assert_eq!(app.status, "CASE LOADED");
+        assert_eq!(app.case_path, selected_path.to_string_lossy());
+        assert_eq!(app.case.entities.len(), 8);
+    }
+
+    #[test]
     fn case_picker_folder_change_cancels_the_stale_scan() {
         let directory = std::env::temp_dir().join(format!(
             "arch-notebook-case-picker-cancel-{}",

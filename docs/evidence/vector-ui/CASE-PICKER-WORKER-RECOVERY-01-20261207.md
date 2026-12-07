@@ -15,3 +15,7 @@ Folder navigation and dialog close now set a cooperative cancellation token for 
 ## Rapid navigation and reopen flow
 
 `rapid_folder_navigation_discards_stale_rows_and_opens_selected_case` drives File → Open at the UI level, submits a new folder with Go while the initial scan may still be active, confirms rows from the prior folder are absent, selects a valid case from the new folder, and opens it successfully. The end-to-end regression and deterministic `case_picker_folder_change_cancels_the_stale_scan` check both passed (1 passed each). `cargo fmt --all -- --check`, `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline` (exit 0, 6.01 s), and `git diff --check` passed.
+
+## Compact overflow and narrow-folder recovery
+
+`compact_overflowed_case_picker_guides_user_to_narrow_folder` opens File → Open at 1000×650 with 2,100 JSON files and a nested valid case. It verifies the 2,000-entry cap, visible truncation guidance, absence of the nested target from the root rows, navigation through Go into the target folder, and successful case load. The test passed (1 passed, 0 failed). All six `case_picker_` tests passed; release check, formatting, and whitespace validation passed.
