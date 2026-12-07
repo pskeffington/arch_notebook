@@ -3295,6 +3295,49 @@ struct DelimitedImportInspection {
 }
 
 type CaseLoadWorkerResult = (String, Result<(CaseFile, String, String), String>);
+type CaseOpenDirectoryResult = (PathBuf, Result<(Vec<(PathBuf, bool)>, bool), String>);
+
+fn read_case_open_directory(directory: &Path) -> Result<(Vec<(PathBuf, bool)>, bool), String> {
+    let entries = fs::read_dir(directory).map_err(|error| error.to_string())?;
+    let mut visible = Vec::new();
+    let mut truncated = false;
+    for (scanned, entry) in entries.enumerate() {
+        if scanned >= 20_000 {
+            truncated = true;
+            break;
+        }
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        let is_directory = path.is_dir();
+        let is_case_file = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+        if is_directory || is_case_file {
+            if visible.len() == 2_000 {
+                truncated = true;
+                break;
+            }
+            visible.push((path, is_directory));
+        }
+    }
+    visible.sort_by(|(path_a, directory_a), (path_b, directory_b)| {
+        directory_b.cmp(directory_a).then_with(|| {
+            path_a
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase()
+                .cmp(
+                    &path_b
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_lowercase(),
+                )
+        })
+    });
+    Ok((visible, truncated))
+}
 
 struct App {
     case: CaseFile,
@@ -3438,6 +3481,8 @@ struct App {
     show_case_open_dialog: bool,
     case_open_directory: String,
     case_open_entries: Vec<(PathBuf, bool)>,
+    case_open_directory_worker: Option<Receiver<CaseOpenDirectoryResult>>,
+    case_open_directory_loading: bool,
     case_open_directory_error: Option<String>,
     case_open_entries_truncated: bool,
     saved_case_json: Option<String>,
@@ -4201,6 +4246,8 @@ impl Default for App {
             show_case_open_dialog: false,
             case_open_directory: String::new(),
             case_open_entries: Vec::new(),
+            case_open_directory_worker: None,
+            case_open_directory_loading: false,
             case_open_directory_error: None,
             case_open_entries_truncated: false,
             saved_case_json,
@@ -7938,6 +7985,8 @@ impl App {
             show_case_open_dialog: false,
             case_open_directory: String::new(),
             case_open_entries: Vec::new(),
+            case_open_directory_worker: None,
+            case_open_directory_loading: false,
             case_open_directory_error: None,
             case_open_entries_truncated: false,
             saved_case_json,
@@ -8364,74 +8413,79 @@ impl App {
         }
     }
 
-    fn refresh_case_open_directory(&mut self) {
+    fn refresh_case_open_directory(&mut self, ctx: &egui::Context) {
         let directory = PathBuf::from(self.case_open_directory.trim());
-        match fs::read_dir(&directory) {
-            Ok(entries) => {
-                let mut visible = Vec::new();
-                let mut truncated = false;
-                for (scanned, entry) in entries.enumerate() {
-                    if scanned >= 20_000 {
-                        truncated = true;
-                        break;
-                    }
-                    let Ok(entry) = entry else { continue };
-                    let path = entry.path();
-                    let is_directory = path.is_dir();
-                    let is_case_file = path
-                        .extension()
-                        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
-                    if is_directory || is_case_file {
-                        if visible.len() == 2_000 {
-                            truncated = true;
-                            break;
+        self.case_open_entries.clear();
+        self.case_open_entries_truncated = false;
+        self.case_open_directory_error = None;
+        self.case_open_directory_loading = true;
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let result = read_case_open_directory(&directory);
+            let _ = sender.send((directory, result));
+        });
+        self.case_open_directory_worker = Some(receiver);
+        ctx.request_repaint();
+    }
+
+    fn poll_case_open_directory_worker(&mut self, ctx: &egui::Context) {
+        let state = self
+            .case_open_directory_worker
+            .as_ref()
+            .map(Receiver::try_recv);
+        match state {
+            Some(Ok((directory, result))) => {
+                self.case_open_directory_worker = None;
+                self.case_open_directory_loading = false;
+                if Path::new(self.case_open_directory.trim()) == directory {
+                    match result {
+                        Ok((entries, truncated)) => {
+                            self.case_open_entries = entries;
+                            self.case_open_entries_truncated = truncated;
+                            self.case_open_directory_error = None;
                         }
-                        visible.push((path, is_directory));
+                        Err(error) => {
+                            self.case_open_entries.clear();
+                            self.case_open_entries_truncated = false;
+                            self.case_open_directory_error = Some(error);
+                        }
                     }
                 }
-                visible.sort_by(|(path_a, directory_a), (path_b, directory_b)| {
-                    directory_b.cmp(directory_a).then_with(|| {
-                        path_a
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_lowercase()
-                            .cmp(
-                                &path_b
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .to_lowercase(),
-                            )
-                    })
-                });
-                self.case_open_entries = visible;
-                self.case_open_directory_error = None;
-                self.case_open_entries_truncated = truncated;
+                ctx.request_repaint();
             }
-            Err(error) => {
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.case_open_directory_worker = None;
+                self.case_open_directory_loading = false;
                 self.case_open_entries.clear();
                 self.case_open_entries_truncated = false;
-                self.case_open_directory_error = Some(error.to_string());
+                self.case_open_directory_error =
+                    Some("background folder listing stopped unexpectedly".into());
+                ctx.request_repaint();
             }
+            Some(Err(mpsc::TryRecvError::Empty)) => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            None => {}
         }
     }
 
-    fn show_case_open_dialog(&mut self) {
+    fn show_case_open_dialog(&mut self, ctx: &egui::Context) {
         let current_path = Path::new(self.case_path_input.trim());
-        let directory = if current_path.is_dir() {
+        let directory = if current_path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+        {
+            current_path.parent().map(Path::to_path_buf)
+        } else if !self.case_path_input.trim().is_empty() {
             Some(current_path.to_path_buf())
         } else {
-            current_path
-                .parent()
-                .filter(|path| path.is_dir())
-                .map(Path::to_path_buf)
+            None
         }
         .or_else(|| env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
         self.case_open_directory = directory.to_string_lossy().into_owned();
-        self.refresh_case_open_directory();
         self.show_case_open_dialog = true;
+        self.refresh_case_open_directory(ctx);
     }
 
     fn perform_case_action(&mut self, action: PendingCaseAction) {
@@ -23504,6 +23558,7 @@ fn path_record_exclusion_reason(
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.poll_case_open_directory_worker(ctx);
         self.poll_case_load_worker(ctx);
         if self.case_load_worker.is_some() {
             let filename = Path::new(self.case_path_input.trim())
@@ -24433,7 +24488,7 @@ impl eframe::App for App {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.menu_button("File", |ui| {
                                 if ui.button("Open case…").clicked() {
-                                    self.show_case_open_dialog();
+                                    self.show_case_open_dialog(ctx);
                                     ui.close_menu();
                                 }
                                 if ui.button("New case").clicked() {
@@ -24476,7 +24531,7 @@ impl eframe::App for App {
                             });
                             if ui.button("Save case").clicked() { self.save(); }
                             if ui.button("Save as").clicked() { self.save_as(); }
-                            if ui.button("Open case").clicked() { self.show_case_open_dialog(); }
+                            if ui.button("Open case").clicked() { self.show_case_open_dialog(ctx); }
                             if ui
                                 .add_enabled(
                                     self.automation_worker.is_none()
@@ -36091,6 +36146,12 @@ impl eframe::App for App {
                             format!("Could not read this folder: {error}"),
                         );
                     }
+                    if self.case_open_directory_loading {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Loading folders and JSON case files…");
+                        });
+                    }
                     egui::ScrollArea::vertical()
                         .max_height(260.0)
                         .show(ui, |ui| {
@@ -36128,8 +36189,15 @@ impl eframe::App for App {
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(
-                                Path::new(self.case_path_input.trim()).is_file(),
+                                Path::new(self.case_path_input.trim())
+                                    .extension()
+                                    .is_some_and(|extension| {
+                                        extension.eq_ignore_ascii_case("json")
+                                    }),
                                 egui::Button::new("Open selected case"),
+                            )
+                            .on_disabled_hover_text(
+                                "Choose a case path ending in .json. The file is validated when opened.",
                             )
                             .clicked()
                         {
@@ -36145,9 +36213,13 @@ impl eframe::App for App {
             }
             if let Some(directory) = navigate_to {
                 self.case_open_directory = directory.to_string_lossy().into_owned();
-                self.refresh_case_open_directory();
+                self.refresh_case_open_directory(ctx);
             }
             self.show_case_open_dialog = dialog_open;
+            if !dialog_open {
+                self.case_open_directory_worker = None;
+                self.case_open_directory_loading = false;
+            }
             if open_selected {
                 self.show_case_open_dialog = false;
                 self.request_case_action(PendingCaseAction::Open);
@@ -36436,7 +36508,7 @@ impl eframe::App for App {
                 self.command_palette_open = false;
                 if let Some(command) = selected_command {
                     match command {
-                        QuickCommand::OpenCase => self.show_case_open_dialog(),
+                        QuickCommand::OpenCase => self.show_case_open_dialog(ctx),
                         QuickCommand::NewCase => self.request_case_action(PendingCaseAction::New),
                         QuickCommand::Chart => {
                             self.page = WorkspacePage::Chart;
@@ -53410,6 +53482,19 @@ mod tests {
         );
     }
 
+    fn wait_for_case_open_directory(app: &mut App, context: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.case_open_directory_worker.is_some() && std::time::Instant::now() < deadline {
+            app.poll_case_open_directory_worker(context);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        app.poll_case_open_directory_worker(context);
+        assert!(
+            !app.case_open_directory_loading,
+            "case picker directory listing should finish within five seconds"
+        );
+    }
+
     fn install_path_worker_result(app: &mut super::App, result: PathAnalysisWorkerResult) {
         let criteria = result.criteria;
         let (sender, receiver) = mpsc::channel();
@@ -61337,6 +61422,7 @@ mod tests {
             "Open case",
         );
         assert!(app.show_case_open_dialog);
+        wait_for_case_open_directory(&mut app, &context);
         time += 1.0 / 60.0;
         let picker = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         let selected_file = click_headless_visible_text(
@@ -61416,6 +61502,7 @@ mod tests {
             &menu,
             "Open case…",
         );
+        wait_for_case_open_directory(&mut app, &context);
         time += 1.0 / 60.0;
         let picker = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         assert!(
@@ -61574,6 +61661,7 @@ mod tests {
             &menu,
             "Open case…",
         );
+        wait_for_case_open_directory(&mut app, &context);
         time += 1.0 / 60.0;
         let picker = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         let selected_file = click_headless_visible_text(
@@ -61705,6 +61793,7 @@ mod tests {
             "Open case…",
             viewport,
         );
+        wait_for_case_open_directory(&mut app, &context);
         time += 1.0 / 60.0;
         let picker = render_headless_app_frame_at(
             &context,
@@ -61916,6 +62005,7 @@ mod tests {
             &menu,
             "Open case…",
         );
+        wait_for_case_open_directory(&mut app, &context);
         time += 1.0 / 60.0;
         let picker = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         assert!(find_headless_text_point(&picker, "stress.case.json").is_some());
@@ -62529,6 +62619,159 @@ mod tests {
                 .filter(|text| text.starts_with("STRESS-"))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn case_picker_scans_large_folders_off_the_ui_thread_and_bounds_results() {
+        let directory = std::env::temp_dir().join(format!(
+            "arch-notebook-case-picker-stress-{}",
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&directory).expect("create picker stress directory");
+        for index in 0..2_100 {
+            std::fs::write(directory.join(format!("case-{index:04}.json")), b"{}").unwrap();
+        }
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let mut app = App::automation_context(case, &directory.to_string_lossy());
+        let context = egui::Context::default();
+        let started = std::time::Instant::now();
+        app.show_case_open_dialog(&context);
+        let request_elapsed = started.elapsed();
+        assert!(
+            request_elapsed < std::time::Duration::from_millis(250),
+            "opening the picker should only dispatch folder scanning, took {request_elapsed:?}"
+        );
+        assert!(app.case_open_directory_loading);
+        assert!(app.case_open_directory_worker.is_some());
+        wait_for_case_open_directory(&mut app, &context);
+        assert_eq!(app.case_open_entries.len(), 2_000);
+        assert!(app.case_open_entries_truncated);
+        assert!(app.case_open_directory_error.is_none());
+        drop(app);
+        std::fs::remove_dir_all(&directory).expect("remove picker stress directory");
+    }
+
+    #[test]
+    fn case_picker_discards_stale_folder_results_without_leaving_spinner_active() {
+        let directory = std::env::temp_dir().join(format!(
+            "arch-notebook-case-picker-stale-{}",
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&directory).expect("create stale picker directory");
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let mut app = App::automation_context(case, &directory.to_string_lossy());
+        let context = egui::Context::default();
+        app.show_case_open_dialog(&context);
+        app.case_open_directory = directory
+            .join("typed-but-not-submitted")
+            .to_string_lossy()
+            .into_owned();
+        wait_for_case_open_directory(&mut app, &context);
+        assert!(app.case_open_entries.is_empty());
+        assert!(!app.case_open_directory_loading);
+        assert!(app.case_open_directory_error.is_none());
+        drop(app);
+        std::fs::remove_dir_all(&directory).expect("remove stale picker directory");
+    }
+
+    #[test]
+    #[ignore = "opt-in File-menu load of a 100k entity / 1m link case; set ARCH_NOTEBOOK_UI_STRESS_CASE"]
+    fn file_menu_opens_and_renders_100k_entity_1m_link_case() {
+        let source = std::env::var_os("ARCH_NOTEBOOK_UI_STRESS_CASE")
+            .expect("set ARCH_NOTEBOOK_UI_STRESS_CASE to the deterministic 100k/1m JSON case");
+        let case_directory = std::env::temp_dir().join(format!(
+            "arch-notebook-file-open-million-{}",
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&case_directory).expect("create isolated case-open directory");
+        let case_path = case_directory.join("stress.case.json");
+        std::os::unix::fs::symlink(source, &case_path).expect("link read-only stress fixture");
+
+        let initial_case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let mut app =
+            App::automation_context(initial_case, "/tmp/file-open-million-start.case.json");
+        app.case_path_input = case_path.to_string_lossy().into_owned();
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let toolbar = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let _file = click_headless_visible_text(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File",
+        );
+        let menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let _open = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+        );
+        wait_for_case_open_directory(&mut app, &context);
+        time += 1.0 / 60.0;
+        let picker = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let selected = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &picker,
+            "stress.case.json",
+        );
+        let load_started = std::time::Instant::now();
+        let _load = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &selected,
+            "Open selected case",
+        );
+        assert!(app.case_load_worker.is_some());
+        time += 1.0 / 60.0;
+        let loading_frame =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let loading_frame_ms = load_started.elapsed().as_millis();
+        assert!(
+            find_headless_text_point(&loading_frame, "Opening case").is_some(),
+            "large-case loading frame: {:?}",
+            collect_headless_texts(&loading_frame)
+        );
+        assert!(
+            loading_frame_ms < 1_000,
+            "loading frame took {loading_frame_ms} ms"
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        while app.case_load_worker.is_some() && std::time::Instant::now() < deadline {
+            app.poll_case_load_worker(&context);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            app.case_load_worker.is_none(),
+            "million-link load timed out"
+        );
+        assert_eq!(app.status, "CASE LOADED");
+        assert_eq!(app.case.entities.len(), 100_000);
+        assert_eq!(app.case.links.len(), 1_000_000);
+        assert_eq!(app.case_path, case_path.to_string_lossy().into_owned());
+        time += 1.0 / 60.0;
+        let frame_started = std::time::Instant::now();
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let first_loaded_frame_ms = frame_started.elapsed().as_millis();
+        assert!(find_headless_text_point(&shapes, "File").is_some());
+        println!(
+            "FILE_OPEN_MILLION entities=100000 links=1000000 load_ms={} loading_frame_ms={loading_frame_ms} first_loaded_frame_ms={first_loaded_frame_ms}",
+            load_started.elapsed().as_millis(),
+        );
+        drop(app);
+        std::fs::remove_dir_all(&case_directory).expect("remove isolated case-open directory");
     }
 
     #[test]
