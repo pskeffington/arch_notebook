@@ -23,7 +23,7 @@ The preparation stage is now isolated from `App` state and runs in a worker for 
 | Cancellation during large processing preserves the case | **PASS** | `desktop_delimited_import_cancel_keeps_large_case_unchanged`, 100,000 relationship rows |
 | 50k entity / 500k relationship desktop import | **PASS** | Opt-in optimized acceptance processed 550,000 rows; 29,427,833-byte CSV; 50,000 entities and 500,000 links; worker plus apply 1,948 ms; progress reached 550,000; maximum measured headless update frame 13.541 ms. Raw output: [`delimited-import-50k-500k-desktop-20261207.log`](artifacts/delimited-import-50k-500k-desktop-20261207.log). |
 | Full locked offline suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`: exit 0; 189 passed, 0 failed, 6 ignored; 81.23 s |
-| Existing-chart merge snapshot cost | **OPEN / NOT MEASURED** | For merge mode, current entities and links are cloned before worker dispatch. The stress run selects a new chart and therefore does not measure that synchronous copy cost. |
+| Existing-chart merge snapshot cost | **SUPERSEDED / PASS** | The follow-up moved merge snapshots into bounded UI update batches. See [existing-chart merge snapshot QA](EXISTING-CHART-MERGE-SNAPSHOT-01-20261207.md) and its [50k/500k run log](artifacts/existing-chart-merge-50k-500k-20261207.log). |
 | Interchange import final materialization | **OPEN** | GraphML/KML/ANX currently call the shared importer synchronously after parsing; this worker change covers direct desktop CSV/TSV import. |
 | Native display/GPU/compositor | **NOT MEASURED** | Headless UI only. |
 
@@ -37,4 +37,4 @@ The test generates a fictional CSV under the system temp directory and removes i
 
 ## Next action
 
-Run the full Rust suite and release check. Then test existing-chart merge with a large preloaded case and move interchange-format materialization onto the same asynchronous preparation path without changing its metadata/label behavior.
+Run the full Rust suite and release check on the integrated import worker changes. Then validate whole-frame behavior on a native display when a compositor is available.

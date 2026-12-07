@@ -1,0 +1,5 @@
+EXISTING_CHART_SNAPSHOT entities=50000 links=500000 snapshot_steps=245 max_snapshot_copy_step_ms=8.051 snapshot_and_merge_ms=791
+Command: CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline existing_chart_import_snapshots_50k_entities_and_500k_links_in_bounded_steps -- --ignored --nocapture
+Result: exit 0; 1 passed; 0 failed; finished in 2.34 s (release build 2m50s)
+Fixture: synthetic fictional case derived from the repository chart correctness fixture; temporary CSV contained one relationship joining two existing entities.
+

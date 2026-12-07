@@ -3313,6 +3313,26 @@ struct DelimitedImportCompletion {
     result: DelimitedImportPrepared,
 }
 
+struct DelimitedImportSnapshot {
+    target_chart_id: Uuid,
+    target_case_path: String,
+    target_graph_revision: u64,
+    import_path: String,
+    mapping: ImportColumnMapping,
+    ingest_source_override: Option<String>,
+    import_into_new_chart: bool,
+    fit_imported_chart: bool,
+    adopt_imported_chart_title: bool,
+    remember_import_design_source: bool,
+    selected_import_spec: Option<Uuid>,
+    interchange: Option<InterchangeApplyMetadata>,
+    immutable_sources: HashSet<String>,
+    entities: Vec<Entity>,
+    links: Vec<Link>,
+    entity_cursor: usize,
+    link_cursor: usize,
+}
+
 struct InterchangeApplyMetadata {
     source_format: String,
     chart_labels: Vec<ChartLabel>,
@@ -3428,6 +3448,7 @@ struct App {
     delimited_import_worker: Option<DelimitedImportWorker>,
     delimited_import_cancel: Option<Arc<AtomicBool>>,
     delimited_import_progress: Option<Arc<AtomicUsize>>,
+    delimited_import_snapshot: Option<DelimitedImportSnapshot>,
     pending_interchange_metadata: Option<InterchangeApplyMetadata>,
     background_imports_enabled: bool,
     interchange_import_worker:
@@ -4192,6 +4213,7 @@ impl Default for App {
             delimited_import_worker: None,
             delimited_import_cancel: None,
             delimited_import_progress: None,
+            delimited_import_snapshot: None,
             pending_interchange_metadata: None,
             background_imports_enabled: true,
             interchange_import_worker: None,
@@ -8939,6 +8961,7 @@ impl App {
             delimited_import_worker: None,
             delimited_import_cancel: None,
             delimited_import_progress: None,
+            delimited_import_snapshot: None,
             pending_interchange_metadata: None,
             background_imports_enabled: false,
             interchange_import_worker: None,
@@ -10053,6 +10076,7 @@ impl App {
     fn reinspect_import_design_last_source(&mut self, id: Uuid) {
         if self.import_inspection_worker.is_some()
             || self.delimited_import_worker.is_some()
+            || self.delimited_import_snapshot.is_some()
             || self.interchange_import_worker.is_some()
             || self.anx_import_worker.is_some()
             || self.xslt_import_worker.is_some()
@@ -10313,7 +10337,7 @@ impl App {
     }
 
     fn import_delimited(&mut self) {
-        if self.delimited_import_worker.is_some() {
+        if self.delimited_import_worker.is_some() || self.delimited_import_snapshot.is_some() {
             return;
         }
         let import_path = self.import_path.clone();
@@ -10330,6 +10354,44 @@ impl App {
         let target_chart_id = self.case.active_chart_id;
         let target_case_path = self.case_path.clone();
         let target_graph_revision = self.most_connected_graph_revision;
+        let immutable_sources = self
+            .case
+            .snapshots
+            .iter()
+            .map(|snapshot| snapshot.source_key.clone())
+            .collect();
+        let remember_import_design_source = self.remember_import_design_source;
+        let selected_import_spec = self.selected_import_spec;
+        let interchange = self.pending_interchange_metadata.take();
+        self.remember_import_design_source = false;
+        if self.background_imports_enabled
+            && !import_into_new_chart
+            && (!self.case.entities.is_empty() || !self.case.links.is_empty())
+        {
+            self.delimited_import_cancel = Some(Arc::new(AtomicBool::new(false)));
+            self.delimited_import_progress = Some(Arc::new(AtomicUsize::new(0)));
+            self.delimited_import_snapshot = Some(DelimitedImportSnapshot {
+                target_chart_id,
+                target_case_path,
+                target_graph_revision,
+                import_path,
+                mapping,
+                ingest_source_override,
+                import_into_new_chart,
+                fit_imported_chart,
+                adopt_imported_chart_title,
+                remember_import_design_source,
+                selected_import_spec,
+                interchange,
+                immutable_sources,
+                entities: Vec::new(),
+                links: Vec::new(),
+                entity_cursor: 0,
+                link_cursor: 0,
+            });
+            self.status = "IMPORT RUNNING · COPYING EXISTING CHART IN SMALL BATCHES".into();
+            return;
+        }
         let existing_entities = if import_into_new_chart {
             Vec::new()
         } else {
@@ -10340,15 +10402,6 @@ impl App {
         } else {
             self.case.links.clone()
         };
-        let immutable_sources = self
-            .case
-            .snapshots
-            .iter()
-            .map(|snapshot| snapshot.source_key.clone())
-            .collect();
-        let remember_import_design_source = self.remember_import_design_source;
-        let selected_import_spec = self.selected_import_spec;
-        let interchange = self.pending_interchange_metadata.take();
         let interchange_temp_path = interchange
             .as_ref()
             .and_then(|metadata| metadata.temporary_path.clone());
@@ -10394,7 +10447,7 @@ impl App {
                     self.delimited_import_worker = Some(receiver);
                     self.delimited_import_cancel = Some(cancel);
                     self.delimited_import_progress = Some(progress);
-                    self.status = "IMPORT RUNNING · PREPARING CSV/TSV RECORDS".into();
+                    self.status = "IMPORT RUNNING · PREPARING IMPORT RECORDS".into();
                 }
                 Err(error) => {
                     if let Some(path) = interchange_temp_path
@@ -10434,6 +10487,138 @@ impl App {
             interchange,
             result: prepared.map_err(|error| (row, error)),
         });
+    }
+
+    fn prepare_delimited_import_snapshot_frame(&mut self, ctx: &egui::Context) {
+        let Some(mut snapshot) = self.delimited_import_snapshot.take() else {
+            return;
+        };
+        let cancelled = self
+            .delimited_import_cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(Ordering::Relaxed));
+        if cancelled {
+            cleanup_interchange_temporary_file(snapshot.interchange.as_ref());
+            self.delimited_import_cancel = None;
+            self.delimited_import_progress = None;
+            self.status = "IMPORT CANCELLED · CASE WAS NOT CHANGED".into();
+            return;
+        }
+        if self.case_path != snapshot.target_case_path
+            || self.case.active_chart_id != snapshot.target_chart_id
+            || self.most_connected_graph_revision != snapshot.target_graph_revision
+        {
+            cleanup_interchange_temporary_file(snapshot.interchange.as_ref());
+            self.delimited_import_cancel = None;
+            self.delimited_import_progress = None;
+            self.status = "IMPORT DISCARDED · CHART DATA CHANGED DURING SNAPSHOT".into();
+            return;
+        }
+
+        const SNAPSHOT_BATCH: usize = 2048;
+        let entity_end = (snapshot.entity_cursor + SNAPSHOT_BATCH).min(self.case.entities.len());
+        snapshot
+            .entities
+            .extend_from_slice(&self.case.entities[snapshot.entity_cursor..entity_end]);
+        snapshot.entity_cursor = entity_end;
+        let link_end = (snapshot.link_cursor + SNAPSHOT_BATCH).min(self.case.links.len());
+        snapshot
+            .links
+            .extend_from_slice(&self.case.links[snapshot.link_cursor..link_end]);
+        snapshot.link_cursor = link_end;
+        if let Some(progress) = &self.delimited_import_progress {
+            progress.store(
+                snapshot.entity_cursor + snapshot.link_cursor,
+                Ordering::Relaxed,
+            );
+        }
+        if snapshot.entity_cursor < self.case.entities.len()
+            || snapshot.link_cursor < self.case.links.len()
+        {
+            self.delimited_import_snapshot = Some(snapshot);
+            ctx.request_repaint_after(Duration::from_millis(10));
+            return;
+        }
+
+        self.start_delimited_import_worker(snapshot);
+    }
+
+    fn start_delimited_import_worker(&mut self, snapshot: DelimitedImportSnapshot) {
+        let DelimitedImportSnapshot {
+            target_chart_id,
+            target_case_path,
+            target_graph_revision,
+            import_path,
+            mapping,
+            ingest_source_override,
+            import_into_new_chart,
+            fit_imported_chart,
+            adopt_imported_chart_title,
+            remember_import_design_source,
+            selected_import_spec,
+            interchange,
+            immutable_sources,
+            entities: existing_entities,
+            links: existing_links,
+            ..
+        } = snapshot;
+        let Some(cancel) = self.delimited_import_cancel.as_ref().cloned() else {
+            return;
+        };
+        let Some(progress) = self.delimited_import_progress.as_ref().cloned() else {
+            return;
+        };
+        progress.store(0, Ordering::Relaxed);
+        let interchange_temp_path = interchange
+            .as_ref()
+            .and_then(|metadata| metadata.temporary_path.clone());
+        let (sender, receiver) = mpsc::channel();
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_progress = Arc::clone(&progress);
+        let worker_path = import_path.clone();
+        let spawn_result = thread::Builder::new()
+            .name("arch-notebook-delimited-import".into())
+            .spawn(move || {
+                let (prepared, row) = process_delimited_import(
+                    worker_path.clone(),
+                    mapping,
+                    ingest_source_override,
+                    import_into_new_chart,
+                    existing_entities,
+                    existing_links,
+                    immutable_sources,
+                    &worker_cancel,
+                    &worker_progress,
+                );
+                let completion = DelimitedImportCompletion {
+                    target_chart_id,
+                    target_case_path,
+                    target_graph_revision,
+                    import_path: worker_path,
+                    import_into_new_chart,
+                    fit_imported_chart,
+                    adopt_imported_chart_title,
+                    remember_import_design_source,
+                    selected_import_spec,
+                    interchange,
+                    result: prepared.map_err(|error| (row, error)),
+                };
+                let _ = sender.send(completion);
+            });
+        match spawn_result {
+            Ok(_) => {
+                self.delimited_import_worker = Some(receiver);
+                self.status = "IMPORT RUNNING · PREPARING IMPORT RECORDS".into();
+            }
+            Err(error) => {
+                if let Some(path) = interchange_temp_path {
+                    let _ = fs::remove_file(path);
+                }
+                self.delimited_import_cancel = None;
+                self.delimited_import_progress = None;
+                self.status = format!("IMPORT FAILED · could not start worker: {error}");
+            }
+        }
     }
 
     fn complete_delimited_import(&mut self, completion: DelimitedImportCompletion) {
@@ -23845,6 +24030,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll_case_open_directory_worker(ctx);
         self.poll_case_load_worker(ctx);
+        self.prepare_delimited_import_snapshot_frame(ctx);
         if self.case_load_worker.is_some() {
             let filename = Path::new(self.case_path_input.trim())
                 .file_name()
@@ -25241,6 +25427,7 @@ impl eframe::App for App {
                     });
                     let import_busy = self.import_inspection_worker.is_some()
                         || self.delimited_import_worker.is_some()
+                        || self.delimited_import_snapshot.is_some()
                         || self.interchange_import_worker.is_some()
                         || self.anx_import_worker.is_some()
                         || self.xslt_import_worker.is_some();
@@ -25255,12 +25442,18 @@ impl eframe::App for App {
                             }
                         }
                     }
-                    if self.delimited_import_worker.is_some() {
+                    if self.delimited_import_worker.is_some()
+                        || self.delimited_import_snapshot.is_some()
+                    {
                         let rows = self
                             .delimited_import_progress
                             .as_ref()
                             .map_or(0, |progress| progress.load(Ordering::Relaxed));
-                        ui.label(format!("Preparing import data · about {rows} rows processed"));
+                        if self.delimited_import_snapshot.is_some() {
+                            ui.label(format!("Copying existing chart · {rows} records staged"));
+                        } else {
+                            ui.label(format!("Preparing import data · about {rows} rows processed"));
+                        }
                         if ui.button("Cancel import").clicked()
                             && let Some(cancel) = &self.delimited_import_cancel
                         {
@@ -36486,6 +36679,7 @@ impl eframe::App for App {
             if import_now {
                 self.remember_import_design_source = self.selected_import_spec.is_some();
                 self.import_delimited();
+                ctx.request_repaint_after(Duration::from_millis(10));
                 self.show_import_wizard = false;
             }
         }
@@ -36770,6 +36964,7 @@ impl eframe::App for App {
             }));
             let import_busy = self.import_inspection_worker.is_some()
                 || self.delimited_import_worker.is_some()
+                || self.delimited_import_snapshot.is_some()
                 || self.interchange_import_worker.is_some()
                 || self.anx_import_worker.is_some()
                 || self.xslt_import_worker.is_some();
@@ -36968,6 +37163,9 @@ impl eframe::App for App {
                     }
                 }
             }
+        }
+        if self.delimited_import_snapshot.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(10));
         }
     }
 }
@@ -67433,6 +67631,7 @@ mod tests {
     fn interchange_materialization_runs_in_worker_and_keeps_case_until_accepted() {
         let original = super::demo_case();
         let original_entity_count = original.entities.len();
+        let original_link_count = original.links.len();
         let mut app = App::automation_context(original, "/tmp/interchange-worker.case.json");
         app.background_imports_enabled = true;
         let payload = super::InterchangeImportPayload {
@@ -67445,14 +67644,15 @@ mod tests {
         };
 
         app.import_interchange_payload(payload, "GRAPHML");
-        assert!(app.delimited_import_worker.is_some());
+        assert!(app.delimited_import_snapshot.is_some());
         assert_eq!(app.case.entities.len(), original_entity_count);
+        assert_eq!(app.case.links.len(), original_link_count);
         assert!(app.status.contains("IMPORT RUNNING"));
 
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while app.delimited_import_worker.is_some() {
+        while app.delimited_import_snapshot.is_some() || app.delimited_import_worker.is_some() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "interchange materialization worker completes"
@@ -67461,6 +67661,7 @@ mod tests {
             render_headless_app_frame(&context, &mut app, &mut frame, 1.0, Vec::new());
         }
         assert!(app.status.starts_with("GRAPHML IMPORT ·"));
+        assert_eq!(app.case.links.len(), original_link_count + 1);
         assert!(
             app.case
                 .entities
@@ -67474,6 +67675,192 @@ mod tests {
                 .any(|entity| entity.name == "Interchange Beta")
         );
         assert!(app.status.contains("1 NEW"));
+    }
+
+    #[test]
+    fn existing_chart_import_snapshots_over_multiple_frames_before_worker_start() {
+        let work_dir =
+            std::env::temp_dir().join(format!("arch-notebook-merge-snapshot-{}", Uuid::new_v4()));
+        std::fs::create_dir(&work_dir).expect("create merge snapshot directory");
+        let csv_path = work_dir.join("merge.csv");
+        std::fs::write(
+            &csv_path,
+            "source,target,relationship\nSnapshot Alpha,Snapshot Beta,EMAIL\n",
+        )
+        .expect("write merge import fixture");
+        let mut case = super::demo_case();
+        let template = case.entities[0].clone();
+        case.entities.extend((0..5_000).map(|index| super::Entity {
+            id: Uuid::from_u128(30_000_000 + index as u128),
+            name: format!("Snapshot Entity {index:04}"),
+            ..template.clone()
+        }));
+        let original_entity_count = case.entities.len();
+        let original_link_count = case.links.len();
+        let mut app = App::automation_context(case, "/tmp/merge-snapshot.case.json");
+        app.background_imports_enabled = true;
+        app.import_path = csv_path.to_string_lossy().into_owned();
+        app.import_into_new_chart = false;
+        app.import_delimited();
+        assert!(app.delimited_import_snapshot.is_some());
+        assert!(app.delimited_import_worker.is_none());
+        assert_eq!(app.case.entities.len(), original_entity_count);
+        assert_eq!(app.case.links.len(), original_link_count);
+
+        let context = egui::Context::default();
+        let mut snapshot_frames = 0;
+        while app.delimited_import_snapshot.is_some() {
+            app.prepare_delimited_import_snapshot_frame(&context);
+            snapshot_frames += 1;
+            assert!(
+                snapshot_frames < 20,
+                "snapshot copy progresses in bounded batches"
+            );
+        }
+        assert!(
+            snapshot_frames > 1,
+            "snapshot is split across update frames"
+        );
+        assert!(app.delimited_import_worker.is_some());
+        assert_eq!(app.case.entities.len(), original_entity_count);
+        assert_eq!(app.case.links.len(), original_link_count);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "merge worker completes"
+            );
+            let received = app
+                .delimited_import_worker
+                .as_ref()
+                .expect("merge worker remains active")
+                .try_recv();
+            match received {
+                Ok(completion) => {
+                    app.delimited_import_worker = None;
+                    app.delimited_import_cancel = None;
+                    app.delimited_import_progress = None;
+                    app.complete_delimited_import(completion);
+                    break;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                Err(error) => panic!("merge worker receive failed: {error}"),
+            }
+        }
+        assert_eq!(app.case.entities.len(), original_entity_count + 2);
+        assert_eq!(app.case.links.len(), original_link_count + 1);
+        assert!(app.status.starts_with("CSV IMPORT ·"));
+        std::fs::remove_dir_all(&work_dir).expect("remove merge snapshot directory");
+    }
+
+    #[test]
+    fn existing_chart_snapshot_cancel_and_graph_change_keep_the_case_unchanged() {
+        let work_dir = std::env::temp_dir().join(format!(
+            "arch-notebook-merge-snapshot-cancel-{}",
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir(&work_dir).expect("create snapshot cancellation directory");
+        let csv_path = work_dir.join("merge.csv");
+        std::fs::write(
+            &csv_path,
+            "source,target,relationship\nCancel Alpha,Cancel Beta,EMAIL\n",
+        )
+        .expect("write cancellation fixture");
+        let mut cancelled =
+            App::automation_context(super::demo_case(), "/tmp/snapshot-cancel.case.json");
+        cancelled.background_imports_enabled = true;
+        cancelled.import_path = csv_path.to_string_lossy().into_owned();
+        cancelled.import_delimited();
+        assert!(cancelled.delimited_import_snapshot.is_some());
+        let original_entity_count = cancelled.case.entities.len();
+        let original_link_count = cancelled.case.links.len();
+        cancelled
+            .delimited_import_cancel
+            .as_ref()
+            .expect("snapshot cancellation state")
+            .store(true, super::Ordering::Relaxed);
+        cancelled.prepare_delimited_import_snapshot_frame(&egui::Context::default());
+        assert!(cancelled.delimited_import_snapshot.is_none());
+        assert!(cancelled.delimited_import_worker.is_none());
+        assert_eq!(cancelled.case.entities.len(), original_entity_count);
+        assert_eq!(cancelled.case.links.len(), original_link_count);
+        assert!(cancelled.status.contains("CANCELLED"));
+
+        let mut stale =
+            App::automation_context(super::demo_case(), "/tmp/snapshot-stale.case.json");
+        stale.background_imports_enabled = true;
+        stale.import_path = csv_path.to_string_lossy().into_owned();
+        stale.import_delimited();
+        assert!(stale.delimited_import_snapshot.is_some());
+        let original_entity_count = stale.case.entities.len();
+        let original_link_count = stale.case.links.len();
+        stale.most_connected_graph_revision = stale.most_connected_graph_revision.wrapping_add(1);
+        stale.prepare_delimited_import_snapshot_frame(&egui::Context::default());
+        assert!(stale.delimited_import_snapshot.is_none());
+        assert!(stale.delimited_import_worker.is_none());
+        assert_eq!(stale.case.entities.len(), original_entity_count);
+        assert_eq!(stale.case.links.len(), original_link_count);
+        assert!(stale.status.contains("DISCARDED"));
+        std::fs::remove_dir_all(&work_dir).expect("remove snapshot cancellation directory");
+    }
+
+    #[test]
+    #[ignore = "opt-in existing-chart snapshot and merge scale acceptance"]
+    fn existing_chart_import_snapshots_50k_entities_and_500k_links_in_bounded_steps() {
+        let work_dir = std::env::temp_dir().join(format!(
+            "arch-notebook-merge-snapshot-scale-{}",
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir(&work_dir).expect("create scale directory");
+        let csv_path = work_dir.join("merge.csv");
+        std::fs::write(
+            &csv_path,
+            "source,target,relationship\nFile Open QA Entity 000000,File Open QA Entity 000001,MERGE QA\n",
+        )
+        .expect("write scale merge CSV");
+        let mut app = App::automation_context(
+            synthetic_100k_entity_1m_link_case(),
+            "/tmp/merge-snapshot-scale.case.json",
+        );
+        app.case.entities.truncate(50_000);
+        app.case.links.truncate(500_000);
+        app.background_imports_enabled = true;
+        app.import_path = csv_path.to_string_lossy().into_owned();
+        app.import_into_new_chart = false;
+        let initial_entities = app.case.entities.len();
+        let initial_links = app.case.links.len();
+        app.import_delimited();
+        let context = egui::Context::default();
+        let started = std::time::Instant::now();
+        let mut max_copy_step_ms = 0.0f64;
+        let mut snapshot_steps = 0usize;
+        while app.delimited_import_snapshot.is_some() {
+            let step_started = std::time::Instant::now();
+            app.prepare_delimited_import_snapshot_frame(&context);
+            max_copy_step_ms = max_copy_step_ms.max(step_started.elapsed().as_secs_f64() * 1_000.0);
+            snapshot_steps += 1;
+        }
+        assert!(snapshot_steps > 1);
+        assert_eq!(app.case.entities.len(), initial_entities);
+        assert_eq!(app.case.links.len(), initial_links);
+        let completion = app
+            .delimited_import_worker
+            .as_ref()
+            .expect("merge materialization worker starts")
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("merge worker completes");
+        app.delimited_import_worker = None;
+        app.complete_delimited_import(completion);
+        assert_eq!(app.case.entities.len(), initial_entities);
+        assert_eq!(app.case.links.len(), initial_links + 1);
+        eprintln!(
+            "EXISTING_CHART_SNAPSHOT entities={initial_entities} links={initial_links} snapshot_steps={snapshot_steps} max_snapshot_copy_step_ms={max_copy_step_ms:.3} snapshot_and_merge_ms={}",
+            started.elapsed().as_millis()
+        );
+        std::fs::remove_dir_all(&work_dir).expect("remove scale directory");
     }
 
     #[test]

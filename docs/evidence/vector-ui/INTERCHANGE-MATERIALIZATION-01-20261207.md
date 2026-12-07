@@ -19,10 +19,10 @@ Previously, XML parsing ran on a worker, but the resulting interchange projectio
 | Existing import worker and stale-chart checks | **PASS** | `desktop_delimited_import_runs_in_worker_and_keeps_case_until_accepted`, `graphml_menu_import_shows_loading_and_discards_result_after_chart_switch`, ANX/GraphML/KML worker tests. |
 | Full locked offline Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`: exit 0; 190 passed, 0 failed, 6 ignored; 84.12 s. |
 | Formatting / whitespace | **PASS** | `cargo fmt --all` and `git diff --check`: exit 0. |
-| Existing-chart snapshot clone cost | **OPEN / NOT MEASURED** | Current existing entities and links are cloned before the worker starts. This remains a possible UI pause on large merge imports. |
+| Existing-chart snapshot clone cost | **SUPERSEDED / PASS** | Bounded-frame snapshot copy is measured at 50k entities / 500k links in [merge snapshot QA](EXISTING-CHART-MERGE-SNAPSHOT-01-20261207.md). |
 | Native window/presentation/GPU | **NOT MEASURED** | Tests use headless UI frames. |
 
 ## Next action
 
-Remove the remaining synchronous existing-chart snapshot-copy cost without compromising visibility or atomicity, then profile native window responsiveness when a usable compositor is available.
+Profile native window responsiveness when a usable compositor is available.
 
