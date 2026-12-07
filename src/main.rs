@@ -62873,43 +62873,74 @@ mod tests {
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let mut time = 0.0;
-        let toolbar = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
-        let _file = click_headless_visible_text(
-            &context, &mut app, &mut frame, &mut time, &toolbar, "File",
+        let viewport = egui::vec2(1000.0, 650.0);
+        let toolbar = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
         );
-        let menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
-        let _open = click_headless_visible_text(
+        let _file = click_headless_visible_text_at(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File", viewport,
+        );
+        let menu = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _open = click_headless_visible_text_at(
             &context,
             &mut app,
             &mut frame,
             &mut time,
             &menu,
             "Open case…",
+            viewport,
         );
         wait_for_case_open_directory(&mut app, &context);
         time += 1.0 / 60.0;
-        let picker = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
-        let selected = click_headless_visible_text(
+        let picker = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let selected = click_headless_visible_text_at(
             &context,
             &mut app,
             &mut frame,
             &mut time,
             &picker,
             "stress.case.json",
+            viewport,
         );
         let load_started = std::time::Instant::now();
-        let _load = click_headless_visible_text(
+        let _load = click_headless_visible_text_at(
             &context,
             &mut app,
             &mut frame,
             &mut time,
             &selected,
             "Open selected case",
+            viewport,
         );
         assert!(app.case_load_worker.is_some());
         time += 1.0 / 60.0;
-        let loading_frame =
-            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let loading_frame = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
         let loading_frame_ms = load_started.elapsed().as_millis();
         assert!(
             find_headless_text_point(&loading_frame, "Opening case").is_some(),
@@ -62936,8 +62967,14 @@ mod tests {
         assert_eq!(app.case_path, case_path.to_string_lossy().into_owned());
         time += 1.0 / 60.0;
         let first_canvas_started = std::time::Instant::now();
-        let first_canvas_shapes =
-            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let first_canvas_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
         let first_canvas_ns = first_canvas_started.elapsed().as_nanos();
         assert!(find_headless_text_point(&first_canvas_shapes, "File").is_some());
         let geometry_wait_started = std::time::Instant::now();
@@ -62961,8 +62998,14 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
             time += 1.0 / 60.0;
             let render_started = std::time::Instant::now();
-            let shapes =
-                render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
             render_time = render_started.elapsed().as_nanos();
             complete_texts = collect_headless_texts(&shapes);
             if complete_texts
@@ -62985,7 +63028,9 @@ mod tests {
             "large visible entity sets should render their condensed overview: {complete_texts:?}"
         );
         println!(
-            "FILE_OPEN_MILLION bytes={fixture_bytes} sha256={fixture_sha256} entities=100000 links=1000000 load_ms={} loading_frame_ms={loading_frame_ms} first_canvas_ns={first_canvas_ns} geometry_wait_ms={geometry_wait_ms} first_complete_frame_ns={complete_frame_ns} final_poll_frame_ns={render_time}",
+            "FILE_OPEN_MILLION width={} height={} bytes={fixture_bytes} sha256={fixture_sha256} entities=100000 links=1000000 load_ms={} loading_frame_ms={loading_frame_ms} first_canvas_ns={first_canvas_ns} geometry_wait_ms={geometry_wait_ms} first_complete_frame_ns={complete_frame_ns} final_poll_frame_ns={render_time}",
+            viewport.x,
+            viewport.y,
             load_started.elapsed().as_millis(),
         );
         drop(app);
