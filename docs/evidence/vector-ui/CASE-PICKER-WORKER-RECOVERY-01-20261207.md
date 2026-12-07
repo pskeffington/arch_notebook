@@ -11,3 +11,7 @@
 ## Stale-scan cancellation follow-up
 
 Folder navigation and dialog close now set a cooperative cancellation token for the active directory worker; the scanner checks it between directory entries. This avoids leaving superseded scans to enumerate up to the 20,000-entry cap while a newer folder is being loaded. The regression `case_picker_folder_change_cancels_the_stale_scan` confirms the old token is set, the replacement scan is active, and dialog cancellation clears its worker state. All five `case_picker_` tests passed (5 passed, 0 failed); `cargo fmt --all -- --check`, `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline` (exit 0, 6.05 s), and `git diff --check` passed.
+
+## Rapid navigation and reopen flow
+
+`rapid_folder_navigation_discards_stale_rows_and_opens_selected_case` drives File → Open at the UI level, submits a new folder with Go while the initial scan may still be active, confirms rows from the prior folder are absent, selects a valid case from the new folder, and opens it successfully. The end-to-end regression and deterministic `case_picker_folder_change_cancels_the_stale_scan` check both passed (1 passed each). `cargo fmt --all -- --check`, `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline` (exit 0, 6.01 s), and `git diff --check` passed.

@@ -63700,6 +63700,86 @@ mod tests {
     }
 
     #[test]
+    fn rapid_folder_navigation_discards_stale_rows_and_opens_selected_case() {
+        let directory = std::env::temp_dir().join(format!(
+            "arch-notebook-case-picker-navigation-{}",
+            Uuid::new_v4()
+        ));
+        let _cleanup = TemporaryCaseDirectory(directory.clone());
+        let first = directory.join("first");
+        let second = directory.join("second");
+        std::fs::create_dir_all(&first).expect("create first picker folder");
+        std::fs::create_dir_all(&second).expect("create second picker folder");
+        std::fs::write(first.join("stale.case.json"), b"{}").expect("write stale case row");
+        let selected_path = second.join("selected.case.json");
+        std::fs::write(
+            &selected_path,
+            include_bytes!("../fixtures/chart/correctness.case.json"),
+        )
+        .expect("write valid selected case");
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let active_path = directory.join("active.case.json");
+        let mut app = App::automation_context(case, &active_path.to_string_lossy());
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let toolbar = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let _file = click_headless_visible_text(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File",
+        );
+        time += 1.0 / 60.0;
+        let menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let _open = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+        );
+        app.case_open_directory = second.to_string_lossy().into_owned();
+        time += 1.0 / 60.0;
+        let initial_picker =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let _go = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &initial_picker,
+            "Go",
+        );
+        wait_for_case_open_directory(&mut app, &context);
+        time += 1.0 / 60.0;
+        let picker = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(find_headless_text_point(&picker, "selected.case.json").is_some());
+        assert!(find_headless_text_point(&picker, "stale.case.json").is_none());
+        let selected = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &picker,
+            "selected.case.json",
+        );
+        let _open_selected = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &selected,
+            "Open selected case",
+        );
+        wait_for_case_load(&mut app, &context);
+        assert_eq!(app.status, "CASE LOADED");
+        assert_eq!(app.case_path, selected_path.to_string_lossy());
+        assert_eq!(app.case.entities.len(), 8);
+        assert_eq!(app.case.links.len(), 8);
+    }
+
+    #[test]
     fn case_picker_folder_change_cancels_the_stale_scan() {
         let directory = std::env::temp_dir().join(format!(
             "arch-notebook-case-picker-cancel-{}",
