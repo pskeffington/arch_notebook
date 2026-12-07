@@ -1,6 +1,6 @@
-EXISTING_CHART_SNAPSHOT entities=50000 links=500000 snapshot_steps=245 max_headless_ui_frame_ms=11.964 snapshot_and_merge_ms=1791
+EXISTING_CHART_SNAPSHOT entities=50000 links=500000 page=Chart snapshot_steps=245 max_headless_chart_frame_ms=13.555 snapshot_and_merge_ms=1803
 Command: CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline existing_chart_import_snapshots_50k_entities_and_500k_links_in_bounded_steps -- --ignored --nocapture
-Result: exit 0; 1 passed; 0 failed; test finished in 3.34 s (release build 2m49s)
-Measurement: each snapshot step rendered the complete headless eframe::App::update at a 1440x900 viewport, Data / Automation page. This excludes native compositor/GPU presentation.
+Result: exit 0; 1 passed; 0 failed; test finished in 3.37 s (release build 2m53s)
+Measurement: each snapshot step rendered the complete headless eframe::App::update at a 1440x900 viewport on the analyst Chart page, including chart canvas, shell, and progress UI. This excludes native compositor/GPU presentation.
 Fixture: synthetic fictional case derived from the repository chart correctness fixture; temporary CSV contained one relationship joining two existing entities.
 

@@ -63280,8 +63280,7 @@ mod tests {
         case.description = "Retained case description".into();
         let mut app = App::automation_context(case, "/tmp/automation-workspace-ui.case.json");
         let full_case_path = app.case_path_input.clone();
-        app.page = super::WorkspacePage::Data;
-        app.data_mode = super::DataMode::Automation;
+        app.page = super::WorkspacePage::Chart;
         app.import_path = "sample.csv".into();
         app.export_path = "chart.csv".into();
 
@@ -67862,7 +67861,7 @@ mod tests {
         assert_eq!(app.case.entities.len(), initial_entities);
         assert_eq!(app.case.links.len(), initial_links + 1);
         eprintln!(
-            "EXISTING_CHART_SNAPSHOT entities={initial_entities} links={initial_links} snapshot_steps={snapshot_steps} max_headless_ui_frame_ms={max_ui_frame_ms:.3} snapshot_and_merge_ms={}",
+            "EXISTING_CHART_SNAPSHOT entities={initial_entities} links={initial_links} page=Chart snapshot_steps={snapshot_steps} max_headless_chart_frame_ms={max_ui_frame_ms:.3} snapshot_and_merge_ms={}",
             started.elapsed().as_millis()
         );
         std::fs::remove_dir_all(&work_dir).expect("remove scale directory");

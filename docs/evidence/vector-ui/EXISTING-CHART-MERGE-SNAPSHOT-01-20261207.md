@@ -17,7 +17,7 @@ Existing entities and links are now copied in batches of 2,048 of each per UI up
 | --- | --- | --- |
 | Existing chart remains unchanged during snapshot, then receives merge | **PASS** | `existing_chart_import_snapshots_over_multiple_frames_before_worker_start` |
 | Cancellation/stale graph during snapshot preserves case and prevents worker start | **PASS** | `existing_chart_snapshot_cancel_and_graph_change_keep_the_case_unchanged` |
-| 50k entities / 500k links existing-chart merge | **PASS** | 245 complete headless update frames; maximum frame 11.964 ms at 1440x900 on Data / Automation; snapshot plus merge 1.791 s; 1 test passed. Raw output: [scale log](artifacts/existing-chart-merge-50k-500k-20261207.log). |
+| 50k entities / 500k links existing-chart merge | **PASS** | 245 complete headless Chart-page update frames; maximum frame 13.555 ms at 1440x900; snapshot plus merge 1.803 s; 1 test passed. Raw output: [scale log](artifacts/existing-chart-merge-50k-500k-20261207.log). |
 | Full locked offline suite after this change | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`: exit 0; 192 passed, 0 failed, 7 ignored; 83.65 s. |
 | Release build check | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline`: exit 0; 6.17 s. |
 | Format / whitespace checks | **PASS** | `cargo fmt --all -- --check` and `git diff --check`: exit 0. |
@@ -29,7 +29,7 @@ Existing entities and links are now copied in batches of 2,048 of each per UI up
 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline existing_chart_import_snapshots_50k_entities_and_500k_links_in_bounded_steps -- --ignored --nocapture
 ```
 
-Raw log SHA-256: `4f534c5fa73a2ebbe84a51b6668ecdac457e37a2160637e248d5608bc798d7fc`.
+Raw log SHA-256: `3678c2a9358c1b467d1df926f4cb885e51e5050d7f2b3b7fbdacf2f693db2ad5`.
 
 Native launch probe SHA-256: `6d91d592d71a65a045685eb8cfd8757def1b5645107d2812fd2c5e03cbefc55d`.
 
