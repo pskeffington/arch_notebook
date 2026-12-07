@@ -1,0 +1,119 @@
+{
+  "benchmark": "headless_chart_ui_and_egui_tessellation_cpu",
+  "culling_order": [
+    true,
+    false
+  ],
+  "dataset_label": "unspecified chart fixture",
+  "fixture_path": "/tmp/arch-notebook-chart-render-bench-77239df3-2ac5-447f-b758-6a0cc5a62dc1/stress.case.json",
+  "fixture_sha256": "e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97",
+  "pan_points": [
+    0.0,
+    0.0
+  ],
+  "picking_probe": {
+    "nearby_routes_for_pointer": 2,
+    "outcome": "Only currently rendered route indices are considered and the selected test route resolves",
+    "pick_scan": {
+      "max_ns": 63292,
+      "mean_ns": 12475,
+      "median_ns": 10366,
+      "min_ns": 10308,
+      "p95_ns": 18951,
+      "samples": 30
+    },
+    "repeated_pick_samples": 30,
+    "selected_test_route_index": 0,
+    "status": "PASS",
+    "visible_route_candidates": 96
+  },
+  "sample_order": "culling variants alternate order within each warmup and measurement pair",
+  "schema_version": 2,
+  "scope": "headless full-app egui frame build and egui CPU tessellation on the same input chart, viewport, zoom, and pan; opt-in show-all-labels and whole-chart-group-focus modes exercise dense overview bounds; focused records are prioritized within the same zoom-sized route sample; culling can change clipped draw output; excludes GPU, compositor, presentation, input-to-display latency, and FPS",
+  "show_timeline": false,
+  "timeline_range": null,
+  "variants": [
+    {
+      "analysis_sections_collapsed": false,
+      "culling_enabled": true,
+      "draw_output": {
+        "clipped_shapes": 4663,
+        "mesh_indices": 284046,
+        "mesh_vertices": 86185,
+        "tessellated_primitives": 13
+      },
+      "entities": 100000,
+      "first_frame_update_ns": 14083787,
+      "focus_mode": "all-entities-group",
+      "focused_group_entities": 100000,
+      "iterations": 5,
+      "labels": 1,
+      "relationship_records": 1000000,
+      "show_all_relationship_labels": true,
+      "show_timeline": false,
+      "timeline_range": null,
+      "timings": {
+        "app_update_frame_build": {
+          "max_ns": 8204971,
+          "mean_ns": 7956182,
+          "median_ns": 7951921,
+          "min_ns": 7721188,
+          "p95_ns": 8204971,
+          "samples": 5
+        },
+        "egui_cpu_tessellation": {
+          "max_ns": 1196733,
+          "mean_ns": 990128,
+          "median_ns": 1002261,
+          "min_ns": 833581,
+          "p95_ns": 1196733,
+          "samples": 5
+        }
+      },
+      "warmup_runs": 3
+    },
+    {
+      "analysis_sections_collapsed": false,
+      "culling_enabled": false,
+      "draw_output": {
+        "clipped_shapes": 4663,
+        "mesh_indices": 284046,
+        "mesh_vertices": 86185,
+        "tessellated_primitives": 13
+      },
+      "entities": 100000,
+      "first_frame_update_ns": 20241451,
+      "focus_mode": "all-entities-group",
+      "focused_group_entities": 100000,
+      "iterations": 5,
+      "labels": 1,
+      "relationship_records": 1000000,
+      "show_all_relationship_labels": true,
+      "show_timeline": false,
+      "timeline_range": null,
+      "timings": {
+        "app_update_frame_build": {
+          "max_ns": 7728345,
+          "mean_ns": 7438161,
+          "median_ns": 7300105,
+          "min_ns": 7259427,
+          "p95_ns": 7728345,
+          "samples": 5
+        },
+        "egui_cpu_tessellation": {
+          "max_ns": 991932,
+          "mean_ns": 903838,
+          "median_ns": 875871,
+          "min_ns": 870739,
+          "p95_ns": 991932,
+          "samples": 5
+        }
+      },
+      "warmup_runs": 3
+    }
+  ],
+  "viewport_points": {
+    "height": 900,
+    "width": 1440
+  }
+}

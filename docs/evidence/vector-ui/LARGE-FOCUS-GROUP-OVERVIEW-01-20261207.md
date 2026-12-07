@@ -5,9 +5,9 @@
 - **Task / owner:** Stress and repair dense focused-chart overview rendering / Codex implementation session.
 - **Repository / branch:** `pskeffington/arch_notebook` / `codex/ui-00-chart-nested-conditions`.
 - **Baseline source:** `1638eabb1a8fc78ccf89a944053ca014e3fdc46a`.
-- **Candidate source:** `571b91dbe95c0517472755de618023fef98a4f6c`.
+- **Candidate source:** `6cf457affeba699bda11046b8dc42a09c19445a7`.
 - **Changed product path:** `src/main.rs`.
-- **Fixture:** deterministic fictional 100,000 entities / 1,000,000 links; generated at `/home/sysadmin/tmp/arch-notebook-ui-stress-100k-1m-20261207.case.json`; 440,882,408 bytes; SHA-256 `44bfbfae2ee9dedb765e30c73f575f41f08b3c15bfcab74fb183d51768f365ed`. No real or Clinton case content is included.
+- **Fixture:** deterministic fictional 100,000 entities / 1,000,000 links; generated and removed by the benchmark itself; 455,593,839 bytes; SHA-256 `e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97`. No real or Clinton case content is included.
 - **Presentation boundary:** headless app updates and CPU tessellation only; no physical display, GPU, compositor, or input-latency measurement.
 
 ## Reproduced behavior and repairs
@@ -22,23 +22,25 @@ The candidate now:
 4. Skips the expensive focused-route discovery for whole-chart group focus and uses the bounded deterministic base route sample; focused routes remain highlighted through group membership checks.
 5. Binary-searches the sorted valid route-index tail when sampling a million-link focus rather than copying the full index list.
 6. Moves visible-entity paint-index preparation to the geometry worker and returns those indices with computed positions.
+7. Stores focus-group coverage once when focus changes and uses a revision number for focused-route cache reuse, avoiding repeated 100k-member HashSet equality scans on chart frames.
+8. Makes the benchmark generate its deterministic scale fixture and enforces a <16.7 ms cold first-update target for the production route-culling path.
 
 ## Acceptance results
 
 | Gate | Result | Evidence |
 | --- | --- | --- |
-| Full optimized Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline`: exit 0; 179 passed, 0 failed, 3 ignored; tests completed in 6.37 s. Includes the file-open/loading and focused marker/cache/selection/route-sampling regressions. |
-| Release workspace check | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline`: exit 0 on the candidate source. |
+| Full Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`: exit 0; 182 passed, 0 failed, 4 ignored; 63.44 s on source `6cf457a`. |
+| Release workspace check | **PASS** | `CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-target cargo check --release --locked --offline`: exit 0 on source `6cf457a`. |
 | Formatting and whitespace | **PASS** | `cargo fmt --all`, `cargo fmt --all -- --check`, and `git diff --check`: exit 0. |
-| 100k/1m all-entity focus benchmark | **PASS for warmed CPU work; cold-start target FAIL** | Exact command below; exit 0, 1 ignored benchmark passed, 9.70 s. At 1440×900, zoom 2, with all labels enabled: warm app-update median 9.783 ms, mean 9.868 ms, p95/max 10.143 ms; CPU tessellation median 0.804 ms, p95 0.998 ms. Cold first app update 28.948 ms. With overview culling disabled, warm app update median 9.615 ms, p95/max 10.257 ms; tessellation median 0.829 ms, p95 0.987 ms; cold first update 26.733 ms. The first update misses the 16.7 ms CPU target in both modes. |
-| Visible output size | **PASS, bounded overview** | Culling on/off emitted 4,453 / 4,512 shapes, respectively, versus roughly 43.8k at the pre-change baseline; mesh size was 68,592 vertices / 213,078 indices in both modes. |
-| Route picking probe | **PASS** | 96 route candidates / 30 samples; median 15.665 µs, p95 17.373 µs, maximum 66.597 µs. |
-| Before/after warmed update | **PASS, material improvement** | Baseline same-scale group-focus warm medians were about 18.305 / 18.936 ms, with 43,812 / 43,857 shapes and cold update about 98–100 ms. Candidate warmed median is 9.615–9.783 ms, about 46–49% lower; shape count is about 89.8% lower. Benchmark runs are headless CPU comparisons, not GPU frame rates. |
+| 100k/1m all-entity focus benchmark | **PASS for production culling path; comparison path over target** | Self-contained release benchmark at 1440×900, zoom 2, all labels on, 5 measured / 3 warmup frames. Two final assertion-enabled runs: first update with production route culling was 14.084 ms and 16.165 ms (target <16.7 ms); with route culling deliberately disabled for comparison it was 20.241 ms and 21.640 ms. Production-culling warm medians were 7.952/7.555 ms; disabled-culling warm medians 7.300/7.336 ms. The opt-in test fails if the production-culling cold frame reaches 16.7 ms. |
+| Visible output size | **PASS, bounded overview** | Both culling variants emitted 4,663 clipped shapes, 13 tessellated primitives, 86,185 mesh vertices and 284,046 mesh indices; benchmark JSON is retained in the follow-up artifact. |
+| Route picking probe | **PASS** | 96 route candidates / 30 samples; median 10.712 µs, p95 11.856 µs, maximum 68.332 µs. |
+| Follow-up diagnostics | **PASS, CPU scope** | [Primary benchmark JSON](artifacts/LARGE-FOCUS-GROUP-OVERVIEW-02-repeat-20261207.json), SHA-256 `5c7f3772ce123aec036c7d9f679cfe70b99a754816c2b38dcd8bb0963e5bc9fe`; [repeat JSON](artifacts/LARGE-FOCUS-GROUP-OVERVIEW-02-20261207.json), SHA-256 `ede0afaad73bd40689bc343e0f52724a71b3ec1828cdb380ae93ef83de009851`; [phase trace](artifacts/LARGE-FOCUS-GROUP-OVERVIEW-02-20261207.jsonl), SHA-256 `75288592fc08c70531b591296782eb218916024c124e61f71d392acf8930bcca`. Focused-route index preparation is 0.001 ms on the first chart update after caching the coverage result. |
 | Native display and GPU/compositor | **BLOCKED / NOT MEASURED** | Headless results cannot validate actual window interaction, GPU use, compositor presentation, or physical frame pacing. |
 
 ## Reproduction
 
-The fixture must be generated at the path above using the deterministic stress-case generator. Verify its SHA-256 before comparing results. Release suite and check:
+The benchmark generates the deterministic fictional fixture in an isolated temporary directory and removes it after the run. Alternatively, set `ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE` to a compatible fictional case file. Release suite and check:
 
 ```sh
 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline
@@ -48,8 +50,7 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offl
 Opt-in 100k/1m benchmark:
 
 ```sh
-ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE=/home/sysadmin/tmp/arch-notebook-ui-stress-100k-1m-20261207.case.json \
-ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL='deterministic fictional 100k-entity/1m-link scale stress final candidate' \
+ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL='deterministic synthetic 100k entities / 1m links' \
 ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS=5 \
 ARCH_NOTEBOOK_CHART_RENDER_BENCH_WARMUPS=3 \
 ARCH_NOTEBOOK_CHART_RENDER_BENCH_FOCUS_MODE=all-entities-group \
@@ -60,4 +61,4 @@ cargo test --release --locked --offline benchmark_headless_chart_ui_and_tessella
 
 ## Handoff status
 
-Large-focus warmed update and bounded overview: **PASS** within the headless CPU scope. Cold first update: **FAIL** against the 16.7 ms target and remains open for further optimization. Native interaction/GPU/compositor acceptance: **BLOCKED / NOT MEASURED**. The initial pathological 100k individual-selection experiment failed to settle; the focused summary behavior resolves that workload for the production-like group-focus case, but selection UX on a physically rendered window still needs native review.
+Large-focus warmed update, bounded overview and cold first update with production route culling: **PASS** in headless CPU scope across two assertion-enabled runs; the slower run has 0.535 ms of margin. Deliberately disabling route culling for comparison exceeds 16.7 ms and is not the production setting. Native interaction/GPU/compositor acceptance: **BLOCKED / NOT MEASURED**. The initial pathological 100k individual-selection experiment failed to settle; the focused summary behavior resolves that workload for the production-like group-focus case, but selection UX on a physically rendered window still needs native review.
