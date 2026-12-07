@@ -1069,7 +1069,7 @@ struct FocusedRouteCache {
     graph_revision: u64,
     path_link_indices: HashSet<usize>,
     source_focus: Option<String>,
-    focus_group: Option<HashSet<Uuid>>,
+    focus_group_revision: u64,
     route_indices: Arc<Vec<usize>>,
 }
 
@@ -3366,6 +3366,8 @@ struct App {
     chart_fit_entities: Option<Vec<Uuid>>,
     chart_fit_path: Option<Vec<Uuid>>,
     chart_focus_group: Option<HashSet<Uuid>>,
+    chart_focus_group_revision: u64,
+    chart_focus_group_covers_chart: bool,
     network_groups: Option<std::sync::Arc<Vec<Vec<Uuid>>>>,
     community_analysis: Option<std::sync::Arc<CommunityAnalysis>>,
     selected_community_interaction: Option<(usize, usize)>,
@@ -4122,6 +4124,8 @@ impl Default for App {
             chart_fit_entities: initial_chart_fit_entities,
             chart_fit_path: None,
             chart_focus_group: None,
+            chart_focus_group_revision: 0,
+            chart_focus_group_covers_chart: false,
             network_groups: None,
             community_analysis: None,
             selected_community_interaction: None,
@@ -6460,56 +6464,48 @@ impl App {
             && cache.graph_revision == graph_revision
             && cache.path_link_indices == *path_link_indices
             && cache.source_focus.as_deref() == self.sql_source_focus.as_deref()
-            && cache.focus_group.as_ref() == self.chart_focus_group.as_ref()
+            && cache.focus_group_revision == self.chart_focus_group_revision
         {
             return Arc::clone(&cache.route_indices);
         }
 
         let source_focus = self.sql_source_focus.clone();
-        let focus_group = self.chart_focus_group.clone();
-        let focus_group_covers_chart = focus_group.as_ref().is_some_and(|group| {
-            group.len() == self.case.entities.len()
-                && self
-                    .case
-                    .entities
+        let focus_group = self.chart_focus_group.as_ref();
+        let route_indices =
+            if path_link_indices.is_empty() && source_focus.is_none() && focus_group.is_none() {
+                Vec::new()
+            } else if path_link_indices.is_empty()
+                && source_focus.is_none()
+                && self.chart_focus_group_covers_chart
+            {
+                // When the group is the entire chart, every renderable route is
+                // focused already; the deterministic base sample is equivalent.
+                Vec::new()
+            } else {
+                self.case
+                    .links
                     .iter()
-                    .all(|entity| group.contains(&entity.id))
-        });
-        let route_indices = if path_link_indices.is_empty()
-            && source_focus.is_none()
-            && focus_group.is_none()
-        {
-            Vec::new()
-        } else if path_link_indices.is_empty() && source_focus.is_none() && focus_group_covers_chart
-        {
-            // When the group is the entire chart, every renderable route is
-            // focused already; the deterministic base sample is equivalent.
-            Vec::new()
-        } else {
-            self.case
-                .links
-                .iter()
-                .enumerate()
-                .filter_map(|(index, link)| {
-                    (path_link_indices.contains(&index)
-                        || link_matches_source_focus(
-                            source_focus.as_deref(),
-                            link.ingest_source.as_deref(),
-                        )
-                        || focus_group.as_ref().is_some_and(|group| {
-                            group.contains(&link.from) && group.contains(&link.to)
-                        }))
-                    .then_some(index)
-                })
-                .collect()
-        };
+                    .enumerate()
+                    .filter_map(|(index, link)| {
+                        (path_link_indices.contains(&index)
+                            || link_matches_source_focus(
+                                source_focus.as_deref(),
+                                link.ingest_source.as_deref(),
+                            )
+                            || focus_group.as_ref().is_some_and(|group| {
+                                group.contains(&link.from) && group.contains(&link.to)
+                            }))
+                        .then_some(index)
+                    })
+                    .collect()
+            };
         let route_indices = Arc::new(route_indices);
         self.focused_route_cache = Some(FocusedRouteCache {
             chart_id,
             graph_revision,
             path_link_indices: path_link_indices.clone(),
             source_focus,
-            focus_group,
+            focus_group_revision: self.chart_focus_group_revision,
             route_indices: Arc::clone(&route_indices),
         });
         route_indices
@@ -6751,7 +6747,16 @@ impl App {
 
     fn set_chart_focus_group(&mut self, focus_group: Option<HashSet<Uuid>>) {
         if self.chart_focus_group != focus_group {
+            self.chart_focus_group_covers_chart = focus_group.as_ref().is_some_and(|group| {
+                group.len() == self.case.entities.len()
+                    && self
+                        .case
+                        .entities
+                        .iter()
+                        .all(|entity| group.contains(&entity.id))
+            });
             self.chart_focus_group = focus_group;
+            self.chart_focus_group_revision = self.chart_focus_group_revision.wrapping_add(1);
             if let Some(cache) = self.chart_entity_position_cache.as_mut() {
                 cache.dense_overview = None;
             }
@@ -7905,6 +7910,8 @@ impl App {
             chart_fit_entities: None,
             chart_fit_path: None,
             chart_focus_group: None,
+            chart_focus_group_revision: 0,
+            chart_focus_group_covers_chart: false,
             network_groups: None,
             community_analysis: None,
             selected_community_interaction: None,
@@ -53544,6 +53551,40 @@ mod tests {
         }
     }
 
+    fn synthetic_100k_entity_1m_link_case() -> CaseFile {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is valid");
+        let entity_template = case.entities[0].clone();
+        let link_template = case.links[0].clone();
+        case.title = "Synthetic File Open Stress · 100k / 1m".into();
+        case.active_chart_title = "100k entities · 1m relationships".into();
+        case.entities = (0..100_000)
+            .map(|index| Entity {
+                id: Uuid::from_u128(10_000_000 + index as u128),
+                name: format!("File Open QA Entity {index:06}"),
+                detail: "Synthetic fictional file-open stress fixture".into(),
+                x: (index % 1_000) as f32 / 999.0 * 2.0 - 1.0,
+                y: (index / 1_000) as f32 / 99.0 * 2.0 - 1.0,
+                ..entity_template.clone()
+            })
+            .collect();
+        case.links = (0..1_000_000)
+            .map(|index| {
+                let source = index % case.entities.len();
+                let stride = 1 + (index / case.entities.len()) * 17;
+                super::Link {
+                    from: case.entities[source].id,
+                    to: case.entities[(source + stride) % case.entities.len()].id,
+                    connection_id: format!("FILE-OPEN-QA-{index:07}"),
+                    ingest_source: Some("synthetic-file-open-qa".into()),
+                    ..link_template.clone()
+                }
+            })
+            .collect();
+        case
+    }
+
     fn wait_for_case_load(app: &mut App, context: &egui::Context) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while app.case_load_worker.is_some() && std::time::Instant::now() < deadline {
@@ -55181,8 +55222,20 @@ mod tests {
     fn benchmark_headless_chart_ui_and_tessellation_cpu() {
         use std::time::Instant;
 
-        let case_path = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE")
-            .expect("set ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE to a fictional case JSON path");
+        let (case_path, generated_case_directory) =
+            if let Ok(case_path) = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_CASE") {
+                (std::path::PathBuf::from(case_path), None)
+            } else {
+                let directory = std::env::temp_dir().join(format!(
+                    "arch-notebook-chart-render-bench-{}",
+                    Uuid::new_v4()
+                ));
+                std::fs::create_dir_all(&directory)
+                    .expect("create isolated chart-render benchmark directory");
+                (directory.join("stress.case.json"), Some(directory))
+            };
+        let generate_case = generated_case_directory.is_some();
+        let _cleanup = generated_case_directory.map(TemporaryCaseDirectory);
         let iterations = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
@@ -55193,7 +55246,13 @@ mod tests {
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(5);
         assert!((0..=20).contains(&warmup_runs));
+        if generate_case {
+            let case = synthetic_100k_entity_1m_link_case();
+            let serialized = serde_json::to_vec(&case).expect("benchmark case serializes");
+            std::fs::write(&case_path, serialized).expect("write generated benchmark case");
+        }
         let contents = std::fs::read_to_string(&case_path).expect("read benchmark case");
+        let case_path_display = case_path.to_string_lossy().into_owned();
         let show_all_labels = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_SHOW_ALL_LABELS")
             .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
         let show_timeline = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_SHOW_TIMELINE")
@@ -55225,7 +55284,7 @@ mod tests {
         let benchmark_time_offset = if collapse_analysis_sections { 2 } else { 0 };
         let mut apps: [App; 2] = std::array::from_fn(|_| {
             let case = serde_json::from_str::<CaseFile>(&contents).expect("parse benchmark case");
-            let mut app = App::automation_context(case, &case_path);
+            let mut app = App::automation_context(case, &case_path_display);
             app.page = super::WorkspacePage::Chart;
             app.show_all_relationship_labels = show_all_labels;
             app.show_timeline = show_timeline || use_timeline_range;
@@ -55382,6 +55441,21 @@ mod tests {
 
         super::DISABLE_CHART_ROUTE_CULLING_FOR_BENCHMARK
             .store(false, std::sync::atomic::Ordering::Relaxed);
+        if focus_mode == "all-entities-group"
+            && show_all_labels
+            && apps[0].case.entities.len() >= 100_000
+            && apps[0].case.links.len() >= 1_000_000
+        {
+            for (variant_index, culling_enabled) in culling_order.iter().copied().enumerate() {
+                if culling_enabled {
+                    assert!(
+                        first_frame_update_ns[variant_index] < 16_700_000,
+                        "first focused-chart frame with production route culling took {} ns (target: < 16.7 ms)",
+                        first_frame_update_ns[variant_index]
+                    );
+                }
+            }
+        }
         let variants = (0..2)
             .map(|variant_index| {
                 serde_json::json!({
@@ -57416,6 +57490,7 @@ mod tests {
         let all_entities: HashSet<Uuid> =
             app.case.entities.iter().map(|entity| entity.id).collect();
         app.set_chart_focus_group(Some(all_entities));
+        assert!(app.chart_focus_group_covers_chart);
         let full_chart_focus = app.cached_focused_route_indices(&HashSet::new());
         assert!(
             full_chart_focus.is_empty(),
@@ -57433,6 +57508,7 @@ mod tests {
         );
 
         app.set_chart_focus_group(Some(std::collections::HashSet::from([theme_id, event_id])));
+        assert!(!app.chart_focus_group_covers_chart);
         let mut path_links = std::collections::HashSet::new();
         let initial = app.cached_focused_route_indices(&path_links);
         let repeated = app.cached_focused_route_indices(&path_links);
@@ -62780,36 +62856,7 @@ mod tests {
         std::fs::create_dir_all(&case_directory).expect("create isolated case-open directory");
         let _cleanup = TemporaryCaseDirectory(case_directory.clone());
         let case_path = case_directory.join("stress.case.json");
-        let mut stress_case: CaseFile =
-            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
-                .expect("correctness fixture is a valid case");
-        let entity_template = stress_case.entities[0].clone();
-        let link_template = stress_case.links[0].clone();
-        stress_case.title = "Synthetic File Open Stress · 100k / 1m".into();
-        stress_case.active_chart_title = "100k entities · 1m relationships".into();
-        stress_case.entities = (0..100_000)
-            .map(|index| Entity {
-                id: Uuid::from_u128(10_000_000 + index as u128),
-                name: format!("File Open QA Entity {index:06}"),
-                detail: "Synthetic fictional file-open stress fixture".into(),
-                x: (index % 1_000) as f32 / 999.0 * 2.0 - 1.0,
-                y: (index / 1_000) as f32 / 99.0 * 2.0 - 1.0,
-                ..entity_template.clone()
-            })
-            .collect();
-        stress_case.links = (0..1_000_000)
-            .map(|index| {
-                let source = index % stress_case.entities.len();
-                let stride = 1 + (index / stress_case.entities.len()) * 17;
-                super::Link {
-                    from: stress_case.entities[source].id,
-                    to: stress_case.entities[(source + stride) % stress_case.entities.len()].id,
-                    connection_id: format!("FILE-OPEN-QA-{index:07}"),
-                    ingest_source: Some("synthetic-file-open-qa".into()),
-                    ..link_template.clone()
-                }
-            })
-            .collect();
+        let stress_case = synthetic_100k_entity_1m_link_case();
         let serialized = serde_json::to_vec(&stress_case).expect("stress case serializes");
         let fixture_bytes = serialized.len();
         let fixture_sha256 = super::sha256_hex(&serialized);
