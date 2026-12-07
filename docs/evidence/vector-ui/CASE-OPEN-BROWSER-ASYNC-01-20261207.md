@@ -5,7 +5,7 @@
 - **Task / owner:** Stress and repair File → Open case UX for large folders and large case files / Codex implementation session.
 - **Repository / branch:** `pskeffington/arch_notebook` / `codex/ui-00-chart-nested-conditions`.
 - **Baseline source:** `1997d7253ed9d88994cbe6ff6359625ad6466269`.
-- **Candidate source:** `6cf457affeba699bda11046b8dc42a09c19445a7`.
+- **Candidate source:** `24d054c7106d510466f244ff8244416e8efb851f` (includes compact-window folder-recovery regression; source changes from `786d61d`).
 - **Changed product path:** `src/main.rs` (commits `fc3550f`, `6561a4f`, `d73080d`, `7e33e28`, and `6cf457a`).
 - **Large fixture:** generated deterministically by the ignored acceptance test; 100,000 entities, 1,000,000 links, 455,593,839 bytes; SHA-256 `e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97`. The test removes its temporary case directory through a drop guard.
 - **Measurement boundary:** headless desktop UI and CPU work. GPU, compositor, native window interaction, and physical frame pacing are not established by these results.
@@ -27,7 +27,8 @@ The first complete chart frame also built a 100,000-entry entity-ID index synchr
 | Dense geometry worker publishes index and overview | **PASS** | Geometry worker, dense overview, selection, and focus cache regressions pass. The worker returns both the index and overview; stale selection/focus snapshots are discarded. |
 | Dense route collision detection stays within rendered sample | **PASS** | Coincident-position route and exact-picking regression passes after endpoint-only collision detection. |
 | File menu, unsaved-change, compact-window, cancellation, invalid-file, and loading-overlay behaviors | **PASS** | Existing headless interaction regressions passed in the full suite. |
-| Full Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`: exit 0; 182 passed, 0 failed, 4 ignored; 64.55 s on compact-window candidate `786d61d`. |
+| Compact File → Open error and recovery | **PASS** | `compact_case_picker_reports_bad_folder_and_recovers_after_go`: opens through File menu at 1000×650, displays missing-folder error with Cancel available, then navigates with Go and lists an uppercase `.JSON` case inside the viewport. |
+| Full Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`: exit 0; 183 passed, 0 failed, 4 ignored; 63.91 s on candidate `24d054c`. |
 | Release workspace check | **PASS** | `CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-target cargo check --release --locked --offline`: exit 0 on candidate `786d61d`. |
 | Formatting and whitespace | **PASS** | `cargo fmt --all -- --check` and `git diff --check`: exit 0. |
 | 100k / 1m File → Open at 1440×900 | **PASS, four runs under target** | Self-contained ignored test, generated 455,593,839-byte fictional case (SHA-256 `e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97`). Four optimized runs passed, each enforcing <16.7 ms: load 1,995/2,035/1,985/1,890 ms; loading frame 3/3/3/3 ms; first canvas 15.457/12.618/12.806/15.338 ms; geometry wait 41/24/24/23 ms; first frame containing `DENSE OVERVIEW` 10.912/12.275/11.811/11.087 ms. Earlier 16.341 ms and 7.99–9.11 ms readings are withdrawn because the prior test timed a warm repaint. |
