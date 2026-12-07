@@ -9624,24 +9624,30 @@ impl App {
         let progress = Arc::new(AtomicUsize::new(0));
         let worker_progress = progress.clone();
         let worker_path = requested_path.clone();
-        thread::spawn(move || {
-            let result = (|| {
-                let contents =
-                    fs::read_to_string(&worker_path).map_err(|error| error.to_string())?;
-                worker_progress.store(1, Ordering::Release);
-                let mut case = serde_json::from_str::<CaseFile>(&contents)
-                    .map_err(|error| error.to_string())?;
-                worker_progress.store(2, Ordering::Release);
-                normalize_snapshot_database_paths(&mut case, &worker_path);
-                case.active_chart_zoom = clamp_chart_zoom(case.active_chart_zoom);
-                let pan = chart_pan_from_saved(case.active_chart_pan);
-                case.active_chart_pan = [pan.x, pan.y];
-                let saved_case_json =
-                    serde_json::to_string(&case).map_err(|error| error.to_string())?;
-                Ok((case, contents, saved_case_json))
-            })();
-            let _ = sender.send((worker_path, result));
-        });
+        let spawn_result = thread::Builder::new()
+            .name("arch-notebook-case-load".into())
+            .spawn(move || {
+                let result = (|| {
+                    let contents =
+                        fs::read_to_string(&worker_path).map_err(|error| error.to_string())?;
+                    worker_progress.store(1, Ordering::Release);
+                    let mut case = serde_json::from_str::<CaseFile>(&contents)
+                        .map_err(|error| error.to_string())?;
+                    worker_progress.store(2, Ordering::Release);
+                    normalize_snapshot_database_paths(&mut case, &worker_path);
+                    case.active_chart_zoom = clamp_chart_zoom(case.active_chart_zoom);
+                    let pan = chart_pan_from_saved(case.active_chart_pan);
+                    case.active_chart_pan = [pan.x, pan.y];
+                    let saved_case_json =
+                        serde_json::to_string(&case).map_err(|error| error.to_string())?;
+                    Ok((case, contents, saved_case_json))
+                })();
+                let _ = sender.send((worker_path, result));
+            });
+        if let Err(error) = spawn_result {
+            self.status = format!("LOAD FAILED · could not start background loader: {error}");
+            return;
+        }
         self.case_load_worker = Some(receiver);
         self.case_load_progress = Some(progress);
         self.status = format!(
@@ -63280,7 +63286,8 @@ mod tests {
         case.description = "Retained case description".into();
         let mut app = App::automation_context(case, "/tmp/automation-workspace-ui.case.json");
         let full_case_path = app.case_path_input.clone();
-        app.page = super::WorkspacePage::Chart;
+        app.page = super::WorkspacePage::Data;
+        app.data_mode = super::DataMode::Automation;
         app.import_path = "sample.csv".into();
         app.export_path = "chart.csv".into();
 

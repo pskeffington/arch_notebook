@@ -1,0 +1,9 @@
+BASELINE dc2354f673a8281988a187788712e3768475274c
+Change: replace panic-on-thread-spawn File -> Open loader with named fallible worker startup; show LOAD FAILED and retain active case if spawn returns an OS error.
+Focused command: CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline case_loading_progress_overlay_blocks_input_and_shows_file_name
+Result: exit 0; 1 passed, 0 failed.
+Full command: cargo fmt --all -- --check && git diff --check && CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline && CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline
+Result: exit 0; 192 passed, 0 failed, 7 ignored; test suite 82.98 s; release check 6.11 s; formatting and diff checks passed.
+Failure found and repaired during full-suite review: automation_workspace_hides_duplicate_navigation_and_file_exchange_fields selected Chart while asserting Data / Automation controls. The test now selects Data and Automation; isolated rerun passed.
+Coverage note: normal loader UI path is tested; forced OS thread-creation failure is not simulated because the current worker constructor has no spawn-injection seam. The new returned-error branch is compile-checked, not fault-injection tested.
+
