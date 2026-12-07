@@ -339,6 +339,16 @@ The “＋ Link” menu previously offered every chart entity in each endpoint c
 - **Evidence:** [`delimited-import-50k-500k-stress-20261206.json`](artifacts/delimited-import-50k-500k-stress-20261206.json), SHA-256 `4cc857dcdd2fe306b9bfbea4c18d6724d7fbb7b9b3d33be4e7a4a066ea487a3d`. It contains exact commands, tool output, input/output digests, per-run timing and RSS, structural assertions, and duplicate-ID failure details. The large generated CSV and imported case were removed after validation.
 - **Limits:** synthetic CSV only; this does not substitute for Clinton corpus ingestion. Import timing/RSS does not measure interactive UI, GPU, or compositor performance. Research share still cannot resolve `archive.local` in this runtime.
 
+## CSV reinspection preview refresh — 2026-12-07
+
+- **Task / owner:** File import preview UX regression QA / implementation session.
+- **Baseline source:** `68e2f40acb2e1536d6ebaebf45e52d184b5076be` on `codex/ui-00-chart-nested-conditions`.
+- **Finding:** Starting a new CSV/TSV inspection cleared the record count and preview rows but left the prior import wizard and its headers visible. An analyst could see stale fields while the replacement file was being scanned.
+- **Correction:** When a replacement inspection worker starts successfully, the app clears prior headers, preview rows, and row count, and closes the old wizard. The wizard reopens only after the current inspection result is applied.
+- **Acceptance:** `new_delimited_inspection_replaces_stale_import_preview` starts from a 500k-row prior preview, inspects a new fictional CSV, verifies old fields and rows are hidden from the rendered frame, then checks that the wizard reopens with the new file's headers, one-row count, and “New Alpha / New Beta” preview. **PASS**.
+- **Validation:** Focused debug test — **PASS** (1 passed, 0 failed); full optimized suite — **PASS**, 185 passed, 0 failed, 4 ignored (14.03 s). Release check, `cargo fmt --all -- --check`, and `git diff --check` — **PASS**. Full suite log [`delimited-import-ui-refresh-release-tests-20261207.log`](artifacts/delimited-import-ui-refresh-release-tests-20261207.log), SHA-256 `3e5bd16db4513c769f16d66019bd4ccbc48a9aaae71e6ef8bd0ad4171b4bc408`.
+- **Limits:** headless UI state and rendered-text coverage; this does not measure native display presentation or large-file progress/cancellation visuals.
+
 ## Approved document handoff import count and cap stress — 2026-12-06
 
 - **Task / owner:** Large-scale import QA and result-summary correction / implementation session. Baseline `5125f13dcee27798a4effa56d93dca50a7ca207e` on `codex/ui-00-chart-nested-conditions`.
