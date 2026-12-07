@@ -1130,6 +1130,7 @@ struct ChartEntityPositionWorkerKey {
 struct ChartEntityPositionWorkerResult {
     key: ChartEntityPositionWorkerKey,
     positions: HashMap<Uuid, egui::Pos2>,
+    visible_entity_indices: Vec<usize>,
 }
 
 struct ChartEntityPositionWorker {
@@ -5373,7 +5374,7 @@ impl App {
         self.selected = Some(origin);
         self.selected_link = None;
         self.chart_focus = Some(origin);
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.page = WorkspacePage::Chart;
         self.show_timeline = false;
         self.status = "GROUPED CONTACT TOPOLOGY RUNNING · CHART REMAINS RESPONSIVE".into();
@@ -5518,7 +5519,7 @@ impl App {
         self.selected = Some(origin);
         self.selected_link = None;
         self.chart_focus = Some(origin);
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.chart_fit_entities = None;
         self.chart_fit_path = None;
         self.chart_focus_link = None;
@@ -5598,7 +5599,7 @@ impl App {
         self.chart_fit_path = None;
         self.chart_focus = None;
         self.chart_focus_link = None;
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.sql_source_focus = None;
         self.clear_path_result();
         self.page = WorkspacePage::Chart;
@@ -5646,16 +5647,18 @@ impl App {
         self.chart_fit_path = None;
         self.chart_focus = None;
         self.chart_focus_link = None;
-        self.chart_focus_group = Some(focused_set.clone());
-        self.selected_entities = focused_set;
-        self.selected = focused.first().copied();
+        self.set_chart_focus_group(Some(focused_set.clone()));
+        if focused.len() <= DENSE_CHART_GROUP_OVERVIEW_LIMIT {
+            self.selected_entities = focused_set;
+        }
+        self.selected = chart_focus_group_representative(&focused);
         self.selected_link = None;
         self.clear_path_result();
         self.sql_source_focus = None;
         self.timeline_range = None;
         self.page = WorkspacePage::Chart;
         self.show_timeline = false;
-        self.status = format!("{label} · {} ENTITIES SELECTED", focused.len());
+        self.status = format!("{label} · {} ENTITIES IN FOCUS", focused.len());
     }
 
     fn normalize_chart_entity_selection(&mut self) {
@@ -5728,7 +5731,7 @@ impl App {
         self.chart_focus_link = None;
         self.chart_fit_entities = None;
         self.chart_fit_path = None;
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.timeline_range = None;
         self.sql_source_focus = None;
         self.data_source_filter = None;
@@ -5863,7 +5866,7 @@ impl App {
         self.chart_focus_link = None;
         self.chart_fit_entities = None;
         self.chart_fit_path = None;
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.timeline_range = None;
         self.sql_source_focus = None;
         self.data_source_filter = None;
@@ -5928,7 +5931,7 @@ impl App {
         self.chart_focus_link = None;
         self.chart_fit_entities = None;
         self.chart_fit_path = None;
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.timeline_range = None;
         self.sql_source_focus = None;
         self.data_source_filter = None;
@@ -6299,7 +6302,7 @@ impl App {
         self.selected_proximity_group = None;
         self.selected_proximity_interaction = None;
         self.analysis_method_card = None;
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.clear_path_result();
     }
 
@@ -6415,27 +6418,42 @@ impl App {
 
         let source_focus = self.sql_source_focus.clone();
         let focus_group = self.chart_focus_group.clone();
-        let route_indices =
-            if path_link_indices.is_empty() && source_focus.is_none() && focus_group.is_none() {
-                Vec::new()
-            } else {
-                self.case
-                    .links
+        let focus_group_covers_chart = focus_group.as_ref().is_some_and(|group| {
+            group.len() == self.case.entities.len()
+                && self
+                    .case
+                    .entities
                     .iter()
-                    .enumerate()
-                    .filter_map(|(index, link)| {
-                        (path_link_indices.contains(&index)
-                            || link_matches_source_focus(
-                                source_focus.as_deref(),
-                                link.ingest_source.as_deref(),
-                            )
-                            || focus_group.as_ref().is_some_and(|group| {
-                                group.contains(&link.from) && group.contains(&link.to)
-                            }))
-                        .then_some(index)
-                    })
-                    .collect()
-            };
+                    .all(|entity| group.contains(&entity.id))
+        });
+        let route_indices = if path_link_indices.is_empty()
+            && source_focus.is_none()
+            && focus_group.is_none()
+        {
+            Vec::new()
+        } else if path_link_indices.is_empty() && source_focus.is_none() && focus_group_covers_chart
+        {
+            // When the group is the entire chart, every renderable route is
+            // focused already; the deterministic base sample is equivalent.
+            Vec::new()
+        } else {
+            self.case
+                .links
+                .iter()
+                .enumerate()
+                .filter_map(|(index, link)| {
+                    (path_link_indices.contains(&index)
+                        || link_matches_source_focus(
+                            source_focus.as_deref(),
+                            link.ingest_source.as_deref(),
+                        )
+                        || focus_group.as_ref().is_some_and(|group| {
+                            group.contains(&link.from) && group.contains(&link.to)
+                        }))
+                    .then_some(index)
+                })
+                .collect()
+        };
         let route_indices = Arc::new(route_indices);
         self.focused_route_cache = Some(FocusedRouteCache {
             chart_id,
@@ -6552,12 +6570,7 @@ impl App {
                 self.chart_entity_position_worker = None;
                 if result.key == key {
                     let positions = Arc::new(result.positions);
-                    let visible_entity_indices = Arc::new(chart_visible_entity_paint_indices(
-                        &self.case,
-                        &positions,
-                        key.viewport,
-                        key.zoom,
-                    ));
+                    let visible_entity_indices = Arc::new(result.visible_entity_indices);
                     let route_lanes = Arc::new(chart_route_lanes_with_positions(
                         &self.case,
                         &positions,
@@ -6590,7 +6603,7 @@ impl App {
                 .case
                 .entities
                 .iter()
-                .map(|entity| (entity.id, entity.x, entity.y))
+                .map(|entity| (entity.id, entity.x, entity.y, entity.attributes.len()))
                 .collect::<Vec<_>>();
             let worker_key = key.clone();
             let (sender, receiver) = mpsc::channel();
@@ -6606,16 +6619,28 @@ impl App {
                         worker_key.coordinates,
                     );
                     let mut positions = HashMap::with_capacity(entities.len());
-                    for (index, (id, x, y)) in entities.into_iter().enumerate() {
+                    for (index, (id, x, y, _)) in entities.iter().enumerate() {
                         if index % 512 == 0 && worker_cancel.load(Ordering::Acquire) {
                             return;
                         }
-                        positions.insert(id, transform.normalized_to_screen(x, y));
+                        positions.insert(*id, transform.normalized_to_screen(*x, *y));
                     }
                     if !worker_cancel.load(Ordering::Acquire) {
+                        let visible_entity_indices =
+                            chart_visible_entity_paint_indices_from_entities(
+                                entities.iter().enumerate().map(
+                                    |(index, (id, _, _, attribute_count))| {
+                                        (index, *id, *attribute_count)
+                                    },
+                                ),
+                                &positions,
+                                worker_key.viewport,
+                                worker_key.zoom,
+                            );
                         let _ = sender.send(ChartEntityPositionWorkerResult {
                             key: worker_key,
                             positions,
+                            visible_entity_indices,
                         });
                     }
                 });
@@ -6640,6 +6665,23 @@ impl App {
         None
     }
 
+    fn set_chart_focus_group(&mut self, focus_group: Option<HashSet<Uuid>>) {
+        if self.chart_focus_group != focus_group {
+            self.chart_focus_group = focus_group;
+            if let Some(cache) = self.chart_entity_position_cache.as_mut() {
+                cache.dense_overview = None;
+            }
+        }
+        if self
+            .chart_focus_group
+            .as_ref()
+            .is_some_and(|group| group.len() > DENSE_CHART_GROUP_OVERVIEW_LIMIT)
+        {
+            self.selected_entities.clear();
+            self.selected = None;
+        }
+    }
+
     fn cached_dense_entity_overview(
         &mut self,
         individually_painted_entity: Option<Uuid>,
@@ -6655,12 +6697,14 @@ impl App {
         };
         let rect = cache.viewport;
         let positions = Arc::clone(&cache.positions);
+        let focus_group = self.chart_focus_group.as_ref();
         let individually_painted = individually_painted_entity.into_iter().collect();
         let overview = Arc::new(chart_dense_entity_overview(
             &self.case.entities,
             &positions,
             rect,
             &individually_painted,
+            focus_group,
         ));
         if let Some(cache) = self.chart_entity_position_cache.as_mut() {
             cache.dense_overview = Some((individually_painted_entity, Arc::clone(&overview)));
@@ -8576,7 +8620,7 @@ impl App {
                 self.chart_fit_entities = fit_on_load
                     .then(|| self.case.entities.iter().map(|entity| entity.id).collect());
                 self.chart_fit_path = None;
-                self.chart_focus_group = None;
+                self.set_chart_focus_group(None);
                 self.clear_chart_entity_selection();
                 self.selected_link = None;
                 self.clear_path_result();
@@ -10134,7 +10178,7 @@ impl App {
                     self.chart_fit_path = None;
                     self.chart_focus = None;
                     self.chart_focus_link = None;
-                    self.chart_focus_group = None;
+                    self.set_chart_focus_group(None);
                 }
                 if adopt_imported_chart_title && let Some(chart_title) = chart_title {
                     self.case.active_chart_title = chart_title;
@@ -11045,7 +11089,7 @@ impl App {
                     self.chart_fit_path = None;
                     self.chart_focus = None;
                     self.chart_focus_link = None;
-                    self.chart_focus_group = None;
+                    self.set_chart_focus_group(None);
                 }
                 self.sql_snapshot_source = Some(snapshot.source_key.clone());
                 self.selected_link = previously_selected
@@ -16315,7 +16359,7 @@ impl App {
         self.chart_fit_path = None;
         self.chart_focus = None;
         self.chart_focus_link = None;
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.clear_path_result();
         self.timeline_range = None;
         self.clear_chart_entity_selection();
@@ -16414,14 +16458,16 @@ impl App {
         }
         self.chart_fit_entities = Some(entity_ids.clone());
         self.chart_fit_path = None;
-        self.chart_focus_group = Some(entity_ids.iter().copied().collect());
+        self.set_chart_focus_group(Some(entity_ids.iter().copied().collect()));
         self.chart_focus = None;
         self.chart_focus_link = None;
         self.clear_path_result();
         self.timeline_range = None;
         self.sql_source_focus = None;
-        self.selected_entities = entity_ids.iter().copied().collect();
-        self.selected = entity_ids.first().copied();
+        if entity_ids.len() <= DENSE_CHART_GROUP_OVERVIEW_LIMIT {
+            self.selected_entities = entity_ids.iter().copied().collect();
+        }
+        self.selected = chart_focus_group_representative(&entity_ids);
         self.selected_link = None;
         self.page = WorkspacePage::Chart;
         self.show_timeline = false;
@@ -16435,7 +16481,7 @@ impl App {
         self.chart_focus_link = None;
         self.chart_fit_entities = None;
         self.chart_fit_path = None;
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.sql_source_focus = None;
         self.clear_path_result();
         self.timeline_range = None;
@@ -16448,7 +16494,7 @@ impl App {
         self.chart_focus_link = Some(link_index);
         self.chart_fit_entities = None;
         self.chart_fit_path = None;
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.sql_source_focus = None;
         self.clear_path_result();
         self.timeline_range = None;
@@ -16477,7 +16523,7 @@ impl App {
         self.chart_focus_link = None;
         self.chart_fit_entities = None;
         self.chart_fit_path = None;
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.sql_source_focus = None;
         self.clear_path_result();
         self.timeline_range = None;
@@ -16513,7 +16559,7 @@ impl App {
     }
 
     fn auto_layout(&mut self) {
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         if self.layout_worker.is_some() {
             self.status = "CHART LAYOUT IS ALREADY RUNNING".into();
             return;
@@ -16858,7 +16904,7 @@ impl App {
         self.chart_focus_link = None;
         self.chart_fit_entities = None;
         self.chart_fit_path = None;
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         let layout_label = match self.layout_mode {
             LayoutMode::Connectivity => "LAYOUT ARRANGED BY CONNECTIVITY",
             LayoutMode::CentralEntity => "LAYOUT ARRANGED AROUND CENTRAL ENTITY",
@@ -16976,7 +17022,7 @@ impl App {
                 self.chart_focus_link = None;
                 self.chart_fit_entities = None;
                 self.chart_fit_path = None;
-                self.chart_focus_group = None;
+                self.set_chart_focus_group(None);
                 let pinned_count = self
                     .case
                     .entities
@@ -17023,7 +17069,7 @@ impl App {
         self.chart_focus_link = None;
         self.chart_fit_entities = None;
         self.chart_fit_path = None;
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.status = "PRE-FORCE LAYOUT POSITIONS RESTORED".into();
     }
 
@@ -17131,7 +17177,7 @@ impl App {
         self.selected_proximity_group = None;
         self.selected_proximity_interaction = None;
         self.analysis_method_card = None;
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.sql_snapshot_source = None;
         self.sql_snapshot_index = None;
         self.sql_comparison_baseline_id = None;
@@ -17150,7 +17196,7 @@ impl App {
         self.chart_focus_link = None;
         self.chart_fit_entities = None;
         self.chart_fit_path = None;
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.case_path = app_data_dir()
             .join("untitled.case.json")
             .to_string_lossy()
@@ -17207,7 +17253,7 @@ impl App {
         if self.path_analysis_worker.is_some() {
             return;
         }
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         let Some(start) = self.path_start else {
             self.status = "CHOOSE A START ENTITY".into();
             return;
@@ -17618,7 +17664,7 @@ impl App {
         };
         self.select_chart_entity(keep_id, false);
         self.chart_focus = Some(keep_id);
-        self.chart_focus_group = None;
+        self.set_chart_focus_group(None);
         self.clear_path_result();
         self.merge_candidate = None;
         self.duplicate_candidates.clear();
@@ -24035,7 +24081,7 @@ impl eframe::App for App {
                                 self.chart_fit_path = None;
                                 self.chart_focus = None;
                                 self.chart_focus_link = None;
-                                self.chart_focus_group = None;
+                                self.set_chart_focus_group(None);
                             }
                             if let Some((source, index)) = selected_snapshot {
                                 self.sql_snapshot_source = Some(source);
@@ -24064,7 +24110,7 @@ impl eframe::App for App {
                                 self.chart_fit_path = None;
                                 self.chart_focus = None;
                                 self.chart_focus_link = None;
-                                self.chart_focus_group = None;
+                                self.set_chart_focus_group(None);
                             }
                             if let Some((source, index)) = selected_snapshot {
                                 self.sql_snapshot_source = Some(source);
@@ -24090,7 +24136,7 @@ impl eframe::App for App {
                                 self.chart_fit_path = None;
                                 self.chart_focus = None;
                                 self.chart_focus_link = None;
-                                self.chart_focus_group = None;
+                                self.set_chart_focus_group(None);
                             }
                             if let Some((source, index)) = selected_snapshot {
                                 self.sql_snapshot_source = Some(source);
@@ -24354,7 +24400,7 @@ impl eframe::App for App {
                     self.chart_focus_link = None;
                     self.chart_fit_entities = None;
                     self.chart_fit_path = None;
-                    self.chart_focus_group = None;
+                    self.set_chart_focus_group(None);
                 }
             }
         }
@@ -25123,7 +25169,7 @@ impl eframe::App for App {
                                 self.chart_focus_link = None;
                                 self.chart_fit_entities = None;
                                 self.chart_fit_path = None;
-                                self.chart_focus_group = None;
+                                self.set_chart_focus_group(None);
                                 ui.close_menu();
                             }
                         }
@@ -25184,7 +25230,7 @@ impl eframe::App for App {
                     if self.page==WorkspacePage::Data && (self.selected.is_some() || self.selected_link.is_some()) && ui.button("View on chart").clicked(){
                         self.chart_focus=self.selected;
                         self.chart_focus_link=self.selected_link;
-                        self.chart_focus_group=None;
+                        self.set_chart_focus_group(None);
                         self.chart_fit_entities=None;
                         self.chart_fit_path=None;
                         self.sql_source_focus=None;
@@ -28027,7 +28073,7 @@ impl eframe::App for App {
                                         self.selected_link = Some(link_index);
                                         self.chart_focus = None;
                                         self.chart_focus_link = Some(link_index);
-                                        self.chart_focus_group = None;
+                                        self.set_chart_focus_group(None);
                                         self.chart_fit_entities = None;
                                         self.chart_fit_path = None;
                                         self.sql_source_focus = None;
@@ -29295,7 +29341,7 @@ impl eframe::App for App {
                                                         self.selected_link = Some(index);
                                                         self.chart_focus = None;
                                                         self.chart_focus_link = Some(index);
-                                                        self.chart_focus_group = None;
+                                                        self.set_chart_focus_group(None);
                                                         self.chart_fit_entities = None;
                                                         self.chart_fit_path = None;
                                                         self.sql_source_focus = None;
@@ -29333,7 +29379,7 @@ impl eframe::App for App {
                                                         self.selected_link = None;
                                                         self.chart_focus = None;
                                                         self.chart_focus_link = None;
-                                                        self.chart_focus_group = Some(endpoints);
+                                                        self.set_chart_focus_group(Some(endpoints));
                                                         self.chart_fit_entities = Some(vec![
                                                             source_id,
                                                             target_id,
@@ -29969,8 +30015,17 @@ impl eframe::App for App {
                         } else {
                             self.path_link_result.iter().copied().collect()
                         };
+                        let focused_route_started = Instant::now();
                         let focused_route_indices =
                             self.cached_focused_route_indices(&path_link_indices);
+                        record_chart_diagnostic(
+                            "chart_focused_route_indices",
+                            focused_route_started.elapsed(),
+                            self.case.entities.len(),
+                            self.case.links.len(),
+                            self.case.labels.len(),
+                        );
+                        let route_sample_started = Instant::now();
                         let visible_link_indices = if dense_chart_mode && !dense_chart_detail_mode {
                             chart_dense_relationship_view_indices(
                                 self.case.links.len(),
@@ -29981,6 +30036,13 @@ impl eframe::App for App {
                         } else {
                             (0..self.case.links.len()).collect()
                         };
+                        record_chart_diagnostic(
+                            "chart_dense_route_sample",
+                            route_sample_started.elapsed(),
+                            self.case.entities.len(),
+                            self.case.links.len(),
+                            visible_link_indices.len(),
+                        );
                         let chart_transform=ChartTransform::with_coordinates(rect,chart_zoom,chart_pan,coordinates);
                         let center=|e:&Entity|chart_transform.normalized_to_screen(e.x,e.y);
                         let chart_prepare_started = Instant::now();
@@ -30187,19 +30249,36 @@ impl eframe::App for App {
                             );
                         }
                         let mut visible_relationship_count = 0;
+                        let viewport_entity_count = self
+                            .chart_entity_position_cache
+                            .as_ref()
+                            .map_or(self.case.entities.len(), |cache| {
+                                cache.visible_entity_indices.len()
+                            });
+                        let large_focus_group_overview = self.chart_focus_group.as_ref().is_some_and(
+                            |group| {
+                                chart_should_condense_focused_group(
+                                    group.len(),
+                                    viewport_entity_count,
+                                )
+                            },
+                        );
                         let dense_node_overview = dense_node_mode
                             && !dense_node_detail_mode
-                            && chart_zoom < 1.5
-                            && self.selected.is_none()
-                            && self.selected_entities.is_empty()
+                            && (large_focus_group_overview || chart_zoom < 1.5)
+                            && (large_focus_group_overview
+                                || (self.selected.is_none()
+                                    && self.selected_entities.is_empty()))
                             && self.selected_link.is_none()
                             && self.path_result.is_empty()
                             && self.sql_source_focus.is_none()
-                            && self.chart_focus_group.is_none()
+                            && (self.chart_focus_group.is_none() || large_focus_group_overview)
                             && timeline_range.is_none()
                             && self.link_creation_from.is_none();
                         let dense_entity_overview = if dense_node_overview {
-                            self.cached_dense_entity_overview(hovered_entity_id)
+                            self.cached_dense_entity_overview(
+                                self.selected.or(hovered_entity_id),
+                            )
                         } else {
                             Arc::new(DenseEntityOverview::default())
                         };
@@ -30657,8 +30736,9 @@ impl eframe::App for App {
                                 continue;
                             }
                             let entity_color=chart_conditional_attribute_color(&e.attributes, &self.case.labels).unwrap_or(e.color);let fill=egui::Color32::from_rgb(entity_color[0],entity_color[1],entity_color[2]);
-                            let picked=self.selected_entities.contains(&e.id)
-                                || self.selected == Some(e.id);
+                            let picked=self.selected == Some(e.id)
+                                || (!large_focus_group_overview
+                                    && self.selected_entities.contains(&e.id));
                             let drawing_source = self.link_creation_from == Some(e.id);
                             let on_path=path_entities.contains(&e.id);let in_source=focused_source_entities.contains(&e.id);let in_group=self.chart_focus_group.as_ref().is_some_and(|group|group.contains(&e.id));let in_time=timeline_range.is_none_or(|_|active_time_entities.contains(&e.id));let dimmed=(has_source_focus&&!in_source)||(has_group_focus&&!in_group)||!in_time;
                             let card_fill=if on_path{egui::Color32::from_rgb(55,48,38)}else if in_group{egui::Color32::from_rgb(48,38,61)}else if in_source{egui::Color32::from_rgb(34,53,60)}else if dimmed{egui::Color32::from_rgb(17,27,35)}else{egui::Color32::from_rgb(25,39,51)};
@@ -30672,15 +30752,24 @@ impl eframe::App for App {
                                 && hovered_entity_id != Some(e.id);
                             if compact_node {
                                 if dense_node_overview {
-                                    let Some(&entity_count) =
+                                    let Some(marker) =
                                         dense_entity_overview.markers.get(&entity_index)
                                     else {
                                         continue;
                                     };
-                                    let radius = (1.35 + (entity_count as f32).sqrt() * 0.55)
+                                    let radius = (1.35 + (marker.entity_count as f32).sqrt() * 0.55)
                                         .clamp(1.35, 6.0);
-                                    p.circle_filled(c, radius, border);
-                                    if entity_count > 1 {
+                                    let marker_color = if large_focus_group_overview {
+                                        if marker.focused_entity_count > 0 {
+                                            egui::Color32::from_rgb(161, 132, 218)
+                                        } else {
+                                            egui::Color32::from_rgb(48, 58, 67)
+                                        }
+                                    } else {
+                                        border
+                                    };
+                                    p.circle_filled(c, radius, marker_color);
+                                    if marker.entity_count > 1 || marker.focused_entity_count > 0 {
                                         p.circle_stroke(
                                             c,
                                             radius,
@@ -30692,10 +30781,15 @@ impl eframe::App for App {
                                         p.text(
                                             c,
                                             egui::Align2::CENTER_CENTER,
-                                            if entity_count > 99 {
+                                            if large_focus_group_overview
+                                                && marker.focused_entity_count > 0
+                                                && marker.focused_entity_count < marker.entity_count
+                                            {
+                                                format!("{}/{}", marker.focused_entity_count, marker.entity_count)
+                                            } else if marker.entity_count > 99 {
                                                 "99+".to_owned()
                                             } else {
-                                                entity_count.to_string()
+                                                marker.entity_count.to_string()
                                             },
                                             egui::FontId::proportional(7.0),
                                             egui::Color32::WHITE,
@@ -32454,8 +32548,7 @@ impl eframe::App for App {
                                     self.chart_fit_path = None;
                                     self.chart_focus = None;
                                     self.chart_focus_link = None;
-                                    self.chart_focus_group =
-                                        Some(self.selected_entities.clone());
+                                    self.set_chart_focus_group(Some(self.selected_entities.clone()));
                                     self.clear_path_result();
                                     self.sql_source_focus = None;
                                     self.page = WorkspacePage::Chart;
@@ -32712,7 +32805,7 @@ impl eframe::App for App {
                                     self.selected = Some(entity.entity_id);
                                     self.selected_link = None;
                                     self.chart_focus = Some(entity.entity_id);
-                                    self.chart_focus_group = None;
+                                    self.set_chart_focus_group(None);
                                     self.page = WorkspacePage::Chart;
                                     self.show_timeline = false;
                                 }
@@ -32751,7 +32844,7 @@ impl eframe::App for App {
                                 .collect();
                             self.chart_fit_entities = Some(top_entities.clone());
                             self.chart_fit_path = None;
-                            self.chart_focus_group = Some(top_entities.iter().copied().collect());
+                            self.set_chart_focus_group(Some(top_entities.iter().copied().collect()));
                             self.chart_focus = None;
                             self.chart_focus_link = None;
                             self.clear_path_result();
@@ -32853,12 +32946,12 @@ impl eframe::App for App {
                                     fit_entities.extend(layer.iter().copied());
                                     self.chart_fit_entities = Some(fit_entities);
                                     self.chart_fit_path = None;
-                                    self.chart_focus_group = Some(layer.iter().copied().collect());
+                                    self.set_chart_focus_group(Some(layer.iter().copied().collect()));
                                     self.chart_focus = None;
                                     self.chart_focus_link = None;
                                     self.clear_path_result();
                                     self.sql_source_focus = None;
-                                    self.selected = layer.first().copied();
+                                    self.selected = chart_focus_group_representative(&layer);
                                     self.selected_link = None;
                                     self.page = WorkspacePage::Chart;
                                     self.show_timeline = false;
@@ -33398,12 +33491,13 @@ impl eframe::App for App {
                                             if ui.small_button("Show").clicked() {
                                                 self.chart_fit_entities = Some(group.members.clone());
                                                 self.chart_fit_path = None;
-                                                self.chart_focus_group = Some(group.members.iter().copied().collect());
+                                                self.set_chart_focus_group(Some(group.members.iter().copied().collect()));
                                                 self.chart_focus = None;
                                                 self.chart_focus_link = None;
                                                 self.clear_path_result();
                                                 self.sql_source_focus = None;
-                                                self.selected = group.members.first().copied();
+                                                self.selected =
+                                                    chart_focus_group_representative(&group.members);
                                                 self.selected_link = None;
                                                 self.page = WorkspacePage::Chart;
                                                 self.show_timeline = false;
@@ -33518,11 +33612,11 @@ impl eframe::App for App {
                                 if ui.small_button("Show").clicked() {
                                     self.chart_fit_entities = Some(group_ids.clone());
                                     self.chart_fit_path = None;
-                                    self.chart_focus_group = Some(group_ids.iter().copied().collect());
+                                    self.set_chart_focus_group(Some(group_ids.iter().copied().collect()));
                                     self.chart_focus = None;
                                     self.chart_focus_link = None;
                                     self.clear_path_result();
-                                    self.selected = group_ids.first().copied();
+                                    self.selected = chart_focus_group_representative(&group_ids);
                                     self.selected_link = None;
                                     self.sql_source_focus = None;
                                     self.page = WorkspacePage::Chart;
@@ -33579,11 +33673,12 @@ impl eframe::App for App {
                                                 if ui.small_button("Show").clicked() {
                                                     self.chart_fit_entities = Some(group_ids.clone());
                                                     self.chart_fit_path = None;
-                                                    self.chart_focus_group = Some(group_ids.iter().copied().collect());
+                                                    self.set_chart_focus_group(Some(group_ids.iter().copied().collect()));
                                                     self.chart_focus = None;
                                                     self.chart_focus_link = None;
                                                     self.clear_path_result();
-                                                    self.selected = group_ids.first().copied();
+                                                    self.selected =
+                                                        chart_focus_group_representative(&group_ids);
                                                     self.selected_link = None;
                                                     self.sql_source_focus = None;
                                                     self.page = WorkspacePage::Chart;
@@ -33676,7 +33771,7 @@ impl eframe::App for App {
                                                         self.selected_link = Some(link_index);
                                                         self.chart_focus = None;
                                                         self.chart_focus_link = None;
-                                                        self.chart_focus_group = None;
+                                                        self.set_chart_focus_group(None);
                                                         self.chart_fit_entities = Some(vec![from, to]);
                                                         self.chart_fit_path = None;
                                                         self.clear_path_result();
@@ -33774,14 +33869,18 @@ impl eframe::App for App {
                                         }
                                         neighborhood.sort_unstable();
                                         neighborhood.dedup();
+                                        let large_focus_group =
+                                            neighborhood.len() > DENSE_CHART_GROUP_OVERVIEW_LIMIT;
                                         self.chart_fit_entities = Some(neighborhood.clone());
                                         self.chart_fit_path = None;
-                                        self.chart_focus_group = Some(neighborhood.into_iter().collect());
+                                        self.set_chart_focus_group(Some(neighborhood.into_iter().collect()));
                                         self.chart_focus = None;
                                         self.chart_focus_link = None;
                                         self.clear_path_result();
                                         self.sql_source_focus = None;
-                                        self.select_chart_entity(*entity_id, false);
+                                        if !large_focus_group {
+                                            self.select_chart_entity(*entity_id, false);
+                                        }
                                         self.page = WorkspacePage::Chart;
                                         self.show_timeline = false;
                                     }
@@ -33893,7 +33992,7 @@ impl eframe::App for App {
                                                         self.selected_link = Some(link_index);
                                                         self.chart_focus = None;
                                                         self.chart_focus_link = Some(link_index);
-                                                        self.chart_focus_group = None;
+                                                        self.set_chart_focus_group(None);
                                                         self.chart_fit_entities = None;
                                                         self.chart_fit_path = None;
                                                         self.clear_path_result();
@@ -34161,7 +34260,7 @@ impl eframe::App for App {
                                     self.chart_fit_entities = None;
                                     self.chart_focus = None;
                                     self.chart_focus_link = None;
-                                    self.chart_focus_group = None;
+                                    self.set_chart_focus_group(None);
                                     self.page = WorkspacePage::Chart;
                                     self.show_timeline = false;
                                     self.selected = self.path_result.first().copied();
@@ -34317,7 +34416,7 @@ impl eframe::App for App {
                             self.selected = None;
                             self.chart_focus = None;
                             self.chart_focus_link = Some(index);
-                            self.chart_focus_group = None;
+                            self.set_chart_focus_group(None);
                             self.page = WorkspacePage::Chart;
                             self.show_timeline = false;
                         }
@@ -35073,7 +35172,7 @@ impl eframe::App for App {
                             self.select_chart_entity(counterpart_id, false);
                             self.chart_focus = Some(counterpart_id);
                             self.chart_focus_link = None;
-                            self.chart_focus_group = None;
+                            self.set_chart_focus_group(None);
                             self.chart_fit_entities = None;
                             self.chart_fit_path = None;
                             self.clear_path_result();
@@ -35084,7 +35183,7 @@ impl eframe::App for App {
                             self.selected_link = Some(index);
                             self.chart_focus = None;
                             self.chart_focus_link = Some(index);
-                            self.chart_focus_group = None;
+                            self.set_chart_focus_group(None);
                             self.chart_fit_entities = None;
                             self.chart_fit_path = None;
                             self.clear_path_result();
@@ -36522,19 +36621,29 @@ fn chart_visible_entity_paint_indices(
     viewport: egui::Rect,
     zoom: f32,
 ) -> Vec<usize> {
-    case.entities
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entity)| {
-            let center = positions.get(&entity.id)?;
+    chart_visible_entity_paint_indices_from_entities(
+        case.entities
+            .iter()
+            .enumerate()
+            .map(|(index, entity)| (index, entity.id, entity.attributes.len())),
+        positions,
+        viewport,
+        zoom,
+    )
+}
+
+fn chart_visible_entity_paint_indices_from_entities(
+    entities: impl Iterator<Item = (usize, Uuid, usize)>,
+    positions: &HashMap<Uuid, egui::Pos2>,
+    viewport: egui::Rect,
+    zoom: f32,
+) -> Vec<usize> {
+    entities
+        .filter_map(|(index, entity_id, attribute_count)| {
+            let center = positions.get(&entity_id)?;
             let bounds = egui::Rect::from_center_size(*center, egui::vec2(142.0, 56.0) * zoom);
-            chart_entity_paint_may_intersect_viewport(
-                bounds,
-                viewport,
-                zoom,
-                entity.attributes.len(),
-            )
-            .then_some(index)
+            chart_entity_paint_may_intersect_viewport(bounds, viewport, zoom, attribute_count)
+                .then_some(index)
         })
         .collect()
 }
@@ -36624,12 +36733,33 @@ const DENSE_CHART_PATH_ENTITY_CANDIDATE_LIMIT: usize = 250;
 const DENSE_CHART_PATH_ENTITY_EMPTY_QUERY_LIMIT: usize = 100;
 const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
 const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
+const DENSE_CHART_GROUP_OVERVIEW_LIMIT: usize = 500;
 const DENSE_ENTITY_MARKER_CELL_SIZE: f32 = 32.0;
+
+fn chart_should_condense_focused_group(
+    group_entity_count: usize,
+    visible_entity_count: usize,
+) -> bool {
+    group_entity_count > DENSE_CHART_GROUP_OVERVIEW_LIMIT
+        && visible_entity_count > DENSE_CHART_GROUP_OVERVIEW_LIMIT
+}
+
+fn chart_focus_group_representative(group_entities: &[Uuid]) -> Option<Uuid> {
+    (group_entities.len() <= DENSE_CHART_GROUP_OVERVIEW_LIMIT)
+        .then(|| group_entities.first().copied())
+        .flatten()
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct DenseEntityMarker {
+    entity_count: usize,
+    focused_entity_count: usize,
+}
 
 #[derive(Debug, Default)]
 struct DenseEntityOverview {
     visible_entity_count: usize,
-    markers: HashMap<usize, usize>,
+    markers: HashMap<usize, DenseEntityMarker>,
 }
 
 fn chart_dense_entity_overview(
@@ -36637,8 +36767,9 @@ fn chart_dense_entity_overview(
     positions: &HashMap<Uuid, egui::Pos2>,
     viewport: egui::Rect,
     individually_painted: &HashSet<Uuid>,
+    focus_group: Option<&HashSet<Uuid>>,
 ) -> DenseEntityOverview {
-    let mut cells = HashMap::<(i32, i32), (usize, usize)>::new();
+    let mut cells = HashMap::<(i32, i32), (usize, DenseEntityMarker)>::new();
     let mut markers = HashMap::new();
     let mut visible_entity_count = 0;
     for (entity_index, entity) in entities.iter().enumerate() {
@@ -36652,8 +36783,15 @@ fn chart_dense_entity_overview(
             continue;
         }
         visible_entity_count += 1;
+        let focused = usize::from(focus_group.is_some_and(|group| group.contains(&entity.id)));
         if individually_painted.contains(&entity.id) {
-            markers.insert(entity_index, 1);
+            markers.insert(
+                entity_index,
+                DenseEntityMarker {
+                    entity_count: 1,
+                    focused_entity_count: focused,
+                },
+            );
             continue;
         }
         let cell = (
@@ -36662,11 +36800,20 @@ fn chart_dense_entity_overview(
         );
         cells
             .entry(cell)
-            .and_modify(|(_, count)| *count += 1)
-            .or_insert((entity_index, 1));
+            .and_modify(|(_, marker)| {
+                marker.entity_count += 1;
+                marker.focused_entity_count += focused;
+            })
+            .or_insert((
+                entity_index,
+                DenseEntityMarker {
+                    entity_count: 1,
+                    focused_entity_count: focused,
+                },
+            ));
     }
-    for (anchor, count) in cells.into_values() {
-        markers.insert(anchor, count);
+    for (anchor, marker) in cells.into_values() {
+        markers.insert(anchor, marker);
     }
     DenseEntityOverview {
         visible_entity_count,
@@ -36765,12 +36912,11 @@ fn chart_dense_relationship_view_indices(
         return Vec::new();
     }
 
-    let valid_focused_indices: Vec<usize> = focused_link_indices
-        .iter()
-        .copied()
-        .filter(|index| *index < link_count)
-        .collect();
-    let mut routes = chart_sample_indices_from_candidates(&valid_focused_indices, route_budget);
+    // Focused indices come from a link-order scan, so discard invalid tail values
+    // with a binary search instead of copying a million-entry focus vector per frame.
+    let valid_focus_end = focused_link_indices.partition_point(|index| *index < link_count);
+    let valid_focused_indices = &focused_link_indices[..valid_focus_end];
+    let mut routes = chart_sample_indices_from_candidates(valid_focused_indices, route_budget);
     if let Some(selected_link) = selected_link.filter(|index| *index < link_count)
         && !routes.contains(&selected_link)
     {
@@ -53242,7 +53388,7 @@ mod tests {
         AnalysisPacketDisclosure, App, AutomationBatchCheckpoint, AutomationBatchJobSelection,
         AutomationJob, AutomationJobCheckpoint, AutomationParameterOverrides, CaseFile,
         ChartCreationOptionsCache, ChartDocument, ChartEntityOption, ConnectionFact,
-        ConnectionSnapshot, Entity, EntityRepresentation, ImportFilterOperator,
+        ConnectionSnapshot, Entity, EntityRepresentation, HashSet, ImportFilterOperator,
         ImportTransformOperation, ImportValueTransform, PathAnalysisCriteria, PathAnalysisWorker,
         PathAnalysisWorkerResult, Uuid, analysis_filter_display, analysis_filter_visible_chars,
         apply_import_value_transforms, canonical_connection, compare_snapshots,
@@ -54926,8 +55072,9 @@ mod tests {
             app.show_timeline = show_timeline || use_timeline_range;
             app.timeline_range = benchmark_timeline_range;
             if focus_mode == "all-entities-group" {
-                app.chart_focus_group =
-                    Some(app.case.entities.iter().map(|entity| entity.id).collect());
+                let focused_entities: HashSet<Uuid> =
+                    app.case.entities.iter().map(|entity| entity.id).collect();
+                app.set_chart_focus_group(Some(focused_entities));
             }
             app
         });
@@ -55088,6 +55235,10 @@ mod tests {
                     "timeline_range": apps[variant_index].timeline_range,
                     "analysis_sections_collapsed": collapse_analysis_sections,
                     "focus_mode": focus_mode,
+                    "focused_group_entities": apps[variant_index]
+                        .chart_focus_group
+                        .as_ref()
+                        .map_or(0, HashSet::len),
                     "warmup_runs": warmup_runs,
                     "iterations": iterations,
                     "first_frame_update_ns": first_frame_update_ns[variant_index],
@@ -55211,7 +55362,7 @@ mod tests {
                 "sample_order": "culling variants alternate order within each warmup and measurement pair",
                 "variants": variants,
                 "picking_probe": picking_probe,
-                "scope": "headless full-app egui frame build and egui CPU tessellation on the same input chart, viewport, zoom, and pan; opt-in show-all-labels and whole-chart-group-focus modes exercise dense overview bounds; focused records are prioritized within the zoom-sized route sample; both culling variants have identical dense draw output because the sample is selected before that toggle; excludes GPU, compositor, presentation, input-to-display latency, and FPS"
+                "scope": "headless full-app egui frame build and egui CPU tessellation on the same input chart, viewport, zoom, and pan; opt-in show-all-labels and whole-chart-group-focus modes exercise dense overview bounds; focused records are prioritized within the same zoom-sized route sample; culling can change clipped draw output; excludes GPU, compositor, presentation, input-to-display latency, and FPS"
             }))
             .expect("serialize benchmark report")
         );
@@ -56741,6 +56892,20 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&overview, &repeated_overview));
         let hovered_overview = app.cached_dense_entity_overview(Some(app.case.entities[0].id));
         assert!(!std::sync::Arc::ptr_eq(&overview, &hovered_overview));
+        app.set_chart_focus_group(Some(std::collections::HashSet::from([
+            app.case.entities[0].id,
+            app.case.entities[1].id,
+        ])));
+        let focused_overview = app.cached_dense_entity_overview(None);
+        assert!(!std::sync::Arc::ptr_eq(&overview, &focused_overview));
+        assert_eq!(
+            focused_overview
+                .markers
+                .values()
+                .map(|marker| marker.focused_entity_count)
+                .sum::<usize>(),
+            2
+        );
 
         let (zoomed, _) = app.cached_chart_entity_positions(
             rect,
@@ -57081,21 +57246,40 @@ mod tests {
         case.links = vec![link];
 
         let mut app = App::automation_context(case, "/tmp/focused-route-cache.case.json");
-        app.chart_focus_group = Some(std::collections::HashSet::from([theme_id, event_id]));
+        let all_entities: HashSet<Uuid> =
+            app.case.entities.iter().map(|entity| entity.id).collect();
+        app.set_chart_focus_group(Some(all_entities));
+        let full_chart_focus = app.cached_focused_route_indices(&HashSet::new());
+        assert!(
+            full_chart_focus.is_empty(),
+            "a whole-chart focus uses the deterministic base route sample"
+        );
+        assert_eq!(
+            super::chart_dense_relationship_view_indices(
+                app.case.links.len(),
+                1.0,
+                &full_chart_focus,
+                None,
+            )
+            .len(),
+            app.case.links.len().min(24)
+        );
+
+        app.set_chart_focus_group(Some(std::collections::HashSet::from([theme_id, event_id])));
         let mut path_links = std::collections::HashSet::new();
         let initial = app.cached_focused_route_indices(&path_links);
         let repeated = app.cached_focused_route_indices(&path_links);
         assert!(std::sync::Arc::ptr_eq(&initial, &repeated));
         assert_eq!(initial.as_slice(), &[0]);
 
-        app.chart_focus_group = Some(std::collections::HashSet::from([theme_id, other_id]));
+        app.set_chart_focus_group(Some(std::collections::HashSet::from([theme_id, other_id])));
         let focus_changed = app.cached_focused_route_indices(&path_links);
         assert!(!std::sync::Arc::ptr_eq(&initial, &focus_changed));
         assert!(focus_changed.is_empty());
 
         app.case.links[0].to = other_id;
         app.invalidate_network_groups();
-        app.chart_focus_group = Some(std::collections::HashSet::from([theme_id, other_id]));
+        app.set_chart_focus_group(Some(std::collections::HashSet::from([theme_id, other_id])));
         let graph_changed = app.cached_focused_route_indices(&path_links);
         assert!(!std::sync::Arc::ptr_eq(&focus_changed, &graph_changed));
         assert_eq!(graph_changed.as_slice(), &[0]);
@@ -57105,7 +57289,7 @@ mod tests {
         assert!(!std::sync::Arc::ptr_eq(&graph_changed, &switched_chart));
         assert_eq!(switched_chart.as_slice(), &[0]);
 
-        app.chart_focus_group = None;
+        app.set_chart_focus_group(None);
         app.sql_source_focus = Some("source-a".into());
         let source_match = app.cached_focused_route_indices(&path_links);
         assert_eq!(source_match.as_slice(), &[0]);
@@ -58937,17 +59121,80 @@ mod tests {
             &positions,
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 130.0)),
             &individually_painted,
+            None,
         );
 
         assert_eq!(overview.visible_entity_count, 1_000);
         assert!(overview.markers.len() > 1);
         assert!(overview.markers.len() < 1_000 / 4);
         assert!(!overview.markers.contains_key(&1_000));
-        assert_eq!(overview.markers[&0], 1);
+        assert_eq!(overview.markers[&0].entity_count, 1);
         assert_eq!(
-            overview.markers.values().sum::<usize>(),
+            overview
+                .markers
+                .values()
+                .map(|marker| marker.entity_count)
+                .sum::<usize>(),
             overview.visible_entity_count,
             "every visible entity must remain represented exactly once"
+        );
+    }
+
+    #[test]
+    fn dense_entity_markers_preserve_focused_group_counts() {
+        let entities: Vec<_> = (0..8)
+            .map(|index| layout_entity(&format!("Focused entity {index}"), "PERSON", false))
+            .collect();
+        let positions: std::collections::HashMap<_, _> = entities
+            .iter()
+            .enumerate()
+            .map(|(index, entity)| {
+                (
+                    entity.id,
+                    egui::pos2(10.0 + (index % 4) as f32, 10.0 + (index / 4) as f32),
+                )
+            })
+            .collect();
+        let focused =
+            std::collections::HashSet::from([entities[1].id, entities[2].id, entities[5].id]);
+        let overview = super::chart_dense_entity_overview(
+            &entities,
+            &positions,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0)),
+            &std::collections::HashSet::new(),
+            Some(&focused),
+        );
+
+        assert_eq!(overview.visible_entity_count, entities.len());
+        assert_eq!(overview.markers.len(), 1);
+        let marker = overview.markers.values().next().expect("cluster marker");
+        assert_eq!(marker.entity_count, entities.len());
+        assert_eq!(marker.focused_entity_count, focused.len());
+        assert!(super::chart_should_condense_focused_group(100_000, 43_000));
+        assert!(!super::chart_should_condense_focused_group(500, 1_000));
+        assert!(!super::chart_should_condense_focused_group(1_000, 500));
+    }
+
+    #[test]
+    fn focusing_large_group_clears_oversized_individual_selection() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/large-focus-selection.case.json");
+        let focused: HashSet<Uuid> = (0..=super::DENSE_CHART_GROUP_OVERVIEW_LIMIT)
+            .map(|_| Uuid::new_v4())
+            .collect();
+        app.selected_entities = focused.clone();
+        app.selected = focused.iter().next().copied();
+
+        app.set_chart_focus_group(Some(focused.clone()));
+
+        assert_eq!(app.chart_focus_group.as_ref(), Some(&focused));
+        assert!(app.selected_entities.is_empty());
+        assert!(app.selected.is_none());
+        assert_eq!(
+            super::chart_focus_group_representative(&focused.iter().copied().collect::<Vec<_>>()),
+            None
         );
     }
 
@@ -59371,6 +59618,35 @@ mod tests {
         );
         assert_eq!(focused_sample.len(), 24);
         assert!(focused_sample.contains(&99_999));
+        let million_focused_routes: Vec<usize> = (0..1_000_000).collect();
+        let million_focused_sample = super::chart_dense_relationship_view_indices(
+            1_000_000,
+            2.0,
+            &million_focused_routes,
+            None,
+        );
+        assert_eq!(million_focused_sample.len(), 96);
+        assert_eq!(
+            million_focused_sample
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            million_focused_sample.len(),
+            "sampling million focused routes must stay bounded and duplicate-free"
+        );
+        let mut focused_with_invalid_tail = focused_all_routes.clone();
+        focused_with_invalid_tail.push(100_000);
+        assert_eq!(
+            super::chart_dense_relationship_view_indices(
+                100_000,
+                1.0,
+                &focused_with_invalid_tail,
+                Some(99_999),
+            ),
+            focused_sample,
+            "out-of-range tail entries must not affect the valid focused sample"
+        );
         assert_eq!(
             super::chart_dense_relationship_view_indices(100_000, 1.0, &[3, 5, 7], None,).len(),
             24
