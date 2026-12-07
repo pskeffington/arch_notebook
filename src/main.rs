@@ -3399,6 +3399,8 @@ struct App {
     import_inspection_cancel: Option<Arc<AtomicBool>>,
     import_inspection_progress: Option<Arc<std::sync::atomic::AtomicUsize>>,
     background_imports_enabled: bool,
+    interchange_import_worker:
+        Option<Receiver<(Uuid, &'static str, Result<InterchangeImportPayload, String>)>>,
     anx_import_worker: Option<Receiver<(Uuid, Result<InterchangeImportPayload, String>)>>,
     xslt_import_worker: Option<Receiver<(Uuid, Result<InterchangeImportPayload, String>)>>,
     xslt_stylesheet_path: String,
@@ -4157,6 +4159,7 @@ impl Default for App {
             import_inspection_cancel: None,
             import_inspection_progress: None,
             background_imports_enabled: true,
+            interchange_import_worker: None,
             anx_import_worker: None,
             xslt_import_worker: None,
             xslt_stylesheet_path: String::new(),
@@ -7943,6 +7946,7 @@ impl App {
             import_inspection_cancel: None,
             import_inspection_progress: None,
             background_imports_enabled: false,
+            interchange_import_worker: None,
             anx_import_worker: None,
             xslt_import_worker: None,
             xslt_stylesheet_path: String::new(),
@@ -8737,27 +8741,55 @@ impl App {
     }
 
     fn import_graphml(&mut self) {
+        if self.interchange_import_worker.is_some() {
+            return;
+        }
         let source_path = self.import_path.trim().to_owned();
-        let payload = match graphml_import_payload(&source_path) {
-            Ok(payload) => payload,
-            Err(error) => {
-                self.status = format!("GRAPHML IMPORT FAILED · {error}");
-                return;
+        let active_chart_id = self.case.active_chart_id;
+        if !self.background_imports_enabled {
+            let payload = match graphml_import_payload(&source_path) {
+                Ok(payload) => payload,
+                Err(error) => {
+                    self.status = format!("GRAPHML IMPORT FAILED · {error}");
+                    return;
+                }
+            };
+            self.import_interchange_payload(payload, "GRAPHML");
+            return;
+        }
+        match spawn_interchange_import_worker(source_path, active_chart_id, "GRAPHML") {
+            Ok(receiver) => {
+                self.interchange_import_worker = Some(receiver);
+                self.status = "READING AND VALIDATING GRAPHML IN BACKGROUND".into();
             }
-        };
-        self.import_interchange_payload(payload, "GRAPHML");
+            Err(error) => self.status = format!("GRAPHML IMPORT FAILED · {error}"),
+        }
     }
 
     fn import_kml(&mut self) {
+        if self.interchange_import_worker.is_some() {
+            return;
+        }
         let source_path = self.import_path.trim().to_owned();
-        let payload = match kml_import_payload(&source_path) {
-            Ok(payload) => payload,
-            Err(error) => {
-                self.status = format!("KML IMPORT FAILED · {error}");
-                return;
+        let active_chart_id = self.case.active_chart_id;
+        if !self.background_imports_enabled {
+            let payload = match kml_import_payload(&source_path) {
+                Ok(payload) => payload,
+                Err(error) => {
+                    self.status = format!("KML IMPORT FAILED · {error}");
+                    return;
+                }
+            };
+            self.import_interchange_payload(payload, "KML");
+            return;
+        }
+        match spawn_interchange_import_worker(source_path, active_chart_id, "KML") {
+            Ok(receiver) => {
+                self.interchange_import_worker = Some(receiver);
+                self.status = "READING AND VALIDATING KML IN BACKGROUND".into();
             }
-        };
-        self.import_interchange_payload(payload, "KML");
+            Err(error) => self.status = format!("KML IMPORT FAILED · {error}"),
+        }
     }
 
     fn import_anx(&mut self) {
@@ -9058,6 +9090,7 @@ impl App {
 
     fn reinspect_import_design_last_source(&mut self, id: Uuid) {
         if self.import_inspection_worker.is_some()
+            || self.interchange_import_worker.is_some()
             || self.anx_import_worker.is_some()
             || self.xslt_import_worker.is_some()
         {
@@ -23723,6 +23756,36 @@ impl eframe::App for App {
                 }
             }
         }
+        if let Some(import_state) = self
+            .interchange_import_worker
+            .as_ref()
+            .map(Receiver::try_recv)
+        {
+            match import_state {
+                Ok((target_chart_id, format, Ok(payload))) => {
+                    self.interchange_import_worker = None;
+                    if self.case.active_chart_id == target_chart_id {
+                        self.import_interchange_payload(payload, format);
+                    } else {
+                        self.status = format!(
+                            "{format} IMPORT DISCARDED · ACTIVE CHART CHANGED DURING INSPECTION"
+                        );
+                    }
+                }
+                Ok((_, format, Err(error))) => {
+                    self.interchange_import_worker = None;
+                    self.status = format!("{format} IMPORT FAILED · {error}");
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.interchange_import_worker = None;
+                    self.status =
+                        "GRAPHML/KML IMPORT FAILED · BACKGROUND WORKER STOPPED UNEXPECTEDLY".into();
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(250))
+                }
+            }
+        }
         if let Some(anx_import_state) = self.anx_import_worker.as_ref().map(Receiver::try_recv) {
             match anx_import_state {
                 Ok((target_chart_id, Ok(payload))) => {
@@ -24928,6 +24991,7 @@ impl eframe::App for App {
                         }
                     });
                     let import_busy = self.import_inspection_worker.is_some()
+                        || self.interchange_import_worker.is_some()
                         || self.anx_import_worker.is_some()
                         || self.xslt_import_worker.is_some();
                     if self.import_inspection_worker.is_some() {
@@ -24943,6 +25007,9 @@ impl eframe::App for App {
                     }
                     if self.anx_import_worker.is_some() {
                         ui.label("Reading and validating ANX XML in background…");
+                    }
+                    if self.interchange_import_worker.is_some() {
+                        ui.label("Reading and validating GraphML/KML in background…");
                     }
                     if self.xslt_import_worker.is_some() {
                         ui.label("Transforming XML and validating ANX in background…");
@@ -36439,6 +36506,7 @@ impl eframe::App for App {
                 )
             }));
             let import_busy = self.import_inspection_worker.is_some()
+                || self.interchange_import_worker.is_some()
                 || self.anx_import_worker.is_some()
                 || self.xslt_import_worker.is_some();
             commands.extend(self.case.import_specifications.iter().filter_map(|spec| {
@@ -41221,6 +41289,29 @@ fn spawn_anx_import_worker(
         .spawn(move || {
             let result = anx_import_payload(&source_path);
             let _ = sender.send((target_chart_id, result));
+        })
+        .map_err(|error| format!("could not start worker: {error}"))?;
+    Ok(receiver)
+}
+
+fn spawn_interchange_import_worker(
+    source_path: String,
+    target_chart_id: Uuid,
+    format: &'static str,
+) -> Result<Receiver<(Uuid, &'static str, Result<InterchangeImportPayload, String>)>, String> {
+    let (sender, receiver) = mpsc::channel();
+    thread::Builder::new()
+        .name(format!(
+            "arch-notebook-{}-import",
+            format.to_ascii_lowercase()
+        ))
+        .spawn(move || {
+            let result = match format {
+                "GRAPHML" => graphml_import_payload(&source_path),
+                "KML" => kml_import_payload(&source_path),
+                _ => Err(format!("unsupported interchange import format: {format}")),
+            };
+            let _ = sender.send((target_chart_id, format, result));
         })
         .map_err(|error| format!("could not start worker: {error}"))?;
     Ok(receiver)
@@ -66838,6 +66929,70 @@ mod tests {
         assert!(!payload.csv_bytes.is_empty());
         assert!(String::from_utf8_lossy(&payload.csv_bytes).contains("Avery Rowan"));
         std::fs::remove_dir_all(&work_dir).expect("remove isolated ANX worker directory");
+    }
+
+    #[test]
+    fn graphml_and_kml_import_workers_return_validated_payloads_and_errors() {
+        let case = super::demo_case();
+        let work_dir = std::env::temp_dir().join(format!(
+            "arch-notebook-interchange-worker-{}",
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir(&work_dir).expect("create isolated worker directory");
+        let case_path = work_dir.join("source.case.json");
+        let graphml_path = work_dir.join("source.graphml");
+        let kml_path = work_dir.join("source.kml");
+        std::fs::write(
+            &graphml_path,
+            "<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\"><key id=\"name\" for=\"node\" attr.name=\"name\" attr.type=\"string\"/><graph edgedefault=\"directed\"><node id=\"a\"><data key=\"name\">Avery Rowan</data></node><node id=\"b\"><data key=\"name\">Jordan Lee</data></node><edge id=\"e1\" source=\"a\" target=\"b\"/></graph></graphml>",
+        )
+        .expect("write GraphML fixture");
+        let mut geographic_case = case.clone();
+        for (index, entity) in geographic_case.entities.iter_mut().enumerate() {
+            entity
+                .attributes
+                .push(("latitude".into(), (40.0 + index as f64 / 100.0).to_string()));
+            entity.attributes.push((
+                "longitude".into(),
+                (-73.0 - index as f64 / 100.0).to_string(),
+            ));
+        }
+        super::write_case_kml(
+            &geographic_case,
+            &case_path.to_string_lossy(),
+            &kml_path.to_string_lossy(),
+        )
+        .expect("write KML fixture");
+        for (format, path) in [("GRAPHML", graphml_path), ("KML", kml_path)] {
+            let target_chart_id = case.active_chart_id;
+            let receiver = super::spawn_interchange_import_worker(
+                path.to_string_lossy().into_owned(),
+                target_chart_id,
+                format,
+            )
+            .expect("background worker starts");
+            let (received_chart_id, received_format, result) = receiver
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("background worker returns a result");
+            assert_eq!(received_chart_id, target_chart_id);
+            assert_eq!(received_format, format);
+            let payload = result.expect("valid interchange file parses");
+            assert!(payload.has_chart_items);
+            assert!(!payload.csv_bytes.is_empty());
+        }
+        let missing_path = work_dir.join("missing.graphml");
+        let receiver = super::spawn_interchange_import_worker(
+            missing_path.to_string_lossy().into_owned(),
+            case.active_chart_id,
+            "GRAPHML",
+        )
+        .expect("error-path worker starts");
+        let (_, format, result) = receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("error-path worker returns a result");
+        assert_eq!(format, "GRAPHML");
+        assert!(result.is_err());
+        std::fs::remove_dir_all(&work_dir).expect("remove isolated worker directory");
     }
 
     #[test]
