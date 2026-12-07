@@ -62592,9 +62592,21 @@ mod tests {
         let viewport = egui::vec2(1000.0, 650.0);
         let shapes =
             render_headless_app_frame_at(&context, &mut app, &mut frame, 0.0, Vec::new(), viewport);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, viewport);
+        for action in [
+            "＋ New chart",
+            "Duplicate chart",
+            "Copy selection to new chart",
+        ] {
+            let point = find_headless_text_point(&shapes, action)
+                .unwrap_or_else(|| panic!("chart action {action:?} must be rendered"));
+            assert!(
+                screen.contains(point),
+                "chart action {action:?} at {point:?} must stay visible in {viewport:?}"
+            );
+        }
         let first_tab = find_headless_text_point(&shapes, "Saved chart QA 000")
             .expect("first saved chart tab is visible before scrolling");
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, viewport);
         let mut time = 0.0;
         time += 1.0 / 60.0;
         render_headless_app_frame_at(
