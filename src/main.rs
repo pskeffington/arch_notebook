@@ -35872,7 +35872,12 @@ impl eframe::App for App {
                 .open(&mut open)
                 .resizable(true)
                 .default_width(560.0)
+                .max_height((ctx.screen_rect().height() - 48.0).max(240.0))
                 .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .max_height(680.0)
+                        .show(ui, |ui| {
                     ui.label(format!("Map columns from {} to chart properties.", self.import_path));
                     ui.label(egui::RichText::new("Existing header names are detected automatically. Saved designs still apply when unused source columns change; mapped columns must remain available.").small());
                     ui.label(egui::RichText::new(format!(
@@ -36668,6 +36673,7 @@ impl eframe::App for App {
                         }
                         ui.label(format!("{} columns detected", self.import_headers.len()));
                     });
+                        });
                 });
             if cancel_import {
                 open = false;
@@ -67997,16 +68003,86 @@ mod tests {
         let mut frame = eframe::Frame::_new_kittest();
         let mut time = 0.0;
         let started = std::time::Instant::now();
-        app.import_delimited();
-        assert!(app.delimited_import_worker.is_some());
-        assert!(app.status.contains("IMPORT RUNNING"));
-        let deadline = started + std::time::Duration::from_secs(90);
         let mut max_progress = 0;
         let mut max_poll_frame_ms = 0.0f64;
+        let toolbar = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let _menu_opened = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &toolbar,
+            "Import…",
+        );
+        let menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(find_headless_text_point(&menu, "Import CSV/TSV").is_some());
+        let _inspection_started = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Import CSV/TSV",
+        );
+        assert!(app.import_inspection_worker.is_some());
+        assert!(!app.show_import_wizard);
+        let inspection_deadline = started + std::time::Duration::from_secs(90);
+        while app.import_inspection_worker.is_some() {
+            assert!(
+                std::time::Instant::now() < inspection_deadline,
+                "large CSV inspection completes within 90 seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            time += 1.0 / 60.0;
+            let frame_started = std::time::Instant::now();
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            max_poll_frame_ms =
+                max_poll_frame_ms.max(frame_started.elapsed().as_secs_f64() * 1_000.0);
+        }
+        assert!(app.show_import_wizard);
+        assert_eq!(app.import_record_count, 550_000);
+        assert_eq!(app.import_headers.len(), 5);
+        app.import_column_mapping.record_type = "record_type".into();
+        app.import_column_mapping.source = "source".into();
+        app.import_column_mapping.target = "target".into();
+        app.import_column_mapping.relationship = "relationship".into();
+        app.import_column_mapping.connection_id = "connection_id".into();
+        let wizard_initial =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let scroll_pointer = find_headless_text_point(&wizard_initial, "Source entity")
+            .expect("visible mapping field identifies the import dialog scroll area");
+        let wizard = scroll_headless_until_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            "Import into new chart",
+            scroll_pointer,
+        );
+        assert!(
+            find_headless_text_point(&wizard, "Import into new chart").is_some(),
+            "wizard text={:?}; status={}; headers={:?}; mapping={:?}",
+            collect_headless_texts(&wizard),
+            app.status,
+            app.import_headers,
+            app.import_column_mapping.record_type
+        );
+        let _import_clicked = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &wizard,
+            "Import into new chart",
+        );
+        assert!(app.delimited_import_worker.is_some());
+        assert!(app.status.contains("IMPORT RUNNING"));
+        assert!(!app.show_import_wizard);
+        let deadline = started + std::time::Duration::from_secs(180);
         while app.delimited_import_worker.is_some() {
             assert!(
                 std::time::Instant::now() < deadline,
-                "large desktop import completes within 90 seconds"
+                "large desktop import completes within 180 seconds"
             );
             std::thread::sleep(std::time::Duration::from_millis(4));
             time += 1.0 / 60.0;

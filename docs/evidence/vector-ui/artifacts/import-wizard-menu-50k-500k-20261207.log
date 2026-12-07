@@ -1,0 +1,12 @@
+Command:
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker -- --ignored --nocapture
+
+Observed result:
+Finished `release` profile [optimized] target(s) in 2m 51s
+Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+CSV_DESKTOP_50K_500K input_bytes=29427833 entities=50000 links=500000 worker_plus_apply_ms=2135 max_progress_rows=550000 max_poll_frame_ms=17.269
+test tests::desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 198 filtered out; finished in 2.29s

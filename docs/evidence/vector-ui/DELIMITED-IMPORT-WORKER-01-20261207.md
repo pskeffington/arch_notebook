@@ -22,7 +22,7 @@ The preparation stage is now isolated from `App` state and runs in a worker for 
 | Stale chart result is rejected | **PASS** | Same test switches to another chart before completion and verifies the new chart remains empty |
 | Cancellation during large processing preserves the case | **PASS** | `desktop_delimited_import_cancel_keeps_large_case_unchanged`, 100,000 relationship rows |
 | 50k entity / 500k relationship desktop import | **PASS** | Opt-in optimized acceptance processed 550,000 rows; 29,427,833-byte CSV; 50,000 entities and 500,000 links; worker plus apply 1,948 ms; progress reached 550,000; maximum measured headless update frame 13.541 ms. Raw output: [`delimited-import-50k-500k-desktop-20261207.log`](artifacts/delimited-import-50k-500k-desktop-20261207.log). |
-| Full locked offline suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`: exit 0; 189 passed, 0 failed, 6 ignored; 81.23 s |
+| Full locked offline suite | **PASS** | Follow-up run after dialog reachability fix: exit 0; 192 passed, 0 failed, 7 ignored; 83.46 s. Raw checks: [`import-wizard-regression-checks-20261207.log`](artifacts/import-wizard-regression-checks-20261207.log). |
 | Existing-chart merge snapshot cost | **SUPERSEDED / PASS** | The follow-up moved merge snapshots into bounded UI update batches. See [existing-chart merge snapshot QA](EXISTING-CHART-MERGE-SNAPSHOT-01-20261207.md) and its [50k/500k run log](artifacts/existing-chart-merge-50k-500k-20261207.log). |
 | Interchange import final materialization | **OPEN** | GraphML/KML/ANX currently call the shared importer synchronously after parsing; this worker change covers direct desktop CSV/TSV import. |
 | Native display/GPU/compositor | **NOT MEASURED** | Headless UI only. |
@@ -37,4 +37,18 @@ The test generates a fictional CSV under the system temp directory and removes i
 
 ## Next action
 
-Run the full Rust suite and release check on the integrated import worker changes. Then validate whole-frame behavior on a native display when a compositor is available.
+Validate the wizard using real native display and pointer input when a compositor session is available; headless checks do not confirm compositor presentation or GPU performance.
+
+## Import wizard reachability follow-up — 2026-12-07
+
+The 50k/500k acceptance now drives the visible **Import… → Import CSV/TSV** menu action, waits for asynchronous inspection, scrolls the import design dialog to **Import into new chart**, clicks it, and renders the processing frames. This caught a genuine 900px viewport defect: the dialog had no bounded scrollable content, leaving the final action below the visible window. The dialog now caps its height to the available screen and provides vertical scrolling, keeping the final controls reachable.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Toolbar menu opens CSV import inspection | **PASS** | `desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker` |
+| Import wizard action can be reached by scrolling at 1440×900 | **PASS** | Same test; the scroll pointer is positioned over a visible mapping field |
+| Full 50k entity / 500k relationship import through visible UI actions | **PASS** | 29,427,833-byte CSV; 550,000 rows scanned; 50,000 entities and 500,000 links applied; 2,135 ms worker plus apply; maximum measured headless update 17.269 ms. Raw log: [`import-wizard-menu-50k-500k-20261207.log`](artifacts/import-wizard-menu-50k-500k-20261207.log). |
+| Native display presentation | **NOT MEASURED** | Headless rendering does not measure physical display presentation or GPU/compositor performance. |
+| Release build check after dialog fix | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline`: exit 0; 6.19 s. Raw checks: [`import-wizard-regression-checks-20261207.log`](artifacts/import-wizard-regression-checks-20261207.log). |
+
+Reproduction is the release-mode command above. The test creates and removes its fictional CSV under the system temporary directory.
