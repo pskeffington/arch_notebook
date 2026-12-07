@@ -50,5 +50,6 @@ The 50k/500k acceptance now drives the visible **Import… → Import CSV/TSV** 
 | Full 50k entity / 500k relationship import through visible UI actions | **PASS** | 29,427,833-byte CSV; 550,000 rows scanned; 50,000 entities and 500,000 links applied; 2,053 ms worker plus apply; maximum measured headless update 14.368 ms. Raw log: [`import-wizard-compact-50k-500k-20261207.log`](artifacts/import-wizard-compact-50k-500k-20261207.log). |
 | Native display presentation | **NOT MEASURED** | Headless rendering does not measure physical display presentation or GPU/compositor performance. |
 | Release build check after dialog fix | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline`: exit 0; 6.19 s. Raw checks: [`import-wizard-regression-checks-20261207.log`](artifacts/import-wizard-regression-checks-20261207.log). |
+| Full optimized suite after chart and import UX changes | **PASS** | `cargo test --release --locked --offline`: 192 passed, 0 failed, 7 ignored; 13.55 s. The release check passed in 6.06 s. See [current candidate checks](artifacts/chart-startup-full-release-20261207.log). |
 
 Reproduction is the release-mode command above. The test creates and removes its fictional CSV under the system temporary directory.

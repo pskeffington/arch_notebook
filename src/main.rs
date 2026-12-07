@@ -8779,6 +8779,21 @@ impl App {
         {
             self.most_connected_analysis_snapshot = None;
         }
+        if self.most_connected_analysis_worker.is_none()
+            && self.most_connected_analysis_snapshot.is_none()
+            && (self.chart_entity_order_snapshot.is_some()
+                || self.chart_entity_order_worker.is_some())
+        {
+            context.request_repaint_after(Duration::from_millis(16));
+            return (
+                MostConnectedAnalysisCache {
+                    key,
+                    relationship_types,
+                    ranking: Arc::new(Vec::new()),
+                },
+                true,
+            );
+        }
         if self.most_connected_analysis_worker.is_none() {
             if self.most_connected_analysis_snapshot.is_none() {
                 self.most_connected_analysis_snapshot = Some(MostConnectedAnalysisSnapshot {
@@ -37389,7 +37404,7 @@ const DENSE_CHART_RELATIONSHIP_LIMIT: usize = 2_000;
 const DENSE_CHART_ENTITY_LIMIT: usize = 1_000;
 const DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD: usize = 10_000;
 const DENSE_CHART_SNAPSHOT_BATCH_SIZE: usize = 8_192;
-const DENSE_CHART_RANKING_SNAPSHOT_BATCH_SIZE: usize = 65_536;
+const DENSE_CHART_RANKING_SNAPSHOT_BATCH_SIZE: usize = 32_768;
 const DENSE_CHART_PATH_ENTITY_CANDIDATE_LIMIT: usize = 250;
 const DENSE_CHART_PATH_ENTITY_EMPTY_QUERY_LIMIT: usize = 100;
 const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
@@ -56010,6 +56025,22 @@ mod tests {
                         apps[variant_index].chart_entity_position_cache.is_some(),
                         "dense chart geometry worker completes for stable samples"
                     );
+                    while apps[variant_index].chart_entity_order_cache.is_none()
+                        && Instant::now() < deadline
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        let _ = render_headless_app_frame(
+                            &contexts[variant_index],
+                            &mut apps[variant_index],
+                            &mut frames[variant_index],
+                            (sample + benchmark_time_offset + 1) as f64 / 60.0,
+                            Vec::new(),
+                        );
+                    }
+                    assert!(
+                        apps[variant_index].chart_entity_order_cache.is_some(),
+                        "dense chart sidebar ordering completes before steady-state samples"
+                    );
                 }
             }
         }
@@ -56029,6 +56060,18 @@ mod tests {
                         first_frame_update_ns[variant_index]
                     );
                 }
+            }
+        }
+        if focus_mode == "none"
+            && apps[0].case.entities.len() >= 100_000
+            && apps[0].case.links.len() >= 1_000_000
+        {
+            for variant_index in 0..2 {
+                assert!(
+                    first_frame_update_ns[variant_index] < 16_700_000,
+                    "first 100k/1m Chart-page frame took {} ns (target: < 16.7 ms)",
+                    first_frame_update_ns[variant_index]
+                );
             }
         }
         let variants = (0..2)
@@ -57593,6 +57636,8 @@ mod tests {
             entity.name = format!("Batched sidebar entity {index:05}");
             case.entities.push(entity);
         }
+        let link = case.links[0].clone();
+        case.links = vec![link; 70_000];
         let entity_count = case.entities.len();
         let mut app = App::automation_context(case, "/tmp/dense-sidebar-batched.case.json");
         app.page = super::WorkspacePage::Chart;
@@ -57629,6 +57674,10 @@ mod tests {
             .expect("large sidebar snapshot remains pending after one bounded batch");
         assert_eq!(snapshot.next_index, super::DENSE_CHART_SNAPSHOT_BATCH_SIZE);
         assert!(app.chart_entity_order_worker.is_none());
+        assert!(
+            app.most_connected_analysis_snapshot.is_none(),
+            "ranking copies wait until the concurrent sidebar snapshot and ordering finish"
+        );
 
         let mut time = 0.0;
         let endpoint_button =
@@ -57985,6 +58034,11 @@ mod tests {
             .as_ref()
             .expect("dense ranking snapshot remains pending after the first batch");
         assert!(snapshot.next_link < app.case.links.len());
+        assert!(
+            snapshot.next_entity + snapshot.next_link
+                <= super::DENSE_CHART_RANKING_SNAPSHOT_BATCH_SIZE,
+            "first-frame ranking snapshot remains within its per-frame copy budget"
+        );
         assert!(app.most_connected_analysis_worker.is_none());
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
