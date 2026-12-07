@@ -62928,6 +62928,10 @@ mod tests {
         let geometry_wait_ms = geometry_wait_started.elapsed().as_millis();
         let complete_frame_ns = first_complete_frame_ns.expect("overview frame is rendered");
         assert!(
+            complete_frame_ns < 16_700_000,
+            "first dense overview frame took {complete_frame_ns} ns (target: < 16.7 ms)"
+        );
+        assert!(
             complete_texts
                 .iter()
                 .any(|text| text.starts_with("DENSE OVERVIEW ·")),
