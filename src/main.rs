@@ -67045,6 +67045,67 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "opt-in 100k-item GraphML worker scale acceptance"]
+    fn graphml_import_worker_processes_100k_items_without_ui_thread_work() {
+        use std::io::Write as _;
+        let work_dir =
+            std::env::temp_dir().join(format!("arch-notebook-graphml-scale-{}", Uuid::new_v4()));
+        std::fs::create_dir(&work_dir).expect("create scale fixture directory");
+        let graphml_path = work_dir.join("100k-items.graphml");
+        let file = std::fs::File::create(&graphml_path).expect("create GraphML fixture");
+        let mut writer = std::io::BufWriter::new(file);
+        writer
+            .write_all(b"<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\"><key id=\"name\" for=\"node\" attr.name=\"name\" attr.type=\"string\"/><graph edgedefault=\"directed\">")
+            .expect("write GraphML header");
+        for index in 0..10_000usize {
+            writeln!(
+                writer,
+                "<node id=\"n{index}\"><data key=\"name\">Entity {index}</data></node>"
+            )
+            .expect("write GraphML entity");
+        }
+        for index in 0..90_000usize {
+            let source = index % 10_000;
+            let target = (index * 37 + 13) % 10_000;
+            writeln!(
+                writer,
+                "<edge id=\"e{index}\" source=\"n{source}\" target=\"n{target}\"/>"
+            )
+            .expect("write GraphML relationship");
+        }
+        writer
+            .write_all(b"</graph></graphml>")
+            .expect("write GraphML footer");
+        writer.flush().expect("flush GraphML fixture");
+        let input_bytes = std::fs::metadata(&graphml_path)
+            .expect("stat GraphML fixture")
+            .len();
+        let started = std::time::Instant::now();
+        let receiver = super::spawn_interchange_import_worker(
+            graphml_path.to_string_lossy().into_owned(),
+            Uuid::new_v4(),
+            "GRAPHML",
+        )
+        .expect("scale worker starts");
+        let (_, format, result) = receiver
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("100k-item worker completes within 60 seconds");
+        let payload = result.expect("100k-item GraphML payload validates");
+        let elapsed = started.elapsed();
+        assert_eq!(format, "GRAPHML");
+        assert!(payload.has_chart_items);
+        let mut csv_reader = csv::Reader::from_reader(payload.csv_bytes.as_slice());
+        let imported_rows = csv_reader.records().count();
+        assert_eq!(imported_rows, 100_000);
+        eprintln!(
+            "GRAPHML_100K_SCALE input_bytes={input_bytes} csv_bytes={} items={imported_rows} worker_elapsed_ms={}",
+            payload.csv_bytes.len(),
+            elapsed.as_millis()
+        );
+        std::fs::remove_dir_all(&work_dir).expect("remove scale fixture directory");
+    }
+
+    #[test]
     fn xml_xslt_import_worker_reports_source_validation_errors_with_target_chart() {
         let target_chart_id = Uuid::new_v4();
         let work_dir =
