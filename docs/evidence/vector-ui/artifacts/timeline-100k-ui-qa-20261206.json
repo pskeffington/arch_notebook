@@ -1,0 +1,39 @@
+{
+  "task": "timeline aggregate hover and representative selection at 100k relationships",
+  "owner": "large-scale UI QA session",
+  "baseline_commit": "6ff2a8ef5c48d6b5d92e901930e24f41b3c63762",
+  "branch": "codex/ui-00-chart-nested-conditions",
+  "viewport_points": {"width": 1440, "height": 900},
+  "relationship_records": 100000,
+  "fixture": "100k parallel records with unique connection IDs and ISO dates distributed over 12 months",
+  "interactions": [
+    "wait for async dense chart geometry readiness",
+    "hover aggregate marker and verify count plus representative record tooltip",
+    "verify persistent aggregate count labels are absent",
+    "click marker and verify its representative relationship is selected"
+  ],
+  "bucket_acceptance": {
+    "result": "PASS",
+    "maximum_visible_buckets": 450,
+    "record_count_conserved": true,
+    "selected_representative_record": true
+  },
+  "test_harness_note": "The initial expanded test queried the first frame before async chart geometry was ready. It could not find the timeline heading; the test was updated to wait on the existing dense-chart-ready condition. No product-code change was needed.",
+  "focused_test": {
+    "name": "headless_timeline_hover_and_selection_handle_100k_relationships",
+    "result": "PASS",
+    "passed": 1,
+    "failed": 0,
+    "log": "timeline-100k-ui-focused-20261206.log",
+    "sha256": "a242cea17a26a83baa4738bd76963df090843adb0746084df4fae7743796ad80"
+  },
+  "full_release_suite": {
+    "result": "PASS",
+    "passed": 175,
+    "failed": 0,
+    "ignored": 3,
+    "log": "timeline-100k-ui-release-tests-20261206.log",
+    "sha256": "213601a7196392caecf736b9eb709a64a8f773b2e9190d855f96c9c9afea2396"
+  },
+  "native_ui": "BLOCKED: no accessible display/compositor in this session; interaction evidence is headless egui."
+}

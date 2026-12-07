@@ -58268,15 +58268,24 @@ mod tests {
     }
 
     #[test]
-    fn headless_timeline_hover_reveals_aggregate_count_without_persistent_count_labels() {
+    fn headless_timeline_hover_and_selection_handle_100k_relationships() {
         let mut case = super::demo_case();
         let template = case.links[0].clone();
-        case.links = vec![template; 100];
+        case.links = (0..100_000)
+            .map(|index| {
+                let mut link = template.clone();
+                link.date = format!("2024-{:02}-{:02}", index % 12 + 1, index % 28 + 1);
+                link.connection_id = format!("TIMELINE-QA-{index:06}");
+                link
+            })
+            .collect();
         let mut app = App::automation_context(case, "/tmp/timeline-hover.case.json");
         app.show_timeline = true;
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
-        let initial = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let mut time = 0.0;
+        let initial =
+            render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
         let heading_rect = find_headless_text_rect(&initial, "EVENT TIMELINE")
             .expect("timeline heading is painted");
         let timeline_color = egui::Color32::from_rgb(20, 32, 43);
@@ -58292,23 +58301,31 @@ mod tests {
                 _ => None,
             })
             .expect("timeline background is painted");
-        let bucket = app
-            .cached_timeline_buckets(timeline_rect, None)
+        let buckets = app.cached_timeline_buckets(timeline_rect, None);
+        assert!(buckets.len() <= 450, "{} timeline buckets", buckets.len());
+        assert_eq!(
+            buckets.iter().map(|bucket| bucket.count).sum::<usize>(),
+            100_000
+        );
+        let bucket = buckets
             .into_iter()
             .next()
             .expect("timeline bucket is available");
+        assert!(bucket.count > 1, "the test marker aggregates many records");
         let hover_text = super::timeline_bucket_hover_text(&bucket, &app.case.links[bucket.index]);
 
-        let hovered = render_headless_app_frame(
+        time += 1.0 / 60.0;
+        let hovered = render_headless_app_frame_at(
             &context,
             &mut app,
             &mut frame,
-            1.0 / 60.0,
+            time,
             vec![egui::Event::PointerMoved(bucket.point)],
+            egui::vec2(1_440.0, 900.0),
         );
         assert!(
             find_headless_text_point(&hovered, &hover_text).is_some(),
-            "hovering an aggregate marker exposes its count and representative link; hovered texts: {:?}",
+            "hovering a 100k-record aggregate exposes its count and representative link; hovered texts: {:?}",
             collect_headless_texts(&hovered)
         );
         assert!(
@@ -58317,12 +58334,12 @@ mod tests {
                 .all(|(text_rect, _)| !timeline_rect.intersects(*text_rect)),
             "aggregate counts are not painted persistently across dense timeline columns"
         );
-        let mut time = 1.0;
+        time += 1.0 / 60.0;
         click_headless_point(&context, &mut app, &mut frame, &mut time, bucket.point);
         assert_eq!(
             app.selected_link,
             Some(bucket.index),
-            "clicking an aggregate marker still selects its representative record"
+            "clicking a 100k-record aggregate still selects its representative record"
         );
     }
 
