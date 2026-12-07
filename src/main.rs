@@ -67701,6 +67701,8 @@ mod tests {
         app.background_imports_enabled = true;
         app.import_path = csv_path.to_string_lossy().into_owned();
         app.import_into_new_chart = false;
+        app.page = super::WorkspacePage::Data;
+        app.data_mode = super::DataMode::Automation;
         app.import_delimited();
         assert!(app.delimited_import_snapshot.is_some());
         assert!(app.delimited_import_worker.is_none());
@@ -67834,13 +67836,16 @@ mod tests {
         let initial_links = app.case.links.len();
         app.import_delimited();
         let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
         let started = std::time::Instant::now();
-        let mut max_copy_step_ms = 0.0f64;
+        let mut max_ui_frame_ms = 0.0f64;
+        let mut time = 0.0;
         let mut snapshot_steps = 0usize;
         while app.delimited_import_snapshot.is_some() {
-            let step_started = std::time::Instant::now();
-            app.prepare_delimited_import_snapshot_frame(&context);
-            max_copy_step_ms = max_copy_step_ms.max(step_started.elapsed().as_secs_f64() * 1_000.0);
+            time += 1.0 / 60.0;
+            let frame_started = std::time::Instant::now();
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            max_ui_frame_ms = max_ui_frame_ms.max(frame_started.elapsed().as_secs_f64() * 1_000.0);
             snapshot_steps += 1;
         }
         assert!(snapshot_steps > 1);
@@ -67857,7 +67862,7 @@ mod tests {
         assert_eq!(app.case.entities.len(), initial_entities);
         assert_eq!(app.case.links.len(), initial_links + 1);
         eprintln!(
-            "EXISTING_CHART_SNAPSHOT entities={initial_entities} links={initial_links} snapshot_steps={snapshot_steps} max_snapshot_copy_step_ms={max_copy_step_ms:.3} snapshot_and_merge_ms={}",
+            "EXISTING_CHART_SNAPSHOT entities={initial_entities} links={initial_links} snapshot_steps={snapshot_steps} max_headless_ui_frame_ms={max_ui_frame_ms:.3} snapshot_and_merge_ms={}",
             started.elapsed().as_millis()
         );
         std::fs::remove_dir_all(&work_dir).expect("remove scale directory");

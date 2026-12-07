@@ -1,0 +1,20 @@
+Native desktop launch probe · 2026-12-07
+
+Desktop inventory:
+  DISPLAY=:0
+  WAYLAND_DISPLAY=wayland-1
+  XDG_SESSION_TYPE=wayland
+  XDG_RUNTIME_DIR=/run/user/1000
+  wayland-info: exit 0; reported wl_compositor, wl_output HDMI-A-1 at 2560x1440 / 143.967 Hz, /dev/dri/card1
+
+Application launch:
+  Command: /tmp/arch-notebook-target/debug/arch-notebook
+  Result: exit 1
+  Error: WinitEventLoop(Os(OsError { line: 89, file: "/home/sysadmin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/winit-0.30.13/src/platform_impl/linux/wayland/event_loop/mod.rs", error: WaylandError(Connection(NoCompositor)) }))
+
+X11 fallback:
+  Command: /bin/bash -lc 'DISPLAY=:0 xwininfo -root -tree'
+  Result: exit 1
+  Error: Authorization required, but no authorization protocol specified; xwininfo: unable to open display ":0"
+
+Conclusion: native app window and input acceptance BLOCKED in this execution session. No native screenshot or file-menu interaction is claimed. Headless complete-update measurements remain documented separately.

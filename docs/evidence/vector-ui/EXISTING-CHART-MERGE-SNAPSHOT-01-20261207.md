@@ -17,11 +17,11 @@ Existing entities and links are now copied in batches of 2,048 of each per UI up
 | --- | --- | --- |
 | Existing chart remains unchanged during snapshot, then receives merge | **PASS** | `existing_chart_import_snapshots_over_multiple_frames_before_worker_start` |
 | Cancellation/stale graph during snapshot preserves case and prevents worker start | **PASS** | `existing_chart_snapshot_cancel_and_graph_change_keep_the_case_unchanged` |
-| 50k entities / 500k links existing-chart merge | **PASS** | 245 snapshot steps; max measured copy step 8.051 ms; snapshot plus merge 791 ms; 1 test passed. Raw output: [scale log](artifacts/existing-chart-merge-50k-500k-20261207.log). |
-| Full locked offline suite after this change | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`: exit 0; 192 passed, 0 failed, 7 ignored; 83.38 s. |
-| Release build check | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline`: exit 0; 6.21 s. |
+| 50k entities / 500k links existing-chart merge | **PASS** | 245 complete headless update frames; maximum frame 11.964 ms at 1440x900 on Data / Automation; snapshot plus merge 1.791 s; 1 test passed. Raw output: [scale log](artifacts/existing-chart-merge-50k-500k-20261207.log). |
+| Full locked offline suite after this change | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`: exit 0; 192 passed, 0 failed, 7 ignored; 83.65 s. |
+| Release build check | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline`: exit 0; 6.17 s. |
 | Format / whitespace checks | **PASS** | `cargo fmt --all -- --check` and `git diff --check`: exit 0. |
-| Native whole-frame presentation | **NOT MEASURED** | Scale run measured the snapshot copy operation itself, not compositor/GPU presentation or total update duration. |
+| Native whole-frame presentation | **BLOCKED** | The app launch exited 1 with Winit `WaylandError(Connection(NoCompositor))`; X11 `:0` exited 1 because authorization is unavailable. Exact output: [native launch probe](artifacts/native-desktop-launch-probe-20261207.log). `wayland-info` itself reported the desktop globals and display mode, but that does not prove the app can connect. |
 
 ## Reproduction
 
@@ -29,9 +29,11 @@ Existing entities and links are now copied in batches of 2,048 of each per UI up
 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline existing_chart_import_snapshots_50k_entities_and_500k_links_in_bounded_steps -- --ignored --nocapture
 ```
 
-Raw log SHA-256: `da25581f927137a4f82dc0b63bb39243898c6835704275ccb8fc14a2ca96ff44`.
+Raw log SHA-256: `4f534c5fa73a2ebbe84a51b6668ecdac457e37a2160637e248d5608bc798d7fc`.
+
+Native launch probe SHA-256: `6d91d592d71a65a045685eb8cfd8757def1b5645107d2812fd2c5e03cbefc55d`.
 
 ## Next action
 
-Run the full suite, release check, and verify measured behavior on a native desktop when a compositor is available. Broader UI acceptance remains active; this change does not establish end-to-end native frame timing.
+Repeat native import interaction and frame timing once the compositor exposes a socket Winit can use. Broader UI acceptance remains active; headless testing does not establish GPU presentation or input latency.
 
