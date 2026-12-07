@@ -3309,7 +3309,16 @@ struct DelimitedImportCompletion {
     adopt_imported_chart_title: bool,
     remember_import_design_source: bool,
     selected_import_spec: Option<Uuid>,
+    interchange: Option<InterchangeApplyMetadata>,
     result: DelimitedImportPrepared,
+}
+
+struct InterchangeApplyMetadata {
+    source_format: String,
+    chart_labels: Vec<ChartLabel>,
+    source_catalogs: Vec<serde_json::Value>,
+    chart_title: Option<String>,
+    temporary_path: Option<PathBuf>,
 }
 
 type DelimitedImportWorker = Receiver<DelimitedImportCompletion>;
@@ -3419,6 +3428,7 @@ struct App {
     delimited_import_worker: Option<DelimitedImportWorker>,
     delimited_import_cancel: Option<Arc<AtomicBool>>,
     delimited_import_progress: Option<Arc<AtomicUsize>>,
+    pending_interchange_metadata: Option<InterchangeApplyMetadata>,
     background_imports_enabled: bool,
     interchange_import_worker:
         Option<Receiver<(Uuid, &'static str, Result<InterchangeImportPayload, String>)>>,
@@ -4182,6 +4192,7 @@ impl Default for App {
             delimited_import_worker: None,
             delimited_import_cancel: None,
             delimited_import_progress: None,
+            pending_interchange_metadata: None,
             background_imports_enabled: true,
             interchange_import_worker: None,
             anx_import_worker: None,
@@ -8928,6 +8939,7 @@ impl App {
             delimited_import_worker: None,
             delimited_import_cancel: None,
             delimited_import_progress: None,
+            pending_interchange_metadata: None,
             background_imports_enabled: false,
             interchange_import_worker: None,
             anx_import_worker: None,
@@ -9961,12 +9973,6 @@ impl App {
                 return;
             }
         };
-        let import_into_new_chart = self.import_into_new_chart;
-        let adopt_chart_title = import_into_new_chart
-            || (self.case.entities.is_empty()
-                && self.case.links.is_empty()
-                && self.case.labels.is_empty()
-                && is_generated_chart_title(&self.case.active_chart_title));
         let original_path = self.import_path.clone();
         let original_mapping = self.import_column_mapping.clone();
         self.import_path = temporary_path.to_string_lossy().into_owned();
@@ -9974,49 +9980,16 @@ impl App {
         if source_format == "ANX" {
             self.import_column_mapping.trim_whitespace = false;
         }
-        let background_imports_enabled =
-            std::mem::replace(&mut self.background_imports_enabled, false);
+        self.pending_interchange_metadata = Some(InterchangeApplyMetadata {
+            source_format: source_format.to_owned(),
+            chart_labels,
+            source_catalogs,
+            chart_title,
+            temporary_path: Some(temporary_path),
+        });
         self.import_delimited();
-        self.background_imports_enabled = background_imports_enabled;
         self.import_path = original_path;
         self.import_column_mapping = original_mapping;
-        let import_status = std::mem::take(&mut self.status);
-        self.status = if let Some(summary) = import_status.strip_prefix("CSV IMPORT · ") {
-            let imported_chart_labels = self.append_interchange_chart_labels(chart_labels);
-            if adopt_chart_title
-                && let Some(chart_title) = chart_title.filter(|title| !title.trim().is_empty())
-            {
-                self.case.active_chart_title = chart_title;
-            }
-            if source_format == "GRAPHML" {
-                let chart_id = self.case.active_chart_id.to_string();
-                self.case.graphml_source_catalogs = merge_graphml_source_catalogs(
-                    self.case.graphml_source_catalogs.drain(..).chain(
-                        source_catalogs.into_iter().map(|mut catalog| {
-                            if let Some(fields) = catalog.as_object_mut() {
-                                fields.insert(
-                                    "chart_id".into(),
-                                    serde_json::Value::String(chart_id.clone()),
-                                );
-                            }
-                            catalog
-                        }),
-                    ),
-                );
-            }
-            if imported_chart_labels > 0 {
-                format!("{source_format} IMPORT · {summary} · {imported_chart_labels} CHART LABELS")
-            } else {
-                format!("{source_format} IMPORT · {summary}")
-            }
-        } else if let Some(error) = import_status.strip_prefix("IMPORT FAILED · ") {
-            format!("{source_format} IMPORT FAILED · {error}")
-        } else {
-            format!("{source_format} IMPORT FAILED · {import_status}")
-        };
-        if let Err(error) = fs::remove_file(&temporary_path) {
-            self.status = format!("{} · TEMP FILE CLEANUP FAILED · {error}", self.status);
-        }
     }
 
     fn append_interchange_chart_labels(&mut self, chart_labels: Vec<ChartLabel>) -> usize {
@@ -10375,6 +10348,10 @@ impl App {
             .collect();
         let remember_import_design_source = self.remember_import_design_source;
         let selected_import_spec = self.selected_import_spec;
+        let interchange = self.pending_interchange_metadata.take();
+        let interchange_temp_path = interchange
+            .as_ref()
+            .and_then(|metadata| metadata.temporary_path.clone());
         self.remember_import_design_source = false;
         if self.background_imports_enabled {
             let (sender, receiver) = mpsc::channel();
@@ -10407,6 +10384,7 @@ impl App {
                         adopt_imported_chart_title,
                         remember_import_design_source,
                         selected_import_spec,
+                        interchange,
                         result: prepared.map_err(|error| (row, error)),
                     };
                     let _ = sender.send(completion);
@@ -10419,6 +10397,14 @@ impl App {
                     self.status = "IMPORT RUNNING · PREPARING CSV/TSV RECORDS".into();
                 }
                 Err(error) => {
+                    if let Some(path) = interchange_temp_path
+                        && let Err(cleanup_error) = fs::remove_file(path)
+                    {
+                        self.status = format!(
+                            "IMPORT FAILED · could not start worker: {error} · TEMP FILE CLEANUP FAILED · {cleanup_error}"
+                        );
+                        return;
+                    }
                     self.status = format!("IMPORT FAILED · could not start worker: {error}");
                 }
             }
@@ -10445,6 +10431,7 @@ impl App {
             adopt_imported_chart_title,
             remember_import_design_source,
             selected_import_spec,
+            interchange,
             result: prepared.map_err(|error| (row, error)),
         });
     }
@@ -10457,6 +10444,7 @@ impl App {
             adopt_imported_chart_title,
             remember_import_design_source,
             selected_import_spec,
+            interchange,
             result,
             ..
         } = completion;
@@ -10479,6 +10467,37 @@ impl App {
                 if adopt_imported_chart_title && let Some(chart_title) = chart_title {
                     self.case.active_chart_title = chart_title;
                 }
+                let mut status_format = delimited_text_format(&import_path).to_owned();
+                let mut imported_chart_labels = 0;
+                if let Some(metadata) = interchange.as_ref() {
+                    status_format = metadata.source_format.clone();
+                    imported_chart_labels =
+                        self.append_interchange_chart_labels(metadata.chart_labels.clone());
+                    if adopt_imported_chart_title
+                        && let Some(chart_title) = metadata
+                            .chart_title
+                            .as_ref()
+                            .filter(|title| !title.trim().is_empty())
+                    {
+                        self.case.active_chart_title = chart_title.clone();
+                    }
+                    if metadata.source_format == "GRAPHML" {
+                        let chart_id = self.case.active_chart_id.to_string();
+                        self.case.graphml_source_catalogs = merge_graphml_source_catalogs(
+                            self.case.graphml_source_catalogs.drain(..).chain(
+                                metadata.source_catalogs.iter().cloned().map(|mut catalog| {
+                                    if let Some(fields) = catalog.as_object_mut() {
+                                        fields.insert(
+                                            "chart_id".into(),
+                                            serde_json::Value::String(chart_id.clone()),
+                                        );
+                                    }
+                                    catalog
+                                }),
+                            ),
+                        );
+                    }
+                }
                 if remember_import_design_source
                     && let Some(spec) = selected_import_spec.and_then(|id| {
                         self.case
@@ -10493,17 +10512,41 @@ impl App {
                 self.clear_path_result();
                 self.duplicate_candidates.clear();
                 self.merge_candidate = None;
-                format!(
-                    "{} IMPORT · {created} NEW · {updated} UPDATED · {skipped} SKIPPED",
-                    delimited_text_format(&import_path)
-                )
+                let summary = format!(
+                    "{status_format} IMPORT · {created} NEW · {updated} UPDATED · {skipped} SKIPPED"
+                );
+                if imported_chart_labels > 0 {
+                    format!("{summary} · {imported_chart_labels} CHART LABELS")
+                } else {
+                    summary
+                }
             }
             Err((_, error)) if error == "import cancelled by analyst" => {
-                "CSV/TSV IMPORT CANCELLED · CASE WAS NOT CHANGED".into()
+                format!(
+                    "{} IMPORT CANCELLED · CASE WAS NOT CHANGED",
+                    interchange
+                        .as_ref()
+                        .map_or("CSV/TSV", |metadata| metadata.source_format.as_str())
+                )
             }
-            Err((Some(line), error)) => format!("IMPORT FAILED · CSV row {line} · {error}"),
-            Err((None, error)) => format!("IMPORT FAILED · {error}"),
+            Err((Some(line), error)) => format!(
+                "{} IMPORT FAILED · row {line} · {error}",
+                interchange
+                    .as_ref()
+                    .map_or("CSV/TSV", |metadata| metadata.source_format.as_str())
+            ),
+            Err((None, error)) => format!(
+                "{} IMPORT FAILED · {error}",
+                interchange
+                    .as_ref()
+                    .map_or("CSV/TSV", |metadata| metadata.source_format.as_str())
+            ),
         };
+        if let Some(path) = interchange.and_then(|metadata| metadata.temporary_path) {
+            if let Err(error) = fs::remove_file(path) {
+                self.status = format!("{} · TEMP FILE CLEANUP FAILED · {error}", self.status);
+            }
+        }
     }
 
     fn ingest_sqlite_snapshot(&mut self, fit_new_chart: bool) {
@@ -23929,28 +23972,33 @@ impl eframe::App for App {
                     self.delimited_import_worker = None;
                     self.delimited_import_cancel = None;
                     self.delimited_import_progress = None;
+                    let import_kind = completion
+                        .interchange
+                        .as_ref()
+                        .map_or("CSV/TSV", |metadata| metadata.source_format.as_str());
                     if self.case_path == completion.target_case_path
                         && self.case.active_chart_id == completion.target_chart_id
                     {
                         if self.most_connected_graph_revision == completion.target_graph_revision {
                             self.complete_delimited_import(completion);
                         } else {
-                            self.status =
-                                "CSV/TSV IMPORT DISCARDED · CHART DATA CHANGED DURING PREPARATION"
-                                    .into();
+                            cleanup_interchange_temporary_file(completion.interchange.as_ref());
+                            self.status = format!(
+                                "{import_kind} IMPORT DISCARDED · CHART DATA CHANGED DURING PREPARATION"
+                            );
                         }
                     } else {
-                        self.status =
-                            "CSV/TSV IMPORT DISCARDED · CASE OR CHART CHANGED DURING PREPARATION"
-                                .into();
+                        cleanup_interchange_temporary_file(completion.interchange.as_ref());
+                        self.status = format!(
+                            "{import_kind} IMPORT DISCARDED · CASE OR CHART CHANGED DURING PREPARATION"
+                        );
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.delimited_import_worker = None;
                     self.delimited_import_cancel = None;
                     self.delimited_import_progress = None;
-                    self.status =
-                        "CSV/TSV IMPORT FAILED · BACKGROUND WORKER STOPPED UNEXPECTEDLY".into();
+                    self.status = "IMPORT FAILED · BACKGROUND WORKER STOPPED UNEXPECTEDLY".into();
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(100))
@@ -25212,7 +25260,7 @@ impl eframe::App for App {
                             .delimited_import_progress
                             .as_ref()
                             .map_or(0, |progress| progress.load(Ordering::Relaxed));
-                        ui.label(format!("Preparing CSV/TSV · about {rows} rows processed"));
+                        ui.label(format!("Preparing import data · about {rows} rows processed"));
                         if ui.button("Cancel import").clicked()
                             && let Some(cancel) = &self.delimited_import_cancel
                         {
@@ -42260,6 +42308,12 @@ fn interchange_import_payload(
         has_chart_items: !document.nodes.is_empty() || !document.edges.is_empty(),
         chart_title,
     })
+}
+
+fn cleanup_interchange_temporary_file(metadata: Option<&InterchangeApplyMetadata>) {
+    if let Some(path) = metadata.and_then(|metadata| metadata.temporary_path.as_ref()) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 fn write_interchange_csv_temp(contents: Vec<u8>, source_format: &str) -> Result<PathBuf, String> {
@@ -67373,6 +67427,53 @@ mod tests {
         assert_ne!(case_path_app.case_path, original_case_path);
         assert_eq!(case_path_app.case.links.len(), case_path_link_count);
         std::fs::remove_dir_all(&work_dir).expect("remove isolated import directory");
+    }
+
+    #[test]
+    fn interchange_materialization_runs_in_worker_and_keeps_case_until_accepted() {
+        let original = super::demo_case();
+        let original_entity_count = original.entities.len();
+        let mut app = App::automation_context(original, "/tmp/interchange-worker.case.json");
+        app.background_imports_enabled = true;
+        let payload = super::InterchangeImportPayload {
+            csv_bytes: b"source,target,relationship\nInterchange Alpha,Interchange Beta,EMAIL\n"
+                .to_vec(),
+            source_catalogs: Vec::new(),
+            chart_labels: Vec::new(),
+            has_chart_items: true,
+            chart_title: Some("Interchange worker fixture".into()),
+        };
+
+        app.import_interchange_payload(payload, "GRAPHML");
+        assert!(app.delimited_import_worker.is_some());
+        assert_eq!(app.case.entities.len(), original_entity_count);
+        assert!(app.status.contains("IMPORT RUNNING"));
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.delimited_import_worker.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "interchange materialization worker completes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            render_headless_app_frame(&context, &mut app, &mut frame, 1.0, Vec::new());
+        }
+        assert!(app.status.starts_with("GRAPHML IMPORT ·"));
+        assert!(
+            app.case
+                .entities
+                .iter()
+                .any(|entity| entity.name == "Interchange Alpha")
+        );
+        assert!(
+            app.case
+                .entities
+                .iter()
+                .any(|entity| entity.name == "Interchange Beta")
+        );
+        assert!(app.status.contains("1 NEW"));
     }
 
     #[test]
