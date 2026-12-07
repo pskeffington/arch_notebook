@@ -53,3 +53,7 @@ The 50k/500k acceptance now drives the visible **Import… → Import CSV/TSV** 
 | Full optimized suite after chart and import UX changes | **PASS** | `cargo test --release --locked --offline`: 192 passed, 0 failed, 7 ignored; 13.55 s. The release check passed in 6.06 s. See [current candidate checks](artifacts/chart-startup-full-release-20261207.log). |
 
 Reproduction is the release-mode command above. The test creates and removes its fictional CSV under the system temporary directory.
+
+## Current branch large-import rerun
+
+The release-mode 50k/500k acceptance was rerun on the current branch. It passed with a 29,427,833-byte CSV, 550,000 rows processed, 50,000 entities, and 500,000 links. Worker plus UI apply took 2,025 ms; worst measured complete headless poll frame was 9.648 ms. See the [current run log](artifacts/import-wizard-large-run-20261207.log). The test covers new-chart import; this rerun does not include existing-chart merge snapshot time or native display/GPU presentation.

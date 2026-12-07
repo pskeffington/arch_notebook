@@ -1,0 +1,8 @@
+Command: CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker -- --ignored --nocapture
+Exit code: 0
+
+CSV_DESKTOP_50K_500K input_bytes=29427833 entities=50000 links=500000 worker_plus_apply_ms=2025 max_progress_rows=550000 max_poll_frame_ms=9.648
+test tests::desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 204 filtered out; finished in 2.19s
+
+Scope: File/Import menu interaction, asynchronous inspection and CSV preparation, result application, and headless update timing. Fixture is generated and removed by the test. Native display presentation and GPU/compositor behavior are not measured.
