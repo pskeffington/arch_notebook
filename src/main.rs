@@ -66996,6 +66996,55 @@ mod tests {
     }
 
     #[test]
+    fn graphml_menu_import_shows_loading_and_discards_result_after_chart_switch() {
+        let case = super::demo_case();
+        let work_dir = std::env::temp_dir().join(format!(
+            "arch-notebook-graphml-ui-worker-{}",
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir(&work_dir).expect("create isolated import directory");
+        let graphml_path = work_dir.join("source.graphml");
+        std::fs::write(
+            &graphml_path,
+            "<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\"><graph edgedefault=\"directed\"><node id=\"a\"/><node id=\"b\"/><edge id=\"e1\" source=\"a\" target=\"b\"/></graph></graphml>",
+        )
+        .expect("write GraphML fixture");
+        let mut app = App::automation_context(case, "/tmp/graphml-ui-worker.case.json");
+        app.background_imports_enabled = true;
+        app.import_path = graphml_path.to_string_lossy().into_owned();
+        let original_chart_id = app.case.active_chart_id;
+        app.import_graphml();
+        assert!(app.interchange_import_worker.is_some());
+        assert!(
+            app.status
+                .contains("READING AND VALIDATING GRAPHML IN BACKGROUND")
+        );
+
+        app.create_chart(false);
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.interchange_import_worker.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "GraphML UI worker completes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            render_headless_app_frame(&context, &mut app, &mut frame, 1.0, Vec::new());
+        }
+        assert!(app.status.contains("GRAPHML IMPORT DISCARDED"));
+        assert_ne!(app.case.active_chart_id, original_chart_id);
+        assert!(
+            app.case
+                .chart_tabs
+                .iter()
+                .any(|chart| chart.id == original_chart_id)
+        );
+        assert!(app.case.entities.is_empty());
+        std::fs::remove_dir_all(&work_dir).expect("remove isolated import directory");
+    }
+
+    #[test]
     fn xml_xslt_import_worker_reports_source_validation_errors_with_target_chart() {
         let target_chart_id = Uuid::new_v4();
         let work_dir =
