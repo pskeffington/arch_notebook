@@ -63019,6 +63019,159 @@ mod tests {
     }
 
     #[test]
+    fn compact_file_open_recovers_when_selected_case_disappears() {
+        let directory = std::env::temp_dir().join(format!(
+            "arch-notebook-disappearing-case-{}",
+            Uuid::new_v4()
+        ));
+        let _cleanup = TemporaryCaseDirectory(directory.clone());
+        std::fs::create_dir_all(&directory).expect("create disappearing-case directory");
+        let vanished_path = directory.join("vanished.case.json");
+        std::fs::write(&vanished_path, b"{}").expect("write case that will disappear");
+        let valid_path = directory.join("valid.case.json");
+        std::fs::write(
+            &valid_path,
+            include_bytes!("../fixtures/chart/correctness.case.json"),
+        )
+        .expect("write recovery case");
+        let active_path = directory.join("active.case.json");
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let original_title = case.title.clone();
+        let mut app = App::automation_context(case, &active_path.to_string_lossy());
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1000.0, 650.0);
+        let mut time = 0.0;
+
+        let toolbar = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _file = click_headless_visible_text_at(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File", viewport,
+        );
+        let menu = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _open = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+            viewport,
+        );
+        wait_for_case_open_directory(&mut app, &context);
+        time += 1.0 / 60.0;
+        let picker = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let vanished = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &picker,
+            "vanished.case.json",
+            viewport,
+        );
+        std::fs::remove_file(&vanished_path).expect("remove selected case before opening");
+        let _open_vanished = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &vanished,
+            "Open selected case",
+            viewport,
+        );
+        wait_for_case_load(&mut app, &context);
+        assert!(app.status.starts_with("LOAD FAILED ·"));
+        assert!(app.status.contains("No such file") || app.status.contains("not found"));
+        assert_eq!(app.case.title, original_title);
+        assert_eq!(app.case_path, active_path.to_string_lossy());
+
+        let toolbar = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _file = click_headless_visible_text_at(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File", viewport,
+        );
+        let menu = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _open = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+            viewport,
+        );
+        wait_for_case_open_directory(&mut app, &context);
+        time += 1.0 / 60.0;
+        let picker = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        assert!(find_headless_text_point(&picker, "valid.case.json").is_some());
+        let valid = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &picker,
+            "valid.case.json",
+            viewport,
+        );
+        let _open_valid = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &valid,
+            "Open selected case",
+            viewport,
+        );
+        wait_for_case_load(&mut app, &context);
+        assert_eq!(app.status, "CASE LOADED");
+        assert_eq!(app.case_path, valid_path.to_string_lossy());
+        assert_eq!(app.case.entities.len(), 8);
+    }
+
+    #[test]
     fn open_case_loads_and_renders_50k_entity_500k_relationship_case() {
         let mut case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
