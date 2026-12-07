@@ -9507,15 +9507,25 @@ impl App {
                 let result = read_case_open_directory(&directory);
                 let _ = sender.send((directory, result));
             });
-        match spawn_result {
-            Ok(_) => self.case_open_directory_worker = Some(receiver),
+        let worker_result = spawn_result
+            .map(|_| receiver)
+            .map_err(|error| format!("could not start background folder scan: {error}"));
+        self.set_case_open_directory_worker(worker_result);
+        ctx.request_repaint();
+    }
+
+    fn set_case_open_directory_worker(
+        &mut self,
+        worker: Result<Receiver<CaseOpenDirectoryResult>, String>,
+    ) {
+        match worker {
+            Ok(receiver) => self.case_open_directory_worker = Some(receiver),
             Err(error) => {
+                self.case_open_directory_worker = None;
                 self.case_open_directory_loading = false;
-                self.case_open_directory_error =
-                    Some(format!("could not start background folder scan: {error}"));
+                self.case_open_directory_error = Some(error);
             }
         }
-        ctx.request_repaint();
     }
 
     fn poll_case_open_directory_worker(&mut self, ctx: &egui::Context) {
@@ -63554,6 +63564,52 @@ mod tests {
                 .filter(|text| text.starts_with("STRESS-"))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn case_picker_worker_start_failure_stops_spinner_and_shows_error() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let mut app = App::automation_context(case, "/tmp/case-picker-start.case.json");
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let toolbar = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let _file = click_headless_visible_text(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File",
+        );
+        time += 1.0 / 60.0;
+        let menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let _open = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+        );
+        wait_for_case_open_directory(&mut app, &context);
+        app.case_open_directory_loading = true;
+        app.set_case_open_directory_worker(Err(
+            "could not start background folder scan: resource limit".into(),
+        ));
+
+        assert!(!app.case_open_directory_loading);
+        assert!(app.case_open_directory_worker.is_none());
+        assert_eq!(
+            app.case_open_directory_error.as_deref(),
+            Some("could not start background folder scan: resource limit")
+        );
+        time += 1.0 / 60.0;
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(
+            find_headless_text_point(&shapes, "Could not read this folder:").is_some(),
+            "folder scan startup failure is visible: {:?}",
+            collect_headless_texts(&shapes)
+        );
+        assert!(find_headless_text_point(&shapes, "resource limit").is_some());
+        assert!(find_headless_text_point(&shapes, "Cancel").is_some());
     }
 
     #[test]
