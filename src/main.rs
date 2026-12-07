@@ -24606,15 +24606,22 @@ impl eframe::App for App {
                 ui.vertical(|ui| {
                   ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("CHARTS").small().strong().color(muted));
-                    egui::ScrollArea::horizontal()
-                        .id_salt("chart_tab_strip")
-                        .auto_shrink([false, true])
-                        .max_height(42.0)
-                        .drag_to_scroll(false)
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                        )
-                        .show(ui, |ui| {
+                    let tab_strip_width = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(tab_strip_width, 42.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::ScrollArea::horizontal()
+                                .id_salt("chart_tab_strip")
+                                .auto_shrink([false, true])
+                                .max_width(tab_strip_width)
+                                .min_scrolled_width(tab_strip_width)
+                                .max_height(42.0)
+                                .drag_to_scroll(false)
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                                )
+                                .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.selectable_label(true, &self.case.active_chart_title)
                                     .on_hover_text(
@@ -24661,7 +24668,13 @@ impl eframe::App for App {
                                     });
                                 }
                             });
+                            // Horizontal scrollbars occupy the bottom of the
+                            // scroll area. Keep that strip below the small-font
+                            // tab row so it cannot steal tab clicks.
+                            ui.add_space(ui.spacing().scroll.bar_width + 4.0);
                         });
+                        },
+                    );
                   });
                   ui.horizontal(|ui| {
                     if ui.button("＋ New chart").clicked() {
@@ -62620,6 +62633,7 @@ mod tests {
             }],
             viewport,
         );
+        let first_clicked = context.interaction_snapshot(|snapshot| snapshot.clicked);
         assert_eq!(app.case.active_chart_title, "Saved chart QA 000");
         let mut scrolled_shapes = shapes;
         for _ in 0..80 {
@@ -62671,6 +62685,7 @@ mod tests {
             vec![egui::Event::PointerMoved(last_tab)],
             viewport,
         );
+        let last_hovered = context.interaction_snapshot(|snapshot| snapshot.hovered.clone());
         time += 1.0 / 60.0;
         render_headless_app_frame_at(
             &context,
@@ -62691,21 +62706,20 @@ mod tests {
             &mut app,
             &mut frame,
             time,
-            vec![
-                egui::Event::PointerMoved(last_tab),
-                egui::Event::PointerButton {
-                    pos: last_tab,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::default(),
-                },
-            ],
+            vec![egui::Event::PointerButton {
+                pos: last_tab,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
             viewport,
         );
+        let last_clicked = context.interaction_snapshot(|snapshot| snapshot.clicked);
+        let clicked_response = last_clicked.and_then(|id| context.read_response(id));
         assert_eq!(
             app.case.active_chart_title, "Saved chart QA 499",
-            "click at {last_tab:?} did not select the last tab; status: {}",
-            app.status
+            "click at {last_tab:?} did not select the last tab; status: {}; first clicked widget: {first_clicked:?}; hovered widgets: {last_hovered:?}; clicked widget: {last_clicked:?} response: {clicked_response:?}",
+            app.status,
         );
     }
 
