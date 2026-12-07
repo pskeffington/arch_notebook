@@ -63339,6 +63339,81 @@ mod tests {
         assert!(first_snapshot_progress <= super::CONNECTION_TABLE_SNAPSHOT_BATCH);
         let mut overview = overview;
         let mut overview_time = 0.0;
+        app.data_query = "PAIR-000001".into();
+        overview_time += 1.0 / 60.0;
+        let _filtered_progress_frame =
+            render_headless_app_frame(&context, &mut app, &mut frame, overview_time, Vec::new());
+        let filtered_snapshot = app
+            .connections_table_snapshot
+            .as_ref()
+            .expect("changed search replaces the partial snapshot");
+        assert_eq!(filtered_snapshot.key.data_query, "PAIR-000001");
+        assert!(filtered_snapshot.next_link <= super::CONNECTION_TABLE_SNAPSHOT_BATCH);
+        app.data_query.clear();
+        overview_time += 1.0 / 60.0;
+        let _restored_progress_frame =
+            render_headless_app_frame(&context, &mut app, &mut frame, overview_time, Vec::new());
+        assert!(
+            app.connections_table_snapshot
+                .as_ref()
+                .expect("restored search replaces the filtered partial snapshot")
+                .key
+                .data_query
+                .is_empty()
+        );
+
+        let worker_start_deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.connections_table_worker.is_none() {
+            assert!(
+                std::time::Instant::now() < worker_start_deadline,
+                "1m snapshot reaches the overview worker within 20 seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            overview_time += 1.0 / 60.0;
+            let _worker_start_frame = render_headless_app_frame(
+                &context,
+                &mut app,
+                &mut frame,
+                overview_time,
+                Vec::new(),
+            );
+        }
+        let obsolete_worker_cancel = app
+            .connections_table_worker
+            .as_ref()
+            .expect("overview worker starts after batched snapshot")
+            .cancel
+            .clone();
+        app.data_query = "PAIR-000001".into();
+        overview_time += 1.0 / 60.0;
+        let _filtered_worker_frame =
+            render_headless_app_frame(&context, &mut app, &mut frame, overview_time, Vec::new());
+        assert!(obsolete_worker_cancel.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(
+            app.connections_table_cache
+                .as_ref()
+                .expect("new search shows current loading state")
+                .key
+                .data_query,
+            "PAIR-000001"
+        );
+        assert!(
+            app.connections_table_cache
+                .as_ref()
+                .is_some_and(|cache| cache.groups.is_none())
+        );
+        app.data_query.clear();
+        overview_time += 1.0 / 60.0;
+        let _restored_full_progress_frame =
+            render_headless_app_frame(&context, &mut app, &mut frame, overview_time, Vec::new());
+        assert!(
+            app.connections_table_snapshot
+                .as_ref()
+                .expect("restored search starts a fresh full-case snapshot")
+                .key
+                .data_query
+                .is_empty()
+        );
         let mut ready_frame_ns = 0;
         let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while !app
