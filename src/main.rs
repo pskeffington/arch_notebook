@@ -23672,7 +23672,9 @@ impl eframe::App for App {
             }
         }
         self.normalize_chart_entity_selection();
-        if self.page != WorkspacePage::Chart || !self.show_timeline {
+        if self.page != WorkspacePage::Chart {
+            self.timeline_brush_anchor = None;
+        } else if !self.show_timeline {
             self.timeline_range = None;
             self.timeline_brush_anchor = None;
         }
@@ -63295,17 +63297,17 @@ mod tests {
                 ..entity_template.clone()
             })
             .collect();
-        case.links = (0..500_000)
+        case.links = (0..1_000_000)
             .map(|index| super::Link {
                 from: case.entities[(index % 5_000) * 2].id,
                 to: case.entities[(index % 5_000) * 2 + 1].id,
                 connection_id: format!("PAIR-{index:06}"),
-                date: if index % 2 == 0 {
+                date: if (index / 5_000) % 4 < 2 {
                     "2025-01-02".into()
                 } else {
                     "2025-01-03".into()
                 },
-                ingest_source: Some(if index % 2 == 0 {
+                ingest_source: Some(if (index / 5_000) % 2 == 0 {
                     "source-a".into()
                 } else {
                     "source-b".into()
@@ -63346,7 +63348,7 @@ mod tests {
         {
             assert!(
                 std::time::Instant::now() < ready_deadline,
-                "500k overview worker completes within 20 seconds"
+                "1m overview worker completes within 20 seconds"
             );
             std::thread::sleep(std::time::Duration::from_millis(2));
             overview_time += 1.0 / 60.0;
@@ -63364,7 +63366,7 @@ mod tests {
         assert!(
             overview_text
                 .iter()
-                .any(|text| text.contains("500000 link records"))
+                .any(|text| text.contains("1000000 link records"))
         );
         assert!(
             overview_text
@@ -63373,7 +63375,7 @@ mod tests {
         );
         let visible_pairs = overview_text
             .iter()
-            .filter(|text| text.starts_with("View 100 records"))
+            .filter(|text| text.starts_with("View 200 records"))
             .count();
         assert!(
             visible_pairs > 0 && visible_pairs < 100,
@@ -63396,7 +63398,7 @@ mod tests {
                 Vec::new(),
             );
             cached_frame_samples.push(started.elapsed().as_nanos());
-            assert!(find_headless_text_point(&frame_shapes, "View 100 records").is_some());
+            assert!(find_headless_text_point(&frame_shapes, "View 200 records").is_some());
         }
         cached_frame_samples.sort_unstable();
         let cached_median_ns = cached_frame_samples[cached_frame_samples.len() / 2];
@@ -63408,8 +63410,23 @@ mod tests {
                 .indices
         ));
         eprintln!(
-            "dense Connections staged loading: first frame {overview_frame_ns} ns, first ready frame {ready_frame_ns} ns, 5 warm cached median {cached_median_ns} ns for 10k entities, 500k records, 5k pairs, {visible_pairs} visible pair actions"
+            "dense Connections staged loading: first frame {overview_frame_ns} ns, first ready frame {ready_frame_ns} ns, 5 warm cached median {cached_median_ns} ns for 10k entities, 1m records, 5k pairs, {visible_pairs} visible pair actions"
         );
+        if !cfg!(debug_assertions) {
+            let frame_budget_ns = 16_700_000;
+            assert!(
+                overview_frame_ns < frame_budget_ns,
+                "release Connections progress frame exceeded 16.7 ms: {overview_frame_ns} ns"
+            );
+            assert!(
+                ready_frame_ns < frame_budget_ns,
+                "release Connections ready frame exceeded 16.7 ms: {ready_frame_ns} ns"
+            );
+            assert!(
+                cached_median_ns < frame_budget_ns,
+                "release Connections cached repaint exceeded 16.7 ms: {cached_median_ns} ns"
+            );
+        }
 
         app.data_query = "PAIR-000001".into();
         let mut filter_time = overview_time + 1.0;
@@ -63466,7 +63483,7 @@ mod tests {
         assert!(
             collect_headless_texts(&restored)
                 .iter()
-                .any(|text| text.contains("500000 link records"))
+                .any(|text| text.contains("1000000 link records"))
         );
         assert_eq!(
             app.connections_table_cache
@@ -63474,7 +63491,7 @@ mod tests {
                 .expect("cleared query rebuilds full index")
                 .indices
                 .len(),
-            500_000
+            1_000_000
         );
         app.invalidate_network_groups();
         assert!(app.connections_table_cache.is_none());
@@ -63487,7 +63504,7 @@ mod tests {
         app.link_table_view = super::LinkTableView::LinkRecords;
         let (record_rows, record_groups) = app.prepare_connection_table_rows(None);
         assert!(record_groups.is_none());
-        assert_eq!(app.case.links[record_rows[1]].connection_id, "PAIR-000002");
+        assert_eq!(app.case.links[record_rows[1]].connection_id, "PAIR-000001");
         assert!(std::sync::Arc::ptr_eq(&sorted_rows, &record_rows));
         app.link_table_view = super::LinkTableView::Connections;
         let mut interaction_time = restore_time + 1.0;
@@ -63499,7 +63516,7 @@ mod tests {
         app.connections_for_selected = true;
         app.selected = Some(scoped_entity);
         let (scoped_rows, _) = app.prepare_connection_table_rows(Some(scoped_entity));
-        assert_eq!(scoped_rows.len(), 100);
+        assert_eq!(scoped_rows.len(), 200);
         app.data_source_filter = Some("source-b".into());
         let (source_rows, _) = app.prepare_connection_table_rows(Some(scoped_entity));
         assert_eq!(source_rows.len(), 100);
@@ -63509,7 +63526,7 @@ mod tests {
             super::parse_iso_date_ordinal("2025-01-03").expect("synthetic date parses");
         app.timeline_range = Some((january_third, january_third));
         let (filtered_rows, _) = app.prepare_connection_table_rows(Some(scoped_entity));
-        assert_eq!(filtered_rows.len(), 100);
+        assert_eq!(filtered_rows.len(), 50);
 
         app.link_table_view = super::LinkTableView::Connections;
         interaction_time += 1.0;
@@ -63519,7 +63536,12 @@ mod tests {
             .connections_table_cache
             .as_ref()
             .expect("filtered Connections worker publishes its result");
-        assert_eq!(filtered_overview.indices.len(), 100);
+        assert!(filtered_overview.key.timeline_filter);
+        assert_eq!(
+            filtered_overview.key.timeline_range,
+            Some((january_third, january_third))
+        );
+        assert_eq!(filtered_overview.indices.len(), 50);
         assert_eq!(
             filtered_overview
                 .groups
@@ -63548,7 +63570,7 @@ mod tests {
             &mut app,
             &mut frame,
             &mut click_time,
-            "View 100 records",
+            "View 200 records",
         );
         assert!(matches!(
             app.link_table_view,
@@ -63565,7 +63587,7 @@ mod tests {
         assert!(
             collect_headless_texts(&pair_records)
                 .iter()
-                .any(|text| text.contains("100 link records"))
+                .any(|text| text.contains("200 link records"))
         );
         assert!(find_headless_text_point(&pair_records, "Clear pair filter").is_some());
 
