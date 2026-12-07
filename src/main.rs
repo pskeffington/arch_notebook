@@ -1130,6 +1130,7 @@ struct ChartEntityPositionWorkerKey {
 struct ChartEntityPositionWorkerResult {
     key: ChartEntityPositionWorkerKey,
     positions: HashMap<Uuid, egui::Pos2>,
+    entity_indices: HashMap<Uuid, usize>,
     visible_entity_indices: Vec<usize>,
 }
 
@@ -6617,6 +6618,11 @@ impl App {
                 self.chart_entity_position_worker = None;
                 if result.key == key {
                     let positions = Arc::new(result.positions);
+                    self.chart_entity_index_cache = Some((
+                        key.chart_id,
+                        key.graph_revision,
+                        Arc::new(result.entity_indices),
+                    ));
                     let visible_entity_indices = Arc::new(result.visible_entity_indices);
                     let route_lanes = Arc::new(chart_route_lanes_with_positions(
                         &self.case,
@@ -6666,11 +6672,13 @@ impl App {
                         worker_key.coordinates,
                     );
                     let mut positions = HashMap::with_capacity(entities.len());
+                    let mut entity_indices = HashMap::with_capacity(entities.len());
                     for (index, (id, x, y, _)) in entities.iter().enumerate() {
                         if index % 512 == 0 && worker_cancel.load(Ordering::Acquire) {
                             return;
                         }
                         positions.insert(*id, transform.normalized_to_screen(*x, *y));
+                        entity_indices.insert(*id, index);
                     }
                     if !worker_cancel.load(Ordering::Acquire) {
                         let visible_entity_indices =
@@ -6687,6 +6695,7 @@ impl App {
                         let _ = sender.send(ChartEntityPositionWorkerResult {
                             key: worker_key,
                             positions,
+                            entity_indices,
                             visible_entity_indices,
                         });
                     }
@@ -30320,10 +30329,9 @@ impl eframe::App for App {
                         );
                         let dense_node_overview = dense_node_mode
                             && !dense_node_detail_mode
-                            && (large_focus_group_overview || chart_zoom < 1.5)
                             && (large_focus_group_overview
-                                || (self.selected.is_none()
-                                    && self.selected_entities.is_empty()))
+                                || chart_should_condense_visible_entities(viewport_entity_count))
+                            && (large_focus_group_overview || self.selected_entities.is_empty())
                             && self.selected_link.is_none()
                             && self.path_result.is_empty()
                             && self.sql_source_focus.is_none()
@@ -36814,6 +36822,10 @@ fn chart_should_condense_focused_group(
 ) -> bool {
     group_entity_count > DENSE_CHART_GROUP_OVERVIEW_LIMIT
         && visible_entity_count > DENSE_CHART_GROUP_OVERVIEW_LIMIT
+}
+
+fn chart_should_condense_visible_entities(visible_entity_count: usize) -> bool {
+    visible_entity_count > DENSE_CHART_GROUP_OVERVIEW_LIMIT
 }
 
 fn chart_focus_group_representative(group_entities: &[Uuid]) -> Option<Uuid> {
@@ -53470,6 +53482,14 @@ mod tests {
     };
     use std::sync::mpsc;
 
+    struct TemporaryCaseDirectory(std::path::PathBuf);
+
+    impl Drop for TemporaryCaseDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn wait_for_case_load(app: &mut App, context: &egui::Context) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while app.case_load_worker.is_some() && std::time::Instant::now() < deadline {
@@ -57102,6 +57122,14 @@ mod tests {
         )
         .normalized_to_screen(entity.x, entity.y);
         assert_eq!(geometry.0[&entity.id], expected);
+        let entity_indices = app
+            .chart_entity_index_cache
+            .as_ref()
+            .expect("geometry worker also publishes the entity index")
+            .2
+            .clone();
+        assert_eq!(entity_indices.len(), app.case.entities.len());
+        assert_eq!(entity_indices.get(&entity.id), Some(&0));
         assert!(app.chart_entity_position_worker.is_none());
     }
 
@@ -59223,6 +59251,16 @@ mod tests {
             overview.visible_entity_count,
             "every visible entity must remain represented exactly once"
         );
+    }
+
+    #[test]
+    fn dense_entity_overview_threshold_tracks_visible_nodes() {
+        assert!(!super::chart_should_condense_visible_entities(
+            super::DENSE_CHART_GROUP_OVERVIEW_LIMIT
+        ));
+        assert!(super::chart_should_condense_visible_entities(
+            super::DENSE_CHART_GROUP_OVERVIEW_LIMIT + 1
+        ));
     }
 
     #[test]
@@ -62679,17 +62717,51 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "opt-in File-menu load of a 100k entity / 1m link case; set ARCH_NOTEBOOK_UI_STRESS_CASE"]
+    #[ignore = "opt-in File-menu load and first complete frame of a generated 100k / 1m case"]
     fn file_menu_opens_and_renders_100k_entity_1m_link_case() {
-        let source = std::env::var_os("ARCH_NOTEBOOK_UI_STRESS_CASE")
-            .expect("set ARCH_NOTEBOOK_UI_STRESS_CASE to the deterministic 100k/1m JSON case");
         let case_directory = std::env::temp_dir().join(format!(
             "arch-notebook-file-open-million-{}",
             Uuid::new_v4()
         ));
         std::fs::create_dir_all(&case_directory).expect("create isolated case-open directory");
+        let _cleanup = TemporaryCaseDirectory(case_directory.clone());
         let case_path = case_directory.join("stress.case.json");
-        std::os::unix::fs::symlink(source, &case_path).expect("link read-only stress fixture");
+        let mut stress_case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let entity_template = stress_case.entities[0].clone();
+        let link_template = stress_case.links[0].clone();
+        stress_case.title = "Synthetic File Open Stress · 100k / 1m".into();
+        stress_case.active_chart_title = "100k entities · 1m relationships".into();
+        stress_case.entities = (0..100_000)
+            .map(|index| Entity {
+                id: Uuid::from_u128(10_000_000 + index as u128),
+                name: format!("File Open QA Entity {index:06}"),
+                detail: "Synthetic fictional file-open stress fixture".into(),
+                x: (index % 1_000) as f32 / 999.0 * 2.0 - 1.0,
+                y: (index / 1_000) as f32 / 99.0 * 2.0 - 1.0,
+                ..entity_template.clone()
+            })
+            .collect();
+        stress_case.links = (0..1_000_000)
+            .map(|index| {
+                let source = index % stress_case.entities.len();
+                let stride = 1 + (index / stress_case.entities.len()) * 17;
+                super::Link {
+                    from: stress_case.entities[source].id,
+                    to: stress_case.entities[(source + stride) % stress_case.entities.len()].id,
+                    connection_id: format!("FILE-OPEN-QA-{index:07}"),
+                    ingest_source: Some("synthetic-file-open-qa".into()),
+                    ..link_template.clone()
+                }
+            })
+            .collect();
+        let serialized = serde_json::to_vec(&stress_case).expect("stress case serializes");
+        let fixture_bytes = serialized.len();
+        let fixture_sha256 = super::sha256_hex(&serialized);
+        std::fs::write(&case_path, &serialized).expect("write generated stress case");
+        drop(serialized);
+        drop(stress_case);
 
         let initial_case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
@@ -62762,16 +62834,40 @@ mod tests {
         assert_eq!(app.case.links.len(), 1_000_000);
         assert_eq!(app.case_path, case_path.to_string_lossy().into_owned());
         time += 1.0 / 60.0;
-        let frame_started = std::time::Instant::now();
-        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
-        let first_loaded_frame_ms = frame_started.elapsed().as_millis();
-        assert!(find_headless_text_point(&shapes, "File").is_some());
+        let first_canvas_started = std::time::Instant::now();
+        let first_canvas_shapes =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let first_canvas_ns = first_canvas_started.elapsed().as_nanos();
+        assert!(find_headless_text_point(&first_canvas_shapes, "File").is_some());
+        let geometry_wait_started = std::time::Instant::now();
+        let geometry_deadline = geometry_wait_started + std::time::Duration::from_secs(5);
+        while app.chart_entity_position_cache.is_none() {
+            assert!(
+                std::time::Instant::now() < geometry_deadline,
+                "dense geometry worker completes within five seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            time += 1.0 / 60.0;
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        }
+        let geometry_wait_ms = geometry_wait_started.elapsed().as_millis();
+        let complete_frame_started = std::time::Instant::now();
+        time += 1.0 / 60.0;
+        let complete_shapes =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let complete_frame_ns = complete_frame_started.elapsed().as_nanos();
+        let complete_texts = collect_headless_texts(&complete_shapes);
+        assert!(
+            complete_texts
+                .iter()
+                .any(|text| text.starts_with("DENSE OVERVIEW ·")),
+            "large visible entity sets should render their condensed overview: {complete_texts:?}"
+        );
         println!(
-            "FILE_OPEN_MILLION entities=100000 links=1000000 load_ms={} loading_frame_ms={loading_frame_ms} first_loaded_frame_ms={first_loaded_frame_ms}",
+            "FILE_OPEN_MILLION bytes={fixture_bytes} sha256={fixture_sha256} entities=100000 links=1000000 load_ms={} loading_frame_ms={loading_frame_ms} first_canvas_ns={first_canvas_ns} geometry_wait_ms={geometry_wait_ms} first_complete_frame_ns={complete_frame_ns}",
             load_started.elapsed().as_millis(),
         );
         drop(app);
-        std::fs::remove_dir_all(&case_directory).expect("remove isolated case-open directory");
     }
 
     #[test]
