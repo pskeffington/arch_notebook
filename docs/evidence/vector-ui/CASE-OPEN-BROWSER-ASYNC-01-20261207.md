@@ -10,6 +10,8 @@
 - **Large fixture:** deterministic fictional JSON case with 100,000 entities and 1,000,000 links; 440,882,408 bytes; SHA-256 `44bfbfae2ee9dedb765e30c73f575f41f08b3c15bfcab74fb183d51768f365ed`. The fixture was read through a temporary symbolic link and was not modified.
 - **Measurement boundary:** headless desktop UI and CPU work. GPU, compositor, native window interaction, and physical frame pacing are not established by these results.
 
+The generated 440.9 MB fixture was removed from the temporary directory after testing to keep that workspace clean. Reproduction requires supplying the same deterministic bytes at the documented path and checking the digest above; the large generated case is not stored in Git.
+
 ## Reproduced issue and repair
 
 The File → Open case picker synchronously enumerated folders, checked each entry’s directory metadata, and called `is_file()` on the selected-path field during every frame. On a busy or network-mounted directory, those filesystem operations could block the UI before the asynchronous case loader even started.
