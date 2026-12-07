@@ -3296,6 +3296,24 @@ struct DelimitedImportInspection {
     record_count: usize,
 }
 
+type DelimitedImportPrepared =
+    Result<(usize, usize, usize, Vec<Entity>, Vec<Link>, Option<String>), (Option<u64>, String)>;
+
+struct DelimitedImportCompletion {
+    target_chart_id: Uuid,
+    target_case_path: String,
+    target_graph_revision: u64,
+    import_path: String,
+    import_into_new_chart: bool,
+    fit_imported_chart: bool,
+    adopt_imported_chart_title: bool,
+    remember_import_design_source: bool,
+    selected_import_spec: Option<Uuid>,
+    result: DelimitedImportPrepared,
+}
+
+type DelimitedImportWorker = Receiver<DelimitedImportCompletion>;
+
 type CaseLoadWorkerResult = (String, Result<(CaseFile, String, String), String>);
 type CaseOpenDirectoryResult = (PathBuf, Result<(Vec<(PathBuf, bool)>, bool), String>);
 
@@ -3398,6 +3416,9 @@ struct App {
     import_inspection_worker: Option<Receiver<Result<DelimitedImportInspection, String>>>,
     import_inspection_cancel: Option<Arc<AtomicBool>>,
     import_inspection_progress: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    delimited_import_worker: Option<DelimitedImportWorker>,
+    delimited_import_cancel: Option<Arc<AtomicBool>>,
+    delimited_import_progress: Option<Arc<AtomicUsize>>,
     background_imports_enabled: bool,
     interchange_import_worker:
         Option<Receiver<(Uuid, &'static str, Result<InterchangeImportPayload, String>)>>,
@@ -4158,6 +4179,9 @@ impl Default for App {
             import_inspection_worker: None,
             import_inspection_cancel: None,
             import_inspection_progress: None,
+            delimited_import_worker: None,
+            delimited_import_cancel: None,
+            delimited_import_progress: None,
             background_imports_enabled: true,
             interchange_import_worker: None,
             anx_import_worker: None,
@@ -4604,6 +4628,962 @@ fn demo_case() -> CaseFile {
         selection_sets: Vec::new(),
         saved_sql_searches: Vec::new(),
     }
+}
+
+fn process_delimited_import(
+    import_path: String,
+    mapping: ImportColumnMapping,
+    ingest_source_override: Option<String>,
+    import_into_new_chart: bool,
+    existing_entities: Vec<Entity>,
+    existing_links: Vec<Link>,
+    immutable_sources: HashSet<String>,
+    cancel: &AtomicBool,
+    progress: &AtomicUsize,
+) -> (
+    Result<(usize, usize, usize, Vec<Entity>, Vec<Link>, Option<String>), String>,
+    Option<u64>,
+) {
+    let mut current_import_row: Option<u64> = None;
+    let mut next_import_row = 2u64;
+    let result =
+        (|| -> Result<(usize, usize, usize, Vec<Entity>, Vec<Link>, Option<String>), String> {
+            let delimiter = detect_import_delimiter(Path::new(&import_path))?;
+            let mut reader = csv::ReaderBuilder::new()
+                .delimiter(delimiter)
+                .from_path(&import_path)
+                .map_err(|e| e.to_string())?;
+            let headers = reader
+                .headers()
+                .map_err(|e| e.to_string())?
+                .iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let headers = normalize_delimited_headers(headers);
+            validate_delimited_headers(headers.iter())?;
+            let chart_title_column = headers
+                .iter()
+                .position(|header| header.eq_ignore_ascii_case("chart_title"));
+            let mut imported_chart_title: Option<String> = None;
+            let mut conflicting_chart_titles = false;
+            let col = |field: &str, names: &[&str]| -> Result<Option<usize>, String> {
+                let selected = match field {
+                    "source" => &mapping.source,
+                    "target" => &mapping.target,
+                    "source_type" => &mapping.source_type,
+                    "target_type" => &mapping.target_type,
+                    "relationship" => &mapping.relationship,
+                    "date" => &mapping.date,
+                    "confidence" => &mapping.confidence,
+                    "direction" => &mapping.direction,
+                    "connection_id" => &mapping.connection_id,
+                    "notes" => &mapping.notes,
+                    "source_notes" => &mapping.source_notes,
+                    "source_reference" => &mapping.source_reference,
+                    "ingest_source" => &mapping.ingest_source,
+                    "record_type" => &mapping.record_type,
+                    "source_entity_id" => &mapping.source_entity_id,
+                    "target_entity_id" => &mapping.target_entity_id,
+                    "source_external_ids" => &mapping.source_external_ids,
+                    "target_external_ids" => &mapping.target_external_ids,
+                    "source_detail" => &mapping.source_detail,
+                    "target_detail" => &mapping.target_detail,
+                    "source_aliases" => &mapping.source_aliases,
+                    "target_aliases" => &mapping.target_aliases,
+                    "source_merged_records" => &mapping.source_merged_records,
+                    "target_merged_records" => &mapping.target_merged_records,
+                    "source_representation" => &mapping.source_representation,
+                    "target_representation" => &mapping.target_representation,
+                    "source_color" => &mapping.source_color,
+                    "target_color" => &mapping.target_color,
+                    "source_x" => &mapping.source_x,
+                    "source_y" => &mapping.source_y,
+                    "target_x" => &mapping.target_x,
+                    "target_y" => &mapping.target_y,
+                    "source_position_locked" => &mapping.source_position_locked,
+                    "target_position_locked" => &mapping.target_position_locked,
+                    _ => unreachable!("unknown import mapping field"),
+                };
+                if !selected.is_empty() {
+                    Ok(headers
+                        .iter()
+                        .position(|header| header.trim().eq_ignore_ascii_case(selected.trim())))
+                } else {
+                    let matches = headers
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, header)| {
+                            names
+                                .iter()
+                                .any(|name| header.trim().eq_ignore_ascii_case(name))
+                                .then_some(index)
+                        })
+                        .collect::<Vec<_>>();
+                    if matches.len() > 1 {
+                        return Err(format!(
+                            "CSV has ambiguous {field} columns: {}",
+                            matches
+                                .iter()
+                                .map(|index| headers[*index].trim())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
+                    Ok(matches.first().copied())
+                }
+            };
+            let record_type = col("record_type", &["record_type"])?;
+            let source_entity_id = col("source_entity_id", &["source_entity_id"])?;
+            let target_entity_id = col("target_entity_id", &["target_entity_id"])?;
+            let source_external_ids = col("source_external_ids", &["source_external_ids_json"])?;
+            let target_external_ids = col("target_external_ids", &["target_external_ids_json"])?;
+            let source = col("source", &["source", "from", "entity_a"])?
+                .ok_or("CSV needs a source column")?;
+            let target = col("target", &["target", "to", "entity_b"])?;
+            if target.is_none() && record_type.is_none() {
+                return Err("CSV needs a target column unless it contains record_type".into());
+            }
+            let rel = col("relationship", &["relationship", "link", "type"])?;
+            let date = col("date", &["date", "datetime"])?;
+            let confidence = col("confidence", &["confidence"])?;
+            let source_type = col(
+                "source_type",
+                &["source_type", "from_type", "entity_a_type"],
+            )?;
+            let target_type = col("target_type", &["target_type", "to_type", "entity_b_type"])?;
+            let source_detail = col("source_detail", &["source_detail_json"])?;
+            let target_detail = col("target_detail", &["target_detail_json"])?;
+            let source_aliases = col("source_aliases", &["source_aliases_json"])?;
+            let target_aliases = col("target_aliases", &["target_aliases_json"])?;
+            let source_merged_records =
+                col("source_merged_records", &["source_merged_records_json"])?;
+            let target_merged_records =
+                col("target_merged_records", &["target_merged_records_json"])?;
+            let source_representation = col("source_representation", &["source_representation"])?;
+            let target_representation = col("target_representation", &["target_representation"])?;
+            let source_color = col("source_color", &["source_color"])?;
+            let target_color = col("target_color", &["target_color"])?;
+            let source_x = col("source_x", &["source_x"])?;
+            let source_y = col("source_y", &["source_y"])?;
+            let target_x = col("target_x", &["target_x"])?;
+            let target_y = col("target_y", &["target_y"])?;
+            let source_position_locked =
+                col("source_position_locked", &["source_position_locked"])?;
+            let target_position_locked =
+                col("target_position_locked", &["target_position_locked"])?;
+            let direction = col("direction", &["directed", "direction"])?;
+            let notes = col("notes", &["notes", "description"])?;
+            let source_notes = col("source_notes", &["source_notes"])?;
+            let source_reference = col(
+                "source_reference",
+                &["source_reference", "evidence", "reference", "source_id"],
+            )?;
+            let connection_id = col(
+                "connection_id",
+                &[
+                    "connection_id",
+                    "link_id",
+                    "relationship_id",
+                    "record_id",
+                    "id",
+                ],
+            )?;
+            let ingest_source = col("ingest_source", &["ingest_source"])?;
+            let mut attribute_columns: Vec<(bool, String, usize)> = headers
+                .iter()
+                .enumerate()
+                .filter_map(|(index, header)| {
+                    let lower = header.to_ascii_lowercase();
+                    [("source_attribute:", true), ("target_attribute:", false)]
+                        .into_iter()
+                        .find_map(|(prefix, is_source)| {
+                            lower
+                                .strip_prefix(prefix)
+                                .filter(|name| !name.trim().is_empty())
+                                .map(|_| {
+                                    (is_source, header[prefix.len()..].trim().to_string(), index)
+                                })
+                        })
+                })
+                .collect();
+            let mut connection_attribute_columns = Vec::new();
+            for (index, header) in headers.iter().enumerate() {
+                let header = header.trim();
+                let Some(prefix) = header.get(..21) else {
+                    continue;
+                };
+                if !prefix.eq_ignore_ascii_case("connection_attribute:") {
+                    continue;
+                }
+                let name = header.get(21..).unwrap_or_default().trim();
+                if name.is_empty() {
+                    return Err("CSV connection_attribute column needs a property name".into());
+                }
+                connection_attribute_columns.push((name.to_owned(), index));
+            }
+            connection_attribute_columns.sort_by(|left, right| {
+                left.0
+                    .to_ascii_lowercase()
+                    .cmp(&right.0.to_ascii_lowercase())
+            });
+            for pair in connection_attribute_columns.windows(2) {
+                if pair[0].0.eq_ignore_ascii_case(&pair[1].0) {
+                    return Err(format!(
+                        "CSV has duplicate connection attribute: {}",
+                        pair[0].0
+                    ));
+                }
+            }
+            for attribute in &mapping.connection_attributes {
+                if attribute.column.is_empty() && attribute.key.trim().is_empty() {
+                    continue;
+                }
+                if attribute.column.is_empty() || attribute.key.trim().is_empty() {
+                    return Err(
+                        "mapped connection properties need both a source column and a property name"
+                            .into(),
+                    );
+                }
+                let index = headers
+                    .iter()
+                    .position(|header| header.eq_ignore_ascii_case(&attribute.column))
+                    .ok_or_else(|| {
+                        format!(
+                            "mapped connection property column is missing: {}",
+                            attribute.column
+                        )
+                    })?;
+                let name = attribute.key.trim();
+                if connection_attribute_columns
+                    .iter()
+                    .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
+                {
+                    return Err(format!(
+                        "connection property is mapped more than once: {name}"
+                    ));
+                }
+                connection_attribute_columns.push((name.to_owned(), index));
+            }
+            connection_attribute_columns.sort_by(|left, right| {
+                left.0
+                    .to_ascii_lowercase()
+                    .cmp(&right.0.to_ascii_lowercase())
+            });
+            for attribute in &mapping.entity_attributes {
+                if attribute.column.is_empty() && attribute.key.trim().is_empty() {
+                    continue;
+                }
+                if attribute.column.is_empty() || attribute.key.trim().is_empty() {
+                    return Err(
+                        "mapped entity attributes need both a source column and a property name"
+                            .into(),
+                    );
+                }
+                let index = headers
+                    .iter()
+                    .position(|header| header.eq_ignore_ascii_case(&attribute.column))
+                    .ok_or_else(|| {
+                        format!(
+                            "mapped entity attribute column is missing: {}",
+                            attribute.column
+                        )
+                    })?;
+                if attribute_columns.iter().any(|(source_side, key, _)| {
+                    *source_side == attribute.source
+                        && key.eq_ignore_ascii_case(attribute.key.trim())
+                }) {
+                    return Err(format!(
+                        "entity attribute is mapped more than once: {}",
+                        attribute.key.trim()
+                    ));
+                }
+                attribute_columns.push((attribute.source, attribute.key.trim().to_owned(), index));
+            }
+            let mut row_filters = Vec::new();
+            for filter in &mapping.row_filters {
+                if filter.column.is_empty() && filter.value.is_empty() {
+                    continue;
+                }
+                if filter.column.is_empty() {
+                    return Err("row filters need a column".into());
+                }
+                let index = headers
+                    .iter()
+                    .position(|header| header.eq_ignore_ascii_case(&filter.column))
+                    .ok_or_else(|| format!("row filter column is missing: {}", filter.column))?;
+                row_filters.push((index, filter.operator, filter.value.clone()));
+            }
+            let value_transforms = compile_import_value_transforms(
+                headers.iter().map(String::as_str),
+                &mapping.value_transforms,
+            )?;
+            let mut created = 0;
+            let mut updated = 0;
+            let mut skipped = 0;
+            let mut imported_ids: HashMap<(Option<String>, String), u64> = HashMap::new();
+            let mut imported_natural_keys: HashMap<(Option<String>, String), u64> = HashMap::new();
+            let mut imported_entity_values: HashMap<(Uuid, String), (String, u64)> = HashMap::new();
+            let mut imported_external_ids: HashMap<Uuid, HashMap<String, String>> = HashMap::new();
+            let mut imported_external_id_rows: HashMap<(Uuid, String), u64> = HashMap::new();
+            let mut entities = if import_into_new_chart {
+                Vec::new()
+            } else {
+                existing_entities
+            };
+            let mut entity_index = EntityIndex::new(&entities);
+            let mut links = if import_into_new_chart {
+                Vec::new()
+            } else {
+                existing_links
+            };
+            let mut links_by_id: HashMap<(Option<String>, String), Vec<usize>> = HashMap::new();
+            let mut links_by_natural_key: HashMap<(String, String), Vec<usize>> = HashMap::new();
+            for (index, link) in links.iter().enumerate() {
+                if !link.connection_id.is_empty() {
+                    links_by_id
+                        .entry((link.ingest_source.clone(), link.connection_id.clone()))
+                        .or_default()
+                        .push(index);
+                } else if let Some(ingest_source) = &link.ingest_source {
+                    links_by_natural_key
+                        .entry(indexed_link_natural_key(
+                            ingest_source,
+                            link.from,
+                            link.to,
+                            &link.label,
+                            link.directed,
+                        ))
+                        .or_default()
+                        .push(index);
+                }
+            }
+            for record in reader.records() {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("import cancelled by analyst".into());
+                }
+                if next_import_row % 1_000 == 0 {
+                    progress.store(next_import_row as usize, Ordering::Relaxed);
+                }
+                let row = match record {
+                    Ok(row) => row,
+                    Err(error) => {
+                        let line = error
+                            .position()
+                            .map(|position| position.line())
+                            .unwrap_or(next_import_row);
+                        current_import_row = Some(line);
+                        return Err(error.to_string());
+                    }
+                };
+                current_import_row = Some(
+                    row.position()
+                        .map(|position| position.line())
+                        .unwrap_or(next_import_row),
+                );
+                next_import_row = current_import_row.unwrap_or(next_import_row) + 1;
+                let mut values: Vec<String> = row
+                    .iter()
+                    .map(|value| {
+                        if mapping.trim_whitespace {
+                            value.trim().to_owned()
+                        } else {
+                            value.to_owned()
+                        }
+                    })
+                    .collect();
+                apply_import_value_transforms(&mut values, &value_transforms)?;
+                let row = csv::StringRecord::from(values);
+                let included = row_filters.iter().all(|(index, operator, expected)| {
+                    import_filter_matches(row.get(*index).unwrap_or(""), *operator, expected)
+                });
+                if !included {
+                    skipped += 1;
+                    continue;
+                }
+                if let Some(index) = chart_title_column
+                    && let Some(title) = row
+                        .get(index)
+                        .map(str::trim)
+                        .filter(|title| !title.is_empty())
+                {
+                    if imported_chart_title
+                        .as_ref()
+                        .is_some_and(|existing| existing != title)
+                    {
+                        conflicting_chart_titles = true;
+                    } else {
+                        imported_chart_title.get_or_insert_with(|| title.to_owned());
+                    }
+                }
+                let row_type = record_type
+                    .and_then(|index| row.get(index))
+                    .unwrap_or("connection")
+                    .trim();
+                let entity_only = row_type.eq_ignore_ascii_case("entity");
+                if !entity_only
+                    && !row_type.is_empty()
+                    && !row_type.eq_ignore_ascii_case("connection")
+                {
+                    return Err(format!("CSV record_type is unsupported: {row_type}"));
+                }
+                let source_name = row.get(source).unwrap_or("");
+                let target_name = target.and_then(|index| row.get(index)).unwrap_or("");
+                let source_name = if mapping.trim_whitespace {
+                    source_name.trim()
+                } else {
+                    source_name
+                };
+                let target_name = if mapping.trim_whitespace {
+                    target_name.trim()
+                } else {
+                    target_name
+                };
+                if source_name.trim().is_empty() || (!entity_only && target_name.trim().is_empty())
+                {
+                    skipped += 1;
+                    continue;
+                }
+                let external_id = connection_id
+                    .and_then(|i| row.get(i))
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                let ingest_source = ingest_source
+                    .and_then(|i| row.get(i))
+                    .map(str::trim)
+                    .filter(|source| !source.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| ingest_source_override.clone());
+                if !external_id.is_empty() {
+                    let key = (ingest_source.clone(), external_id.clone());
+                    if let Some(first_row) = imported_ids.get(&key) {
+                        return Err(format!(
+                            "CSV rows {first_row} and {} contain duplicate connection_id: {external_id}",
+                            current_import_row.unwrap_or_default()
+                        ));
+                    }
+                    imported_ids.insert(key, current_import_row.unwrap_or_default());
+                }
+                let source_type_value = source_type.and_then(|i| row.get(i)).unwrap_or("").trim();
+                let target_type_value = target_type.and_then(|i| row.get(i)).unwrap_or("").trim();
+                let parse_entity_id =
+                    |column: Option<usize>, side: &str| -> Result<Option<Uuid>, String> {
+                        column
+                            .and_then(|index| row.get(index))
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(|value| {
+                                Uuid::parse_str(value).map_err(|error| {
+                                    format!("CSV {side}_entity_id is invalid: {error}")
+                                })
+                            })
+                            .transpose()
+                    };
+                let source_id = parse_entity_id(source_entity_id, "source")?;
+                let target_id = if entity_only {
+                    source_id
+                } else {
+                    parse_entity_id(target_entity_id, "target")?
+                };
+                let entity_count_before_row = entities.len();
+                let a = entity_index.find_or_add_entity_with_id(
+                    source_name,
+                    source_type_value,
+                    source_id,
+                    &mut entities,
+                )?;
+                // Entity-only imports (such as approved document handoffs) do
+                // not produce relationship rows. Include their record counts
+                // in the import summary so a successful import is not reported
+                // as "0 NEW" while hundreds of entities were added.
+                if entity_only {
+                    if entities.len() > entity_count_before_row {
+                        created += 1;
+                    } else {
+                        updated += 1;
+                    }
+                }
+                let b = if entity_only {
+                    a
+                } else {
+                    entity_index.find_or_add_entity_with_id(
+                        target_name,
+                        target_type_value,
+                        target_id,
+                        &mut entities,
+                    )?
+                };
+                for (entity_id, is_source) in [(a, true), (b, false)] {
+                    let entity_position = entity_index.by_id[&entity_id];
+                    let entity_name = entities[entity_position].name.clone();
+                    let external_ids_column = if is_source {
+                        source_external_ids
+                    } else {
+                        target_external_ids
+                    };
+                    if let Some(index) = external_ids_column {
+                        let encoded = row.get(index).unwrap_or("");
+                        if !encoded.is_empty() {
+                            let external_ids = serde_json::from_str::<Vec<(String, String)>>(encoded)
+                                .map_err(|error| format!("CSV has invalid {}_external_ids_json for {entity_name}: {error}", if is_source { "source" } else { "target" }))?;
+                            let mut normalized = Vec::new();
+                            for (source, external_id) in external_ids {
+                                let source = source.trim().to_owned();
+                                let external_id = external_id.trim().to_owned();
+                                if source.is_empty() || external_id.is_empty() {
+                                    return Err(format!(
+                                        "CSV has an empty {} external identity for {entity_name}",
+                                        if is_source { "source" } else { "target" }
+                                    ));
+                                }
+                                if !normalized.contains(&(source.clone(), external_id.clone())) {
+                                    normalized.push((source, external_id));
+                                }
+                            }
+                            let imported_by_source =
+                                imported_external_ids.entry(entity_id).or_default();
+                            for (source, external_id) in normalized {
+                                if let Some(previous) = imported_by_source.get(&source)
+                                    && previous != &external_id
+                                {
+                                    let first_row = imported_external_id_rows
+                                        .get(&(entity_id, source.clone()))
+                                        .copied()
+                                        .unwrap_or_default();
+                                    return Err(format!(
+                                        "CSV rows {first_row} and {} have conflicting external identities for {entity_name} · {source}: {previous} / {external_id}",
+                                        current_import_row.unwrap_or_default()
+                                    ));
+                                }
+                                if !imported_by_source.contains_key(&source) {
+                                    imported_external_id_rows.insert(
+                                        (entity_id, source.clone()),
+                                        current_import_row.unwrap_or_default(),
+                                    );
+                                    imported_by_source.insert(source, external_id);
+                                }
+                            }
+                            let mut merged: Vec<(String, String)> = entities[entity_position]
+                                .external_ids
+                                .iter()
+                                .filter(|(source, _)| !imported_by_source.contains_key(source))
+                                .cloned()
+                                .collect();
+                            merged.extend(imported_by_source.iter().map(
+                                |(source, external_id)| (source.clone(), external_id.clone()),
+                            ));
+                            merged.sort();
+                            entities[entity_position].external_ids = merged;
+                        }
+                    }
+                    let color_column = if is_source {
+                        source_color
+                    } else {
+                        target_color
+                    };
+                    if let Some(index) = color_column {
+                        let value = row.get(index).unwrap_or("").trim();
+                        if !value.is_empty() {
+                            let color = parse_entity_color(value).map_err(|error| {
+                                format!(
+                                    "CSV has invalid {}_color for {entity_name}: {error}",
+                                    if is_source { "source" } else { "target" }
+                                )
+                            })?;
+                            let canonical_color =
+                                format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]);
+                            record_imported_entity_value(
+                                &mut imported_entity_values,
+                                entity_id,
+                                "color",
+                                &canonical_color,
+                                &entity_name,
+                                current_import_row.unwrap_or_default(),
+                            )?;
+                            entities[entity_position].color = color;
+                        }
+                    }
+                    let representation_column = if is_source {
+                        source_representation
+                    } else {
+                        target_representation
+                    };
+                    if let Some(index) = representation_column {
+                        let value = row.get(index).unwrap_or("").trim();
+                        if !value.is_empty() {
+                            let representation = EntityRepresentation::parse(value).ok_or_else(|| {
+                                format!(
+                                    "CSV has unsupported {}_representation for {entity_name}: {value}",
+                                    if is_source { "source" } else { "target" }
+                                )
+                            })?;
+                            record_imported_entity_value(
+                                &mut imported_entity_values,
+                                entity_id,
+                                "representation",
+                                representation.label(),
+                                &entity_name,
+                                current_import_row.unwrap_or_default(),
+                            )?;
+                            entities[entity_position].representation = representation;
+                        }
+                    }
+                    for (column, key) in [
+                        (if is_source { source_x } else { target_x }, "x"),
+                        (if is_source { source_y } else { target_y }, "y"),
+                    ] {
+                        if let Some(index) = column {
+                            let value = row.get(index).unwrap_or("").trim();
+                            if !value.is_empty() {
+                                let position = parse_entity_position(value).map_err(|error| {
+                                    format!(
+                                        "CSV has invalid {}_{key} for {entity_name}: {error}",
+                                        if is_source { "source" } else { "target" }
+                                    )
+                                })?;
+                                let canonical_position = position.to_string();
+                                record_imported_entity_value(
+                                    &mut imported_entity_values,
+                                    entity_id,
+                                    key,
+                                    &canonical_position,
+                                    &entity_name,
+                                    current_import_row.unwrap_or_default(),
+                                )?;
+                                match key {
+                                    "x" => entities[entity_position].x = position,
+                                    _ => entities[entity_position].y = position,
+                                }
+                            }
+                        }
+                    }
+                    let lock_column = if is_source {
+                        source_position_locked
+                    } else {
+                        target_position_locked
+                    };
+                    if let Some(index) = lock_column {
+                        let value = row.get(index).unwrap_or("").trim();
+                        if !value.is_empty() {
+                            let locked = parse_import_bool(value).map_err(|error| {
+                                format!(
+                                    "CSV has invalid {}_position_locked for {entity_name}: {error}",
+                                    if is_source { "source" } else { "target" }
+                                )
+                            })?;
+                            record_imported_entity_value(
+                                &mut imported_entity_values,
+                                entity_id,
+                                "position_locked",
+                                if locked { "true" } else { "false" },
+                                &entity_name,
+                                current_import_row.unwrap_or_default(),
+                            )?;
+                            entities[entity_position].position_locked = locked;
+                        }
+                    }
+                    let detail_column = if is_source {
+                        source_detail
+                    } else {
+                        target_detail
+                    };
+                    if let Some(index) = detail_column {
+                        let encoded = row.get(index).unwrap_or("");
+                        if !encoded.is_empty() {
+                            let detail =
+                                serde_json::from_str::<String>(encoded).map_err(|error| {
+                                    format!(
+                                        "CSV has invalid {}_detail_json for {entity_name}: {error}",
+                                        if is_source { "source" } else { "target" }
+                                    )
+                                })?;
+                            record_imported_entity_value(
+                                &mut imported_entity_values,
+                                entity_id,
+                                "detail",
+                                &detail,
+                                &entity_name,
+                                current_import_row.unwrap_or_default(),
+                            )?;
+                            entities[entity_position].detail = detail;
+                        }
+                    }
+                    let aliases_column = if is_source {
+                        source_aliases
+                    } else {
+                        target_aliases
+                    };
+                    if let Some(index) = aliases_column {
+                        let encoded = row.get(index).unwrap_or("");
+                        if !encoded.is_empty() {
+                            let aliases = serde_json::from_str::<Vec<String>>(encoded).map_err(|error| {
+                                format!("CSV has invalid {}_aliases_json for {entity_name}: {error}", if is_source {"source"} else {"target"})
+                            })?;
+                            let canonical_aliases = serde_json::to_string(&aliases)
+                                .map_err(|error| error.to_string())?;
+                            record_imported_entity_value(
+                                &mut imported_entity_values,
+                                entity_id,
+                                "aliases",
+                                &canonical_aliases,
+                                &entity_name,
+                                current_import_row.unwrap_or_default(),
+                            )?;
+                            entities[entity_position].aliases = aliases;
+                            entity_index.refresh_aliases(entity_id, &entities);
+                        }
+                    }
+                    let merged_records_column = if is_source {
+                        source_merged_records
+                    } else {
+                        target_merged_records
+                    };
+                    if let Some(index) = merged_records_column {
+                        let encoded = row.get(index).unwrap_or("").trim();
+                        if !encoded.is_empty() {
+                            let merged_records = serde_json::from_str::<Vec<MergedEntityRecord>>(
+                                encoded,
+                            )
+                            .map_err(|error| {
+                                format!(
+                                    "CSV has invalid {}_merged_records_json for {entity_name}: {error}",
+                                    if is_source { "source" } else { "target" }
+                                )
+                            })?;
+                            let canonical = serde_json::to_string(&merged_records)
+                                .map_err(|error| error.to_string())?;
+                            record_imported_merged_records(
+                                &mut imported_entity_values,
+                                entity_id,
+                                &canonical,
+                                &entity_name,
+                                current_import_row.unwrap_or_default(),
+                            )?;
+                            entities[entity_position].merged_records = merged_records;
+                        }
+                    }
+                    for (attribute_is_source, name, index) in &attribute_columns {
+                        if *attribute_is_source != is_source {
+                            continue;
+                        }
+                        let value = row.get(*index).unwrap_or("").trim();
+                        if value.is_empty() {
+                            continue;
+                        }
+                        record_imported_entity_value(
+                            &mut imported_entity_values,
+                            entity_id,
+                            &format!("attribute:{name}"),
+                            value,
+                            &entity_name,
+                            current_import_row.unwrap_or_default(),
+                        )?;
+                        let entity = &mut entities[entity_position];
+                        set_entity_base_attribute(entity, name, value);
+                    }
+                }
+                if entity_only {
+                    continue;
+                }
+                let confidence_value = confidence.and_then(|i| row.get(i)).unwrap_or("").trim();
+                let confidence = if confidence_value.is_empty() {
+                    2
+                } else {
+                    confidence_value
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|value| (1..=3).contains(value))
+                        .ok_or_else(|| {
+                            format!(
+                                "CSV confidence must be an integer from 1 to 3, got: {confidence_value}"
+                            )
+                        })?
+                };
+                let direction_value = direction
+                    .and_then(|i| row.get(i))
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let directed = match direction_value.as_str() {
+                    "" | "true" | "1" | "yes" | "directed" | "→" => true,
+                    "false" | "0" | "no" | "undirected" | "↔" => false,
+                    value => return Err(format!("CSV direction has unsupported value: {value}")),
+                };
+                let relationship = rel
+                    .and_then(|i| row.get(i))
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or("ASSOCIATED WITH");
+                let natural_key = connection_refresh_key("", a, b, relationship, directed);
+                if external_id.is_empty() && ingest_source.is_some() {
+                    let key = (ingest_source.clone(), natural_key.clone());
+                    if let Some(first_row) = imported_natural_keys.get(&key) {
+                        return Err(format!(
+                            "CSV rows {first_row} and {} contain an ambiguous duplicate connection without connection_id: {} — {} — {}",
+                            current_import_row.unwrap_or_default(),
+                            source_name,
+                            relationship,
+                            target_name
+                        ));
+                    }
+                    imported_natural_keys.insert(key, current_import_row.unwrap_or_default());
+                }
+                let mut imported = Link {
+                    from: a,
+                    to: b,
+                    connection_id: external_id.clone(),
+                    label: relationship.into(),
+                    date: date.and_then(|i| row.get(i)).unwrap_or("").into(),
+                    confidence,
+                    directed,
+                    notes: notes.and_then(|i| row.get(i)).unwrap_or("").into(),
+                    source_notes: source_notes.and_then(|i| row.get(i)).unwrap_or("").into(),
+                    source_reference: source_reference
+                        .and_then(|i| row.get(i))
+                        .unwrap_or("")
+                        .into(),
+                    ingest_source: ingest_source.clone(),
+                    attributes: Vec::new(),
+                };
+                let existing: Vec<usize> = if !external_id.is_empty() {
+                    links_by_id
+                        .get(&(ingest_source.clone(), external_id.clone()))
+                        .cloned()
+                        .unwrap_or_default()
+                } else if let Some(source_key) = &ingest_source {
+                    links_by_natural_key
+                        .get(&indexed_link_natural_key(
+                            source_key,
+                            a,
+                            b,
+                            relationship,
+                            directed,
+                        ))
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                if let [index] = existing.as_slice() {
+                    imported.attributes = links[*index].attributes.clone();
+                }
+                for (name, column_index) in &connection_attribute_columns {
+                    let value = row.get(*column_index).unwrap_or("").trim();
+                    if value.is_empty() {
+                        continue;
+                    }
+                    if let Some((_, existing_value)) = imported
+                        .attributes
+                        .iter_mut()
+                        .find(|(existing_name, _)| existing_name.eq_ignore_ascii_case(name))
+                    {
+                        *existing_value = value.to_owned();
+                    } else {
+                        imported.attributes.push((name.clone(), value.to_owned()));
+                    }
+                }
+                imported.attributes.sort_by(|left, right| {
+                    left.0
+                        .to_ascii_lowercase()
+                        .cmp(&right.0.to_ascii_lowercase())
+                });
+                validate_connection_attributes(&imported.attributes)
+                    .map_err(|error| format!("CSV connection properties are invalid: {error}"))?;
+                if source_notes.is_none()
+                    && let [index] = existing.as_slice()
+                {
+                    imported.source_notes = links[*index].source_notes.clone();
+                }
+                if ingest_source
+                    .as_ref()
+                    .is_some_and(|source| immutable_sources.contains(source))
+                {
+                    match existing.as_slice() {
+                        [index] if !same_sql_connection(&links[*index], &imported) => {
+                            return Err(format!(
+                                "CSV cannot modify SQL-owned connection from {external_id_or_key}; ingest the change from SQLite",
+                                external_id_or_key = if external_id.is_empty() {
+                                    format!(
+                                        "natural key {} — {} — {}",
+                                        source_name, relationship, target_name
+                                    )
+                                } else {
+                                    format!("connection_id {external_id}")
+                                }
+                            ));
+                        }
+                        [] => {
+                            return Err(format!(
+                                "CSV contains a new SQL-owned connection from {source}; ingest it from SQLite"
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                match existing.as_slice() {
+                    [index] => {
+                        links[*index] = imported;
+                        index_imported_link(
+                            &mut links_by_id,
+                            &mut links_by_natural_key,
+                            *index,
+                            &links[*index],
+                        );
+                        updated += 1;
+                    }
+                    [] => {
+                        links.push(imported);
+                        let index = links.len() - 1;
+                        index_imported_link(
+                            &mut links_by_id,
+                            &mut links_by_natural_key,
+                            index,
+                            &links[index],
+                        );
+                        created += 1;
+                    }
+                    _ => {
+                        return Err(if external_id.is_empty() {
+                            format!(
+                                "case contains multiple provenance-matched natural-key connections: {} — {} — {}",
+                                source_name, relationship, target_name
+                            )
+                        } else {
+                            format!(
+                                "case contains multiple connections with connection_id: {external_id}"
+                            )
+                        });
+                    }
+                }
+            }
+            current_import_row = None;
+            let mut imported_entity_identities = HashMap::<(String, String), Uuid>::new();
+            for entity in &entities {
+                for identity in &entity.external_ids {
+                    if let Some(previous) =
+                        imported_entity_identities.insert(identity.clone(), entity.id)
+                        && previous != entity.id
+                    {
+                        return Err(format!(
+                            "CSV assigns source entity identity {} to multiple chart entities",
+                            identity.1
+                        ));
+                    }
+                }
+            }
+            Ok((
+                created,
+                updated,
+                skipped,
+                entities,
+                links,
+                (!conflicting_chart_titles)
+                    .then_some(imported_chart_title)
+                    .flatten(),
+            ))
+        })();
+    (result, current_import_row)
 }
 
 impl App {
@@ -7945,6 +8925,9 @@ impl App {
             import_inspection_worker: None,
             import_inspection_cancel: None,
             import_inspection_progress: None,
+            delimited_import_worker: None,
+            delimited_import_cancel: None,
+            delimited_import_progress: None,
             background_imports_enabled: false,
             interchange_import_worker: None,
             anx_import_worker: None,
@@ -8900,7 +9883,10 @@ impl App {
         let previous_source = self
             .import_ingest_source_override
             .replace("trans-release".into());
+        let background_imports_enabled =
+            std::mem::replace(&mut self.background_imports_enabled, false);
         self.import_delimited();
+        self.background_imports_enabled = background_imports_enabled;
         self.import_into_new_chart = previous_new_chart;
         self.import_path = previous_path;
         self.import_column_mapping = previous_mapping;
@@ -8988,7 +9974,10 @@ impl App {
         if source_format == "ANX" {
             self.import_column_mapping.trim_whitespace = false;
         }
+        let background_imports_enabled =
+            std::mem::replace(&mut self.background_imports_enabled, false);
         self.import_delimited();
+        self.background_imports_enabled = background_imports_enabled;
         self.import_path = original_path;
         self.import_column_mapping = original_mapping;
         let import_status = std::mem::take(&mut self.status);
@@ -9090,6 +10079,7 @@ impl App {
 
     fn reinspect_import_design_last_source(&mut self, id: Uuid) {
         if self.import_inspection_worker.is_some()
+            || self.delimited_import_worker.is_some()
             || self.interchange_import_worker.is_some()
             || self.anx_import_worker.is_some()
             || self.xslt_import_worker.is_some()
@@ -9350,6 +10340,9 @@ impl App {
     }
 
     fn import_delimited(&mut self) {
+        if self.delimited_import_worker.is_some() {
+            return;
+        }
         let import_path = self.import_path.clone();
         let mapping = self.import_column_mapping.clone();
         let ingest_source_override = self.import_ingest_source_override.clone();
@@ -9361,942 +10354,112 @@ impl App {
             || (self.case.entities.is_empty()
                 && self.case.links.is_empty()
                 && is_generated_chart_title(&self.case.active_chart_title));
-        let mut current_import_row: Option<u64> = None;
-        let mut next_import_row = 2u64;
-        let result = (|| -> Result<(usize, usize, usize, Vec<Entity>, Vec<Link>, Option<String>), String> {
-            let delimiter = detect_import_delimiter(Path::new(&import_path))?;
-            let mut reader = csv::ReaderBuilder::new()
-                .delimiter(delimiter)
-                .from_path(&import_path)
-                .map_err(|e| e.to_string())?;
-            let headers = reader
-                .headers()
-                .map_err(|e| e.to_string())?
-                .iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            let headers = normalize_delimited_headers(headers);
-            validate_delimited_headers(headers.iter())?;
-            let chart_title_column = headers
-                .iter()
-                .position(|header| header.eq_ignore_ascii_case("chart_title"));
-            let mut imported_chart_title: Option<String> = None;
-            let mut conflicting_chart_titles = false;
-            let col = |field: &str, names: &[&str]| -> Result<Option<usize>, String> {
-                let selected = match field {
-                    "source" => &mapping.source,
-                    "target" => &mapping.target,
-                    "source_type" => &mapping.source_type,
-                    "target_type" => &mapping.target_type,
-                    "relationship" => &mapping.relationship,
-                    "date" => &mapping.date,
-                    "confidence" => &mapping.confidence,
-                    "direction" => &mapping.direction,
-                    "connection_id" => &mapping.connection_id,
-                    "notes" => &mapping.notes,
-                    "source_notes" => &mapping.source_notes,
-                    "source_reference" => &mapping.source_reference,
-                    "ingest_source" => &mapping.ingest_source,
-                    "record_type" => &mapping.record_type,
-                    "source_entity_id" => &mapping.source_entity_id,
-                    "target_entity_id" => &mapping.target_entity_id,
-                    "source_external_ids" => &mapping.source_external_ids,
-                    "target_external_ids" => &mapping.target_external_ids,
-                    "source_detail" => &mapping.source_detail,
-                    "target_detail" => &mapping.target_detail,
-                    "source_aliases" => &mapping.source_aliases,
-                    "target_aliases" => &mapping.target_aliases,
-                    "source_merged_records" => &mapping.source_merged_records,
-                    "target_merged_records" => &mapping.target_merged_records,
-                    "source_representation" => &mapping.source_representation,
-                    "target_representation" => &mapping.target_representation,
-                    "source_color" => &mapping.source_color,
-                    "target_color" => &mapping.target_color,
-                    "source_x" => &mapping.source_x,
-                    "source_y" => &mapping.source_y,
-                    "target_x" => &mapping.target_x,
-                    "target_y" => &mapping.target_y,
-                    "source_position_locked" => &mapping.source_position_locked,
-                    "target_position_locked" => &mapping.target_position_locked,
-                    _ => unreachable!("unknown import mapping field"),
-                };
-                if !selected.is_empty() {
-                    Ok(headers
-                        .iter()
-                        .position(|header| header.trim().eq_ignore_ascii_case(selected.trim())))
-                } else {
-                    let matches = headers
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, header)| {
-                            names
-                                .iter()
-                                .any(|name| header.trim().eq_ignore_ascii_case(name))
-                                .then_some(index)
-                        })
-                        .collect::<Vec<_>>();
-                    if matches.len() > 1 {
-                        return Err(format!(
-                            "CSV has ambiguous {field} columns: {}",
-                            matches
-                                .iter()
-                                .map(|index| headers[*index].trim())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ));
-                    }
-                    Ok(matches.first().copied())
-                }
-            };
-            let record_type = col("record_type", &["record_type"])?;
-            let source_entity_id = col("source_entity_id", &["source_entity_id"])?;
-            let target_entity_id = col("target_entity_id", &["target_entity_id"])?;
-            let source_external_ids = col("source_external_ids", &["source_external_ids_json"])?;
-            let target_external_ids = col("target_external_ids", &["target_external_ids_json"])?;
-            let source = col("source", &["source", "from", "entity_a"])?
-                .ok_or("CSV needs a source column")?;
-            let target = col("target", &["target", "to", "entity_b"])?;
-            if target.is_none() && record_type.is_none() {
-                return Err("CSV needs a target column unless it contains record_type".into());
-            }
-            let rel = col("relationship", &["relationship", "link", "type"])?;
-            let date = col("date", &["date", "datetime"])?;
-            let confidence = col("confidence", &["confidence"])?;
-            let source_type = col(
-                "source_type",
-                &["source_type", "from_type", "entity_a_type"],
-            )?;
-            let target_type = col("target_type", &["target_type", "to_type", "entity_b_type"])?;
-            let source_detail = col("source_detail", &["source_detail_json"])?;
-            let target_detail = col("target_detail", &["target_detail_json"])?;
-            let source_aliases = col("source_aliases", &["source_aliases_json"])?;
-            let target_aliases = col("target_aliases", &["target_aliases_json"])?;
-            let source_merged_records =
-                col("source_merged_records", &["source_merged_records_json"])?;
-            let target_merged_records =
-                col("target_merged_records", &["target_merged_records_json"])?;
-            let source_representation =
-                col("source_representation", &["source_representation"])?;
-            let target_representation =
-                col("target_representation", &["target_representation"])?;
-            let source_color = col("source_color", &["source_color"])?;
-            let target_color = col("target_color", &["target_color"])?;
-            let source_x = col("source_x", &["source_x"])?;
-            let source_y = col("source_y", &["source_y"])?;
-            let target_x = col("target_x", &["target_x"])?;
-            let target_y = col("target_y", &["target_y"])?;
-            let source_position_locked = col("source_position_locked", &["source_position_locked"])?;
-            let target_position_locked = col("target_position_locked", &["target_position_locked"])?;
-            let direction = col("direction", &["directed", "direction"])?;
-            let notes = col("notes", &["notes", "description"])?;
-            let source_notes = col("source_notes", &["source_notes"])?;
-            let source_reference = col(
-                "source_reference",
-                &["source_reference", "evidence", "reference", "source_id"],
-            )?;
-            let connection_id = col(
-                "connection_id",
-                &[
-                    "connection_id",
-                    "link_id",
-                    "relationship_id",
-                    "record_id",
-                    "id",
-                ],
-            )?;
-            let ingest_source = col("ingest_source", &["ingest_source"])?;
-            let mut attribute_columns: Vec<(bool, String, usize)> = headers
-                .iter()
-                .enumerate()
-                .filter_map(|(index, header)| {
-                    let lower = header.to_ascii_lowercase();
-                    [("source_attribute:", true), ("target_attribute:", false)]
-                        .into_iter()
-                        .find_map(|(prefix, is_source)| {
-                            lower
-                                .strip_prefix(prefix)
-                                .filter(|name| !name.trim().is_empty())
-                                .map(|_| {
-                                    (is_source, header[prefix.len()..].trim().to_string(), index)
-                                })
-                        })
-                })
-                .collect();
-            let mut connection_attribute_columns = Vec::new();
-            for (index, header) in headers.iter().enumerate() {
-                let header = header.trim();
-                let Some(prefix) = header.get(..21) else {
-                    continue;
-                };
-                if !prefix.eq_ignore_ascii_case("connection_attribute:") {
-                    continue;
-                }
-                let name = header.get(21..).unwrap_or_default().trim();
-                if name.is_empty() {
-                    return Err("CSV connection_attribute column needs a property name".into());
-                }
-                connection_attribute_columns.push((name.to_owned(), index));
-            }
-            connection_attribute_columns.sort_by(|left, right| {
-                left.0
-                    .to_ascii_lowercase()
-                    .cmp(&right.0.to_ascii_lowercase())
-            });
-            for pair in connection_attribute_columns.windows(2) {
-                if pair[0].0.eq_ignore_ascii_case(&pair[1].0) {
-                    return Err(format!(
-                        "CSV has duplicate connection attribute: {}",
-                        pair[0].0
-                    ));
-                }
-            }
-            for attribute in &mapping.connection_attributes {
-                if attribute.column.is_empty() && attribute.key.trim().is_empty() {
-                    continue;
-                }
-                if attribute.column.is_empty() || attribute.key.trim().is_empty() {
-                    return Err(
-                        "mapped connection properties need both a source column and a property name"
-                            .into(),
+        let target_chart_id = self.case.active_chart_id;
+        let target_case_path = self.case_path.clone();
+        let target_graph_revision = self.most_connected_graph_revision;
+        let existing_entities = if import_into_new_chart {
+            Vec::new()
+        } else {
+            self.case.entities.clone()
+        };
+        let existing_links = if import_into_new_chart {
+            Vec::new()
+        } else {
+            self.case.links.clone()
+        };
+        let immutable_sources = self
+            .case
+            .snapshots
+            .iter()
+            .map(|snapshot| snapshot.source_key.clone())
+            .collect();
+        let remember_import_design_source = self.remember_import_design_source;
+        let selected_import_spec = self.selected_import_spec;
+        self.remember_import_design_source = false;
+        if self.background_imports_enabled {
+            let (sender, receiver) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker_cancel = Arc::clone(&cancel);
+            let progress = Arc::new(AtomicUsize::new(0));
+            let worker_progress = Arc::clone(&progress);
+            let worker_path = import_path.clone();
+            let spawn_result = thread::Builder::new()
+                .name("arch-notebook-delimited-import".into())
+                .spawn(move || {
+                    let (prepared, row) = process_delimited_import(
+                        worker_path.clone(),
+                        mapping,
+                        ingest_source_override,
+                        import_into_new_chart,
+                        existing_entities,
+                        existing_links,
+                        immutable_sources,
+                        &worker_cancel,
+                        &worker_progress,
                     );
-                }
-                let index = headers
-                    .iter()
-                    .position(|header| header.eq_ignore_ascii_case(&attribute.column))
-                    .ok_or_else(|| {
-                        format!(
-                            "mapped connection property column is missing: {}",
-                            attribute.column
-                        )
-                    })?;
-                let name = attribute.key.trim();
-                if connection_attribute_columns
-                    .iter()
-                    .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
-                {
-                    return Err(format!(
-                        "connection property is mapped more than once: {name}"
-                    ));
-                }
-                connection_attribute_columns.push((name.to_owned(), index));
-            }
-            connection_attribute_columns.sort_by(|left, right| {
-                left.0
-                    .to_ascii_lowercase()
-                    .cmp(&right.0.to_ascii_lowercase())
-            });
-            for attribute in &mapping.entity_attributes {
-                if attribute.column.is_empty() && attribute.key.trim().is_empty() {
-                    continue;
-                }
-                if attribute.column.is_empty() || attribute.key.trim().is_empty() {
-                    return Err(
-                        "mapped entity attributes need both a source column and a property name"
-                            .into(),
-                    );
-                }
-                let index = headers
-                    .iter()
-                    .position(|header| header.eq_ignore_ascii_case(&attribute.column))
-                    .ok_or_else(|| {
-                        format!(
-                            "mapped entity attribute column is missing: {}",
-                            attribute.column
-                        )
-                    })?;
-                if attribute_columns.iter().any(|(source_side, key, _)| {
-                    *source_side == attribute.source
-                        && key.eq_ignore_ascii_case(attribute.key.trim())
-                }) {
-                    return Err(format!(
-                        "entity attribute is mapped more than once: {}",
-                        attribute.key.trim()
-                    ));
-                }
-                attribute_columns.push((attribute.source, attribute.key.trim().to_owned(), index));
-            }
-            let mut row_filters = Vec::new();
-            for filter in &mapping.row_filters {
-                if filter.column.is_empty() && filter.value.is_empty() {
-                    continue;
-                }
-                if filter.column.is_empty() {
-                    return Err("row filters need a column".into());
-                }
-                let index = headers
-                    .iter()
-                    .position(|header| header.eq_ignore_ascii_case(&filter.column))
-                    .ok_or_else(|| format!("row filter column is missing: {}", filter.column))?;
-                row_filters.push((index, filter.operator, filter.value.clone()));
-            }
-            let value_transforms = compile_import_value_transforms(
-                headers.iter().map(String::as_str),
-                &mapping.value_transforms,
-            )?;
-            let mut created = 0;
-            let mut updated = 0;
-            let mut skipped = 0;
-            let mut imported_ids: HashMap<(Option<String>, String), u64> = HashMap::new();
-            let mut imported_natural_keys: HashMap<(Option<String>, String), u64> = HashMap::new();
-            let mut imported_entity_values: HashMap<(Uuid, String), (String, u64)> = HashMap::new();
-            let mut imported_external_ids: HashMap<Uuid, HashMap<String, String>> = HashMap::new();
-            let mut imported_external_id_rows: HashMap<(Uuid, String), u64> = HashMap::new();
-            let immutable_sources: HashSet<String> = self
-                .case
-                .snapshots
-                .iter()
-                .map(|snapshot| snapshot.source_key.clone())
-                .collect();
-            let mut entities = if import_into_new_chart {
-                Vec::new()
-            } else {
-                self.case.entities.clone()
-            };
-            let mut entity_index = EntityIndex::new(&entities);
-            let mut links = if import_into_new_chart {
-                Vec::new()
-            } else {
-                self.case.links.clone()
-            };
-            let mut links_by_id: HashMap<(Option<String>, String), Vec<usize>> = HashMap::new();
-            let mut links_by_natural_key: HashMap<(String, String), Vec<usize>> = HashMap::new();
-            for (index, link) in links.iter().enumerate() {
-                if !link.connection_id.is_empty() {
-                    links_by_id
-                        .entry((link.ingest_source.clone(), link.connection_id.clone()))
-                        .or_default()
-                        .push(index);
-                } else if let Some(ingest_source) = &link.ingest_source {
-                    links_by_natural_key
-                        .entry(indexed_link_natural_key(
-                            ingest_source,
-                            link.from,
-                            link.to,
-                            &link.label,
-                            link.directed,
-                        ))
-                        .or_default()
-                        .push(index);
-                }
-            }
-            for record in reader.records() {
-                let row = match record {
-                    Ok(row) => row,
-                    Err(error) => {
-                        let line = error
-                            .position()
-                            .map(|position| position.line())
-                            .unwrap_or(next_import_row);
-                        current_import_row = Some(line);
-                        return Err(error.to_string());
-                    }
-                };
-                current_import_row = Some(
-                    row.position()
-                        .map(|position| position.line())
-                        .unwrap_or(next_import_row),
-                );
-                next_import_row = current_import_row.unwrap_or(next_import_row) + 1;
-                let mut values: Vec<String> = row
-                    .iter()
-                    .map(|value| {
-                        if mapping.trim_whitespace {
-                            value.trim().to_owned()
-                        } else {
-                            value.to_owned()
-                        }
-                    })
-                    .collect();
-                apply_import_value_transforms(&mut values, &value_transforms)?;
-                let row = csv::StringRecord::from(values);
-                let included = row_filters.iter().all(|(index, operator, expected)| {
-                    import_filter_matches(row.get(*index).unwrap_or(""), *operator, expected)
+                    let completion = DelimitedImportCompletion {
+                        target_chart_id,
+                        target_case_path,
+                        target_graph_revision,
+                        import_path: worker_path,
+                        import_into_new_chart,
+                        fit_imported_chart,
+                        adopt_imported_chart_title,
+                        remember_import_design_source,
+                        selected_import_spec,
+                        result: prepared.map_err(|error| (row, error)),
+                    };
+                    let _ = sender.send(completion);
                 });
-                if !included {
-                    skipped += 1;
-                    continue;
+            match spawn_result {
+                Ok(_) => {
+                    self.delimited_import_worker = Some(receiver);
+                    self.delimited_import_cancel = Some(cancel);
+                    self.delimited_import_progress = Some(progress);
+                    self.status = "IMPORT RUNNING · PREPARING CSV/TSV RECORDS".into();
                 }
-                if let Some(index) = chart_title_column
-                    && let Some(title) = row
-                        .get(index)
-                        .map(str::trim)
-                        .filter(|title| !title.is_empty())
-                {
-                    if imported_chart_title
-                        .as_ref()
-                        .is_some_and(|existing| existing != title)
-                    {
-                        conflicting_chart_titles = true;
-                    } else {
-                        imported_chart_title.get_or_insert_with(|| title.to_owned());
-                    }
-                }
-                let row_type = record_type
-                    .and_then(|index| row.get(index))
-                    .unwrap_or("connection")
-                    .trim();
-                let entity_only = row_type.eq_ignore_ascii_case("entity");
-                if !entity_only
-                    && !row_type.is_empty()
-                    && !row_type.eq_ignore_ascii_case("connection")
-                {
-                    return Err(format!("CSV record_type is unsupported: {row_type}"));
-                }
-                let source_name = row.get(source).unwrap_or("");
-                let target_name = target.and_then(|index| row.get(index)).unwrap_or("");
-                let source_name = if mapping.trim_whitespace {
-                    source_name.trim()
-                } else {
-                    source_name
-                };
-                let target_name = if mapping.trim_whitespace {
-                    target_name.trim()
-                } else {
-                    target_name
-                };
-                if source_name.trim().is_empty()
-                    || (!entity_only && target_name.trim().is_empty())
-                {
-                    skipped += 1;
-                    continue;
-                }
-                let external_id = connection_id
-                    .and_then(|i| row.get(i))
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
-                let ingest_source = ingest_source
-                    .and_then(|i| row.get(i))
-                    .map(str::trim)
-                    .filter(|source| !source.is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| ingest_source_override.clone());
-                if !external_id.is_empty() {
-                    let key = (ingest_source.clone(), external_id.clone());
-                    if let Some(first_row) = imported_ids.get(&key) {
-                        return Err(format!(
-                            "CSV rows {first_row} and {} contain duplicate connection_id: {external_id}",
-                            current_import_row.unwrap_or_default()
-                        ));
-                    }
-                    imported_ids.insert(key, current_import_row.unwrap_or_default());
-                }
-                let source_type_value = source_type.and_then(|i| row.get(i)).unwrap_or("").trim();
-                let target_type_value = target_type.and_then(|i| row.get(i)).unwrap_or("").trim();
-                let parse_entity_id =
-                    |column: Option<usize>, side: &str| -> Result<Option<Uuid>, String> {
-                        column
-                            .and_then(|index| row.get(index))
-                            .map(str::trim)
-                            .filter(|value| !value.is_empty())
-                            .map(|value| {
-                                Uuid::parse_str(value).map_err(|error| {
-                                    format!("CSV {side}_entity_id is invalid: {error}")
-                                })
-                            })
-                            .transpose()
-                    };
-                let source_id = parse_entity_id(source_entity_id, "source")?;
-                let target_id = if entity_only {
-                    source_id
-                } else {
-                    parse_entity_id(target_entity_id, "target")?
-                };
-                let entity_count_before_row = entities.len();
-                let a = entity_index.find_or_add_entity_with_id(
-                    source_name,
-                    source_type_value,
-                    source_id,
-                    &mut entities,
-                )?;
-                // Entity-only imports (such as approved document handoffs) do
-                // not produce relationship rows. Include their record counts
-                // in the import summary so a successful import is not reported
-                // as "0 NEW" while hundreds of entities were added.
-                if entity_only {
-                    if entities.len() > entity_count_before_row {
-                        created += 1;
-                    } else {
-                        updated += 1;
-                    }
-                }
-                let b = if entity_only {
-                    a
-                } else {
-                    entity_index.find_or_add_entity_with_id(
-                        target_name,
-                        target_type_value,
-                        target_id,
-                        &mut entities,
-                    )?
-                };
-                for (entity_id, is_source) in [(a, true), (b, false)] {
-                    let entity_position = entity_index.by_id[&entity_id];
-                    let entity_name = entities[entity_position].name.clone();
-                    let external_ids_column = if is_source {
-                        source_external_ids
-                    } else {
-                        target_external_ids
-                    };
-                    if let Some(index) = external_ids_column {
-                        let encoded = row.get(index).unwrap_or("");
-                        if !encoded.is_empty() {
-                            let external_ids = serde_json::from_str::<Vec<(String, String)>>(encoded)
-                                .map_err(|error| format!("CSV has invalid {}_external_ids_json for {entity_name}: {error}", if is_source { "source" } else { "target" }))?;
-                            let mut normalized = Vec::new();
-                            for (source, external_id) in external_ids {
-                                let source = source.trim().to_owned();
-                                let external_id = external_id.trim().to_owned();
-                                if source.is_empty() || external_id.is_empty() {
-                                    return Err(format!(
-                                        "CSV has an empty {} external identity for {entity_name}",
-                                        if is_source { "source" } else { "target" }
-                                    ));
-                                }
-                                if !normalized.contains(&(source.clone(), external_id.clone())) {
-                                    normalized.push((source, external_id));
-                                }
-                            }
-                            let imported_by_source =
-                                imported_external_ids.entry(entity_id).or_default();
-                            for (source, external_id) in normalized {
-                                if let Some(previous) = imported_by_source.get(&source)
-                                    && previous != &external_id
-                                {
-                                    let first_row = imported_external_id_rows
-                                        .get(&(entity_id, source.clone()))
-                                        .copied()
-                                        .unwrap_or_default();
-                                    return Err(format!(
-                                        "CSV rows {first_row} and {} have conflicting external identities for {entity_name} · {source}: {previous} / {external_id}",
-                                        current_import_row.unwrap_or_default()
-                                    ));
-                                }
-                                if !imported_by_source.contains_key(&source) {
-                                    imported_external_id_rows.insert(
-                                        (entity_id, source.clone()),
-                                        current_import_row.unwrap_or_default(),
-                                    );
-                                    imported_by_source.insert(source, external_id);
-                                }
-                            }
-                            let mut merged: Vec<(String, String)> = entities[entity_position]
-                                .external_ids
-                                .iter()
-                                .filter(|(source, _)| !imported_by_source.contains_key(source))
-                                .cloned()
-                                .collect();
-                            merged.extend(imported_by_source.iter().map(
-                                |(source, external_id)| (source.clone(), external_id.clone()),
-                            ));
-                            merged.sort();
-                            entities[entity_position].external_ids = merged;
-                        }
-                    }
-                    let color_column = if is_source {
-                        source_color
-                    } else {
-                        target_color
-                    };
-                    if let Some(index) = color_column {
-                        let value = row.get(index).unwrap_or("").trim();
-                        if !value.is_empty() {
-                            let color = parse_entity_color(value).map_err(|error| {
-                                format!(
-                                    "CSV has invalid {}_color for {entity_name}: {error}",
-                                    if is_source { "source" } else { "target" }
-                                )
-                            })?;
-                            let canonical_color =
-                                format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]);
-                            record_imported_entity_value(
-                                &mut imported_entity_values,
-                                entity_id,
-                                "color",
-                                &canonical_color,
-                                &entity_name,
-                                current_import_row.unwrap_or_default(),
-                            )?;
-                            entities[entity_position].color = color;
-                        }
-                    }
-                    let representation_column = if is_source {
-                        source_representation
-                    } else {
-                        target_representation
-                    };
-                    if let Some(index) = representation_column {
-                        let value = row.get(index).unwrap_or("").trim();
-                        if !value.is_empty() {
-                            let representation = EntityRepresentation::parse(value).ok_or_else(|| {
-                                format!(
-                                    "CSV has unsupported {}_representation for {entity_name}: {value}",
-                                    if is_source { "source" } else { "target" }
-                                )
-                            })?;
-                            record_imported_entity_value(
-                                &mut imported_entity_values,
-                                entity_id,
-                                "representation",
-                                representation.label(),
-                                &entity_name,
-                                current_import_row.unwrap_or_default(),
-                            )?;
-                            entities[entity_position].representation = representation;
-                        }
-                    }
-                    for (column, key) in [
-                        (if is_source { source_x } else { target_x }, "x"),
-                        (if is_source { source_y } else { target_y }, "y"),
-                    ] {
-                        if let Some(index) = column {
-                            let value = row.get(index).unwrap_or("").trim();
-                            if !value.is_empty() {
-                                let position = parse_entity_position(value).map_err(|error| {
-                                    format!(
-                                        "CSV has invalid {}_{key} for {entity_name}: {error}",
-                                        if is_source { "source" } else { "target" }
-                                    )
-                                })?;
-                                let canonical_position = position.to_string();
-                                record_imported_entity_value(
-                                    &mut imported_entity_values,
-                                    entity_id,
-                                    key,
-                                    &canonical_position,
-                                    &entity_name,
-                                    current_import_row.unwrap_or_default(),
-                                )?;
-                                match key {
-                                    "x" => entities[entity_position].x = position,
-                                    _ => entities[entity_position].y = position,
-                                }
-                            }
-                        }
-                    }
-                    let lock_column = if is_source {
-                        source_position_locked
-                    } else {
-                        target_position_locked
-                    };
-                    if let Some(index) = lock_column {
-                        let value = row.get(index).unwrap_or("").trim();
-                        if !value.is_empty() {
-                            let locked = parse_import_bool(value).map_err(|error| {
-                                format!(
-                                    "CSV has invalid {}_position_locked for {entity_name}: {error}",
-                                    if is_source { "source" } else { "target" }
-                                )
-                            })?;
-                            record_imported_entity_value(
-                                &mut imported_entity_values,
-                                entity_id,
-                                "position_locked",
-                                if locked { "true" } else { "false" },
-                                &entity_name,
-                                current_import_row.unwrap_or_default(),
-                            )?;
-                            entities[entity_position].position_locked = locked;
-                        }
-                    }
-                    let detail_column = if is_source {
-                        source_detail
-                    } else {
-                        target_detail
-                    };
-                    if let Some(index) = detail_column {
-                        let encoded = row.get(index).unwrap_or("");
-                        if !encoded.is_empty() {
-                            let detail =
-                                serde_json::from_str::<String>(encoded).map_err(|error| {
-                                    format!(
-                                        "CSV has invalid {}_detail_json for {entity_name}: {error}",
-                                        if is_source { "source" } else { "target" }
-                                    )
-                                })?;
-                            record_imported_entity_value(
-                                &mut imported_entity_values,
-                                entity_id,
-                                "detail",
-                                &detail,
-                                &entity_name,
-                                current_import_row.unwrap_or_default(),
-                            )?;
-                            entities[entity_position].detail = detail;
-                        }
-                    }
-                    let aliases_column = if is_source {
-                        source_aliases
-                    } else {
-                        target_aliases
-                    };
-                    if let Some(index) = aliases_column {
-                        let encoded = row.get(index).unwrap_or("");
-                        if !encoded.is_empty() {
-                            let aliases = serde_json::from_str::<Vec<String>>(encoded).map_err(|error| {
-                                format!("CSV has invalid {}_aliases_json for {entity_name}: {error}", if is_source {"source"} else {"target"})
-                            })?;
-                            let canonical_aliases = serde_json::to_string(&aliases)
-                                .map_err(|error| error.to_string())?;
-                            record_imported_entity_value(
-                                &mut imported_entity_values,
-                                entity_id,
-                                "aliases",
-                                &canonical_aliases,
-                                &entity_name,
-                                current_import_row.unwrap_or_default(),
-                            )?;
-                            entities[entity_position].aliases = aliases;
-                            entity_index.refresh_aliases(entity_id, &entities);
-                        }
-                    }
-                    let merged_records_column = if is_source {
-                        source_merged_records
-                    } else {
-                        target_merged_records
-                    };
-                    if let Some(index) = merged_records_column {
-                        let encoded = row.get(index).unwrap_or("").trim();
-                        if !encoded.is_empty() {
-                            let merged_records = serde_json::from_str::<Vec<MergedEntityRecord>>(
-                                encoded,
-                            )
-                            .map_err(|error| {
-                                format!(
-                                    "CSV has invalid {}_merged_records_json for {entity_name}: {error}",
-                                    if is_source { "source" } else { "target" }
-                                )
-                            })?;
-                            let canonical = serde_json::to_string(&merged_records)
-                                .map_err(|error| error.to_string())?;
-                            record_imported_merged_records(
-                                &mut imported_entity_values,
-                                entity_id,
-                                &canonical,
-                                &entity_name,
-                                current_import_row.unwrap_or_default(),
-                            )?;
-                            entities[entity_position].merged_records = merged_records;
-                        }
-                    }
-                    for (attribute_is_source, name, index) in &attribute_columns {
-                        if *attribute_is_source != is_source {
-                            continue;
-                        }
-                        let value = row.get(*index).unwrap_or("").trim();
-                        if value.is_empty() {
-                            continue;
-                        }
-                        record_imported_entity_value(
-                            &mut imported_entity_values,
-                            entity_id,
-                            &format!("attribute:{name}"),
-                            value,
-                            &entity_name,
-                            current_import_row.unwrap_or_default(),
-                        )?;
-                        let entity = &mut entities[entity_position];
-                        set_entity_base_attribute(entity, name, value);
-                    }
-                }
-                if entity_only {
-                    continue;
-                }
-                let confidence_value = confidence.and_then(|i| row.get(i)).unwrap_or("").trim();
-                let confidence = if confidence_value.is_empty() {
-                    2
-                } else {
-                    confidence_value
-                        .parse::<u8>()
-                        .ok()
-                        .filter(|value| (1..=3).contains(value))
-                        .ok_or_else(|| {
-                            format!(
-                                "CSV confidence must be an integer from 1 to 3, got: {confidence_value}"
-                            )
-                        })?
-                };
-                let direction_value = direction
-                    .and_then(|i| row.get(i))
-                    .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase();
-                let directed = match direction_value.as_str() {
-                    "" | "true" | "1" | "yes" | "directed" | "→" => true,
-                    "false" | "0" | "no" | "undirected" | "↔" => false,
-                    value => return Err(format!("CSV direction has unsupported value: {value}")),
-                };
-                let relationship = rel
-                    .and_then(|i| row.get(i))
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or("ASSOCIATED WITH");
-                let natural_key = connection_refresh_key("", a, b, relationship, directed);
-                if external_id.is_empty() && ingest_source.is_some() {
-                    let key = (ingest_source.clone(), natural_key.clone());
-                    if let Some(first_row) = imported_natural_keys.get(&key) {
-                        return Err(format!(
-                            "CSV rows {first_row} and {} contain an ambiguous duplicate connection without connection_id: {} — {} — {}",
-                            current_import_row.unwrap_or_default(), source_name, relationship, target_name
-                        ));
-                    }
-                    imported_natural_keys.insert(key, current_import_row.unwrap_or_default());
-                }
-                let mut imported = Link {
-                    from: a,
-                    to: b,
-                    connection_id: external_id.clone(),
-                    label: relationship.into(),
-                    date: date.and_then(|i| row.get(i)).unwrap_or("").into(),
-                    confidence,
-                    directed,
-                    notes: notes.and_then(|i| row.get(i)).unwrap_or("").into(),
-                    source_notes: source_notes.and_then(|i| row.get(i)).unwrap_or("").into(),
-                    source_reference: source_reference
-                        .and_then(|i| row.get(i))
-                        .unwrap_or("")
-                        .into(),
-                    ingest_source: ingest_source.clone(),
-                    attributes: Vec::new(),
-                };
-                let existing: Vec<usize> = if !external_id.is_empty() {
-                    links_by_id
-                        .get(&(ingest_source.clone(), external_id.clone()))
-                        .cloned()
-                        .unwrap_or_default()
-                } else if let Some(source_key) = &ingest_source {
-                    links_by_natural_key
-                        .get(&indexed_link_natural_key(
-                            source_key,
-                            a,
-                            b,
-                            relationship,
-                            directed,
-                        ))
-                        .into_iter()
-                        .flatten()
-                        .copied()
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                if let [index] = existing.as_slice() {
-                    imported.attributes = links[*index].attributes.clone();
-                }
-                for (name, column_index) in &connection_attribute_columns {
-                    let value = row.get(*column_index).unwrap_or("").trim();
-                    if value.is_empty() {
-                        continue;
-                    }
-                    if let Some((_, existing_value)) = imported
-                        .attributes
-                        .iter_mut()
-                        .find(|(existing_name, _)| existing_name.eq_ignore_ascii_case(name))
-                    {
-                        *existing_value = value.to_owned();
-                    } else {
-                        imported.attributes.push((name.clone(), value.to_owned()));
-                    }
-                }
-                imported.attributes.sort_by(|left, right| {
-                    left.0
-                        .to_ascii_lowercase()
-                        .cmp(&right.0.to_ascii_lowercase())
-                });
-                validate_connection_attributes(&imported.attributes)
-                    .map_err(|error| format!("CSV connection properties are invalid: {error}"))?;
-                if source_notes.is_none()
-                    && let [index] = existing.as_slice()
-                {
-                    imported.source_notes = links[*index].source_notes.clone();
-                }
-                if ingest_source
-                    .as_ref()
-                    .is_some_and(|source| immutable_sources.contains(source))
-                {
-                    match existing.as_slice() {
-                        [index] if !same_sql_connection(&links[*index], &imported) => {
-                            return Err(format!(
-                                "CSV cannot modify SQL-owned connection from {external_id_or_key}; ingest the change from SQLite",
-                                external_id_or_key = if external_id.is_empty() {
-                                    format!(
-                                        "natural key {} — {} — {}",
-                                        source_name, relationship, target_name
-                                    )
-                                } else {
-                                    format!("connection_id {external_id}")
-                                }
-                            ));
-                        }
-                        [] => {
-                            return Err(format!(
-                                "CSV contains a new SQL-owned connection from {source}; ingest it from SQLite"
-                            ));
-                        }
-                        _ => {}
-                    }
-                }
-                match existing.as_slice() {
-                    [index] => {
-                        links[*index] = imported;
-                        index_imported_link(
-                            &mut links_by_id,
-                            &mut links_by_natural_key,
-                            *index,
-                            &links[*index],
-                        );
-                        updated += 1;
-                    }
-                    [] => {
-                        links.push(imported);
-                        let index = links.len() - 1;
-                        index_imported_link(
-                            &mut links_by_id,
-                            &mut links_by_natural_key,
-                            index,
-                            &links[index],
-                        );
-                        created += 1;
-                    }
-                    _ => {
-                        return Err(if external_id.is_empty() {
-                            format!(
-                                "case contains multiple provenance-matched natural-key connections: {} — {} — {}",
-                                source_name, relationship, target_name
-                            )
-                        } else {
-                            format!(
-                                "case contains multiple connections with connection_id: {external_id}"
-                            )
-                        });
-                    }
+                Err(error) => {
+                    self.status = format!("IMPORT FAILED · could not start worker: {error}");
                 }
             }
-            current_import_row = None;
-            let mut imported_entity_identities = HashMap::<(String, String), Uuid>::new();
-            for entity in &entities {
-                for identity in &entity.external_ids {
-                    if let Some(previous) =
-                        imported_entity_identities.insert(identity.clone(), entity.id)
-                        && previous != entity.id
-                    {
-                        return Err(format!(
-                            "CSV assigns source entity identity {} to multiple chart entities",
-                            identity.1
-                        ));
-                    }
-                }
-            }
-            Ok((
-                created,
-                updated,
-                skipped,
-                entities,
-                links,
-                (!conflicting_chart_titles)
-                    .then_some(imported_chart_title)
-                    .flatten(),
-            ))
-        })();
+            return;
+        }
+        let (prepared, row) = process_delimited_import(
+            import_path.clone(),
+            mapping,
+            ingest_source_override,
+            import_into_new_chart,
+            existing_entities,
+            existing_links,
+            immutable_sources,
+            &AtomicBool::new(false),
+            &AtomicUsize::new(0),
+        );
+        self.complete_delimited_import(DelimitedImportCompletion {
+            target_chart_id,
+            target_case_path,
+            target_graph_revision,
+            import_path,
+            import_into_new_chart,
+            fit_imported_chart,
+            adopt_imported_chart_title,
+            remember_import_design_source,
+            selected_import_spec,
+            result: prepared.map_err(|error| (row, error)),
+        });
+    }
+
+    fn complete_delimited_import(&mut self, completion: DelimitedImportCompletion) {
+        let DelimitedImportCompletion {
+            import_path,
+            import_into_new_chart,
+            fit_imported_chart,
+            adopt_imported_chart_title,
+            remember_import_design_source,
+            selected_import_spec,
+            result,
+            ..
+        } = completion;
         self.status = match result {
             Ok((created, updated, skipped, entities, links, chart_title)) => {
                 self.delimited_import_counts = Some((created, updated, skipped));
@@ -10316,8 +10479,8 @@ impl App {
                 if adopt_imported_chart_title && let Some(chart_title) = chart_title {
                     self.case.active_chart_title = chart_title;
                 }
-                if self.remember_import_design_source
-                    && let Some(spec) = self.selected_import_spec.and_then(|id| {
+                if remember_import_design_source
+                    && let Some(spec) = selected_import_spec.and_then(|id| {
                         self.case
                             .import_specifications
                             .iter_mut()
@@ -10332,15 +10495,15 @@ impl App {
                 self.merge_candidate = None;
                 format!(
                     "{} IMPORT · {created} NEW · {updated} UPDATED · {skipped} SKIPPED",
-                    delimited_text_format(&self.import_path)
+                    delimited_text_format(&import_path)
                 )
             }
-            Err(error) => match current_import_row {
-                Some(line) => format!("IMPORT FAILED · CSV row {line} · {error}"),
-                None => format!("IMPORT FAILED · {error}"),
-            },
+            Err((_, error)) if error == "import cancelled by analyst" => {
+                "CSV/TSV IMPORT CANCELLED · CASE WAS NOT CHANGED".into()
+            }
+            Err((Some(line), error)) => format!("IMPORT FAILED · CSV row {line} · {error}"),
+            Err((None, error)) => format!("IMPORT FAILED · {error}"),
         };
-        self.remember_import_design_source = false;
     }
 
     fn ingest_sqlite_snapshot(&mut self, fit_new_chart: bool) {
@@ -23757,6 +23920,44 @@ impl eframe::App for App {
             }
         }
         if let Some(import_state) = self
+            .delimited_import_worker
+            .as_ref()
+            .map(Receiver::try_recv)
+        {
+            match import_state {
+                Ok(completion) => {
+                    self.delimited_import_worker = None;
+                    self.delimited_import_cancel = None;
+                    self.delimited_import_progress = None;
+                    if self.case_path == completion.target_case_path
+                        && self.case.active_chart_id == completion.target_chart_id
+                    {
+                        if self.most_connected_graph_revision == completion.target_graph_revision {
+                            self.complete_delimited_import(completion);
+                        } else {
+                            self.status =
+                                "CSV/TSV IMPORT DISCARDED · CHART DATA CHANGED DURING PREPARATION"
+                                    .into();
+                        }
+                    } else {
+                        self.status =
+                            "CSV/TSV IMPORT DISCARDED · CASE OR CHART CHANGED DURING PREPARATION"
+                                .into();
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.delimited_import_worker = None;
+                    self.delimited_import_cancel = None;
+                    self.delimited_import_progress = None;
+                    self.status =
+                        "CSV/TSV IMPORT FAILED · BACKGROUND WORKER STOPPED UNEXPECTEDLY".into();
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100))
+                }
+            }
+        }
+        if let Some(import_state) = self
             .interchange_import_worker
             .as_ref()
             .map(Receiver::try_recv)
@@ -24991,6 +25192,7 @@ impl eframe::App for App {
                         }
                     });
                     let import_busy = self.import_inspection_worker.is_some()
+                        || self.delimited_import_worker.is_some()
                         || self.interchange_import_worker.is_some()
                         || self.anx_import_worker.is_some()
                         || self.xslt_import_worker.is_some();
@@ -25003,6 +25205,18 @@ impl eframe::App for App {
                             if let Some(cancel) = &self.import_inspection_cancel {
                                 cancel.store(true, Ordering::Relaxed);
                             }
+                        }
+                    }
+                    if self.delimited_import_worker.is_some() {
+                        let rows = self
+                            .delimited_import_progress
+                            .as_ref()
+                            .map_or(0, |progress| progress.load(Ordering::Relaxed));
+                        ui.label(format!("Preparing CSV/TSV · about {rows} rows processed"));
+                        if ui.button("Cancel import").clicked()
+                            && let Some(cancel) = &self.delimited_import_cancel
+                        {
+                            cancel.store(true, Ordering::Relaxed);
                         }
                     }
                     if self.anx_import_worker.is_some() {
@@ -26137,7 +26351,8 @@ impl eframe::App for App {
                                 ui.horizontal(|ui| {
                                     ui.label("Import path");
                                     ui.add_enabled(
-                                        self.import_inspection_worker.is_none(),
+                                        self.import_inspection_worker.is_none()
+                                            && self.delimited_import_worker.is_none(),
                                         egui::TextEdit::singleline(&mut self.import_path)
                                             .desired_width(180.0),
                                     );
@@ -36506,6 +36721,7 @@ impl eframe::App for App {
                 )
             }));
             let import_busy = self.import_inspection_worker.is_some()
+                || self.delimited_import_worker.is_some()
                 || self.interchange_import_worker.is_some()
                 || self.anx_import_worker.is_some()
                 || self.xslt_import_worker.is_some();
@@ -67042,6 +67258,252 @@ mod tests {
         );
         assert!(app.case.entities.is_empty());
         std::fs::remove_dir_all(&work_dir).expect("remove isolated import directory");
+    }
+
+    #[test]
+    fn desktop_delimited_import_runs_in_worker_and_keeps_case_until_accepted() {
+        let work_dir = std::env::temp_dir().join(format!(
+            "arch-notebook-delimited-ui-worker-{}",
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir(&work_dir).expect("create isolated import directory");
+        let csv_path = work_dir.join("small.csv");
+        std::fs::write(
+            &csv_path,
+            "source,target,relationship\nQA Alpha,QA Beta,EMAIL\n",
+        )
+        .expect("write import fixture");
+
+        let make_app = || {
+            let mut app =
+                App::automation_context(super::demo_case(), "/tmp/delimited-ui-worker.case.json");
+            app.background_imports_enabled = true;
+            app.import_path = csv_path.to_string_lossy().into_owned();
+            app.import_into_new_chart = true;
+            app
+        };
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+
+        let mut app = make_app();
+        let original_chart_id = app.case.active_chart_id;
+        app.import_delimited();
+        assert!(app.delimited_import_worker.is_some());
+        assert!(app.status.contains("IMPORT RUNNING"));
+        assert_eq!(app.case.active_chart_id, original_chart_id);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut time = 0.0;
+        while app.delimited_import_worker.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "CSV import worker completes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            time += 1.0 / 60.0;
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        }
+        assert_ne!(app.case.active_chart_id, original_chart_id);
+        assert_eq!(app.case.entities.len(), 2);
+        assert_eq!(app.case.links.len(), 1);
+        assert!(
+            app.status.contains("1 NEW"),
+            "unexpected import status: {}",
+            app.status
+        );
+
+        let mut stale_app = make_app();
+        let imported_from_chart_id = stale_app.case.active_chart_id;
+        stale_app.import_delimited();
+        stale_app.create_chart(false);
+        time = 0.0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while stale_app.delimited_import_worker.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "stale CSV worker completes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            time += 1.0 / 60.0;
+            render_headless_app_frame(&context, &mut stale_app, &mut frame, time, Vec::new());
+        }
+        assert!(stale_app.status.contains("CSV/TSV IMPORT DISCARDED"));
+        assert_ne!(stale_app.case.active_chart_id, imported_from_chart_id);
+        assert!(stale_app.case.entities.is_empty());
+        assert!(stale_app.case.links.is_empty());
+
+        let mut revision_app = make_app();
+        let revision_chart_id = revision_app.case.active_chart_id;
+        let revision_entity_count = revision_app.case.entities.len();
+        let revision_link_count = revision_app.case.links.len();
+        revision_app.import_delimited();
+        revision_app.invalidate_network_groups();
+        time = 0.0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while revision_app.delimited_import_worker.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "revision-stale CSV worker completes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            time += 1.0 / 60.0;
+            render_headless_app_frame(&context, &mut revision_app, &mut frame, time, Vec::new());
+        }
+        assert!(revision_app.status.contains("CHART DATA CHANGED"));
+        assert_eq!(revision_app.case.active_chart_id, revision_chart_id);
+        assert_eq!(revision_app.case.entities.len(), revision_entity_count);
+        assert_eq!(revision_app.case.links.len(), revision_link_count);
+
+        let mut case_path_app = make_app();
+        let original_case_path = case_path_app.case_path.clone();
+        let case_path_link_count = case_path_app.case.links.len();
+        case_path_app.import_delimited();
+        case_path_app.case_path = "/tmp/another-case.case.json".into();
+        time = 0.0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while case_path_app.delimited_import_worker.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "case-stale CSV worker completes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            time += 1.0 / 60.0;
+            render_headless_app_frame(&context, &mut case_path_app, &mut frame, time, Vec::new());
+        }
+        assert!(case_path_app.status.contains("CASE OR CHART CHANGED"));
+        assert_ne!(case_path_app.case_path, original_case_path);
+        assert_eq!(case_path_app.case.links.len(), case_path_link_count);
+        std::fs::remove_dir_all(&work_dir).expect("remove isolated import directory");
+    }
+
+    #[test]
+    fn desktop_delimited_import_cancel_keeps_large_case_unchanged() {
+        use std::io::Write as _;
+        let work_dir =
+            std::env::temp_dir().join(format!("arch-notebook-delimited-cancel-{}", Uuid::new_v4()));
+        std::fs::create_dir(&work_dir).expect("create isolated cancellation directory");
+        let csv_path = work_dir.join("large.csv");
+        let file = std::fs::File::create(&csv_path).expect("create large CSV fixture");
+        let mut writer = std::io::BufWriter::new(file);
+        writer
+            .write_all(b"source,target,relationship,connection_id\n")
+            .expect("write CSV header");
+        for index in 0..100_000usize {
+            writeln!(writer, "Cancel Alpha,Cancel Beta,EMAIL,record-{index}")
+                .expect("write CSV relationship");
+        }
+        writer.flush().expect("flush large CSV fixture");
+        let mut app =
+            App::automation_context(super::demo_case(), "/tmp/delimited-cancel.case.json");
+        app.background_imports_enabled = true;
+        app.import_path = csv_path.to_string_lossy().into_owned();
+        app.import_into_new_chart = true;
+        let chart_id = app.case.active_chart_id;
+        let original_entity_count = app.case.entities.len();
+        let original_link_count = app.case.links.len();
+        app.import_delimited();
+        let cancel = app
+            .delimited_import_cancel
+            .as_ref()
+            .expect("worker exposes cancellation")
+            .clone();
+        cancel.store(true, super::Ordering::Relaxed);
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut time = 0.0;
+        while app.delimited_import_worker.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cancelled importer exits"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            time += 1.0 / 60.0;
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        }
+        assert!(app.status.contains("IMPORT CANCELLED"), "{}", app.status);
+        assert_eq!(app.case.active_chart_id, chart_id);
+        assert_eq!(app.case.entities.len(), original_entity_count);
+        assert_eq!(app.case.links.len(), original_link_count);
+        std::fs::remove_dir_all(&work_dir).expect("remove cancellation directory");
+    }
+
+    #[test]
+    #[ignore = "opt-in desktop import scale and UI-application timing acceptance"]
+    fn desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker() {
+        use std::io::Write as _;
+        let work_dir =
+            std::env::temp_dir().join(format!("arch-notebook-delimited-500k-{}", Uuid::new_v4()));
+        std::fs::create_dir(&work_dir).expect("create scale fixture directory");
+        let csv_path = work_dir.join("50k-entities-500k-links.csv");
+        let file = std::fs::File::create(&csv_path).expect("create scale CSV fixture");
+        let mut writer = std::io::BufWriter::new(file);
+        writer
+            .write_all(b"record_type,source,target,relationship,connection_id\n")
+            .expect("write CSV header");
+        for index in 0..50_000usize {
+            writeln!(writer, "entity,Entity {index:05},,PERSON,entity-{index}")
+                .expect("write entity row");
+        }
+        for index in 0..500_000usize {
+            let source = index % 50_000;
+            let target = (index * 37 + 13) % 50_000;
+            writeln!(
+                writer,
+                "connection,Entity {source:05},Entity {target:05},EMAIL,link-{index}"
+            )
+            .expect("write relationship row");
+        }
+        writer.flush().expect("flush scale CSV fixture");
+        let input_bytes = std::fs::metadata(&csv_path)
+            .expect("stat CSV fixture")
+            .len();
+
+        let mut app =
+            App::automation_context(super::demo_case(), "/tmp/delimited-import-scale.case.json");
+        app.background_imports_enabled = true;
+        app.page = super::WorkspacePage::Data;
+        app.import_path = csv_path.to_string_lossy().into_owned();
+        app.import_into_new_chart = true;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let started = std::time::Instant::now();
+        app.import_delimited();
+        assert!(app.delimited_import_worker.is_some());
+        assert!(app.status.contains("IMPORT RUNNING"));
+        let deadline = started + std::time::Duration::from_secs(90);
+        let mut max_progress = 0;
+        let mut max_poll_frame_ms = 0.0f64;
+        while app.delimited_import_worker.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "large desktop import completes within 90 seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            time += 1.0 / 60.0;
+            if let Some(progress) = &app.delimited_import_progress {
+                max_progress = max_progress.max(progress.load(super::Ordering::Relaxed));
+            }
+            let frame_started = std::time::Instant::now();
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            max_poll_frame_ms =
+                max_poll_frame_ms.max(frame_started.elapsed().as_secs_f64() * 1_000.0);
+        }
+        let elapsed = started.elapsed();
+        assert_eq!(app.case.entities.len(), 50_000);
+        assert_eq!(app.case.links.len(), 500_000);
+        assert!(app.delimited_import_counts.is_some());
+        assert!(
+            max_progress >= 500_000,
+            "worker progress reached {max_progress}"
+        );
+        eprintln!(
+            "CSV_DESKTOP_50K_500K input_bytes={input_bytes} entities={} links={} worker_plus_apply_ms={} max_progress_rows={max_progress} max_poll_frame_ms={max_poll_frame_ms:.3}",
+            app.case.entities.len(),
+            app.case.links.len(),
+            elapsed.as_millis()
+        );
+        std::fs::remove_dir_all(&work_dir).expect("remove scale fixture directory");
     }
 
     #[test]
