@@ -3411,6 +3411,7 @@ struct App {
     external_scheduled_run_id: Option<Uuid>,
     pending_external_run_review: Option<Uuid>,
     pending_case_action: Option<PendingCaseAction>,
+    pending_case_action_scale_confirmation: bool,
     pending_chart_delete: Option<Uuid>,
     command_palette_open: bool,
     command_palette_query: String,
@@ -4171,6 +4172,7 @@ impl Default for App {
             external_scheduled_run_id: None,
             pending_external_run_review: None,
             pending_case_action: None,
+            pending_case_action_scale_confirmation: false,
             pending_chart_delete: None,
             command_palette_open: false,
             command_palette_query: String::new(),
@@ -7509,6 +7511,7 @@ impl App {
             external_scheduled_run_id: None,
             pending_external_run_review: None,
             pending_case_action: None,
+            pending_case_action_scale_confirmation: false,
             pending_chart_delete: None,
             command_palette_open: false,
             command_palette_query: String::new(),
@@ -7914,7 +7917,10 @@ impl App {
     }
 
     fn request_case_action(&mut self, action: PendingCaseAction) {
-        if self.has_unsaved_changes() {
+        let scale_confirmation =
+            self.case.entities.len() >= 10_000 || self.case.links.len() >= 100_000;
+        self.pending_case_action_scale_confirmation = scale_confirmation;
+        if scale_confirmation || self.has_unsaved_changes() {
             self.pending_case_action = Some(action);
         } else {
             self.perform_case_action(action);
@@ -7993,6 +7999,7 @@ impl App {
 
     fn perform_case_action(&mut self, action: PendingCaseAction) {
         self.pending_case_action = None;
+        self.pending_case_action_scale_confirmation = false;
         self.pending_chart_delete = None;
         match action {
             PendingCaseAction::Open => self.load(),
@@ -23938,6 +23945,7 @@ impl eframe::App for App {
                 self.command_palette_open = false;
             } else if self.pending_case_action.is_some() {
                 self.pending_case_action = None;
+                self.pending_case_action_scale_confirmation = false;
             } else if !ctx.wants_keyboard_input() {
                 if self.chart_label_creation_armed {
                     self.chart_label_creation_armed = false;
@@ -35643,9 +35651,23 @@ impl eframe::App for App {
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
-                    ui.label("This case has unsaved changes. Discard them and continue?");
+                    ui.label(if self.pending_case_action_scale_confirmation {
+                        "Opening or creating a case replaces the current case. Any unsaved changes will be lost."
+                    } else {
+                        "This case has unsaved changes. Discard them and continue?"
+                    });
                     ui.horizontal(|ui| {
                         let label = match action {
+                            PendingCaseAction::Open
+                                if self.pending_case_action_scale_confirmation =>
+                            {
+                                "Continue to open"
+                            }
+                            PendingCaseAction::New
+                                if self.pending_case_action_scale_confirmation =>
+                            {
+                                "Create new case"
+                            }
                             PendingCaseAction::Open => "Discard and open",
                             PendingCaseAction::New => "Discard and create new",
                         };
@@ -35654,6 +35676,7 @@ impl eframe::App for App {
                         }
                         if ui.button("Cancel").clicked() {
                             self.pending_case_action = None;
+                            self.pending_case_action_scale_confirmation = false;
                             self.pending_external_run_review = None;
                         }
                     });
@@ -60757,6 +60780,57 @@ mod tests {
                 .any(|text| text.contains("Parsing case data")),
             "loading phase: {visible:?}"
         );
+    }
+
+    #[test]
+    fn large_case_open_confirmation_avoids_dirty_snapshot_serialization() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let template = case.entities[0].clone();
+        case.entities = (0..10_000)
+            .map(|index| Entity {
+                id: Uuid::from_u128(10_000_000 + index as u128),
+                name: format!("Large open entity {index:05}"),
+                ..template.clone()
+            })
+            .collect();
+        let mut app = App::automation_context(case, "/tmp/large-open-start.case.json");
+        app.case.description = "Unsaved analyst change".into();
+        app.case_path_input = "/tmp/next-investigation.case.json".into();
+
+        app.request_case_action(super::PendingCaseAction::Open);
+        assert!(app.pending_case_action_scale_confirmation);
+        assert!(matches!(
+            app.pending_case_action,
+            Some(super::PendingCaseAction::Open)
+        ));
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let _first_prompt_frame =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        time += 1.0 / 60.0;
+        let prompt = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(
+            find_headless_text_point(
+                &prompt,
+                "Opening or creating a case replaces the current case."
+            )
+            .is_some(),
+            "large-case confirmation: {:?}",
+            collect_headless_texts(&prompt)
+        );
+        assert!(find_headless_text_point(&prompt, "Continue to open").is_some());
+        assert!(find_headless_text_point(&prompt, "Discard and open").is_none());
+        let _cancelled = click_headless_visible_text(
+            &context, &mut app, &mut frame, &mut time, &prompt, "Cancel",
+        );
+        assert!(app.pending_case_action.is_none());
+        assert!(!app.pending_case_action_scale_confirmation);
+        assert_eq!(app.case.entities.len(), 10_000);
+        assert_eq!(app.case_path, "/tmp/large-open-start.case.json");
     }
 
     #[test]
