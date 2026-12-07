@@ -62445,7 +62445,8 @@ mod tests {
 
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
-        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let mut time = 0.0;
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         let visible = collect_headless_texts(&shapes);
         assert!(!visible.iter().any(|text| text == "File"));
         assert!(
@@ -62468,6 +62469,19 @@ mod tests {
                 .any(|text| text.contains("Parsing case data")),
             "loading phase: {visible:?}"
         );
+        let _canceled = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &shapes,
+            "Cancel opening case",
+        );
+        time += 1.0 / 60.0;
+        let resumed = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(find_headless_text_point(&resumed, "File").is_some());
+        assert_eq!(app.case_path_input, "/tmp/loading-overlay-start.case.json");
+        assert_eq!(app.status, "CASE OPEN CANCELED · CURRENT CASE KEPT");
     }
 
     #[test]
