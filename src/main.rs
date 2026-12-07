@@ -9709,6 +9709,14 @@ impl App {
         }
     }
 
+    fn cancel_case_load(&mut self) {
+        if self.case_load_worker.take().is_some() {
+            self.case_load_progress = None;
+            self.case_path_input = self.case_path.clone();
+            self.status = "CASE OPEN CANCELED · CURRENT CASE KEPT".into();
+        }
+    }
+
     fn apply_loaded_case(
         &mut self,
         requested_path: String,
@@ -24082,6 +24090,10 @@ impl eframe::App for App {
                         ui.label(
                             "The current case stays loaded until the selected file is validated.",
                         );
+                        ui.add_space(12.0);
+                        if ui.button("Cancel opening case").clicked() {
+                            self.cancel_case_load();
+                        }
                     });
                 });
             ctx.request_repaint_after(Duration::from_millis(125));
@@ -62437,6 +62449,10 @@ mod tests {
         let visible = collect_headless_texts(&shapes);
         assert!(!visible.iter().any(|text| text == "File"));
         assert!(
+            find_headless_text_point(&shapes, "Cancel opening case").is_some(),
+            "loading overlay must expose a way to stop the pending open"
+        );
+        assert!(
             visible.iter().any(|text| text.contains("Opening case")),
             "loading overlay: {visible:?}"
         );
@@ -62452,6 +62468,26 @@ mod tests {
                 .any(|text| text.contains("Parsing case data")),
             "loading phase: {visible:?}"
         );
+    }
+
+    #[test]
+    fn cancel_case_load_keeps_active_case_and_restores_active_path() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let mut app = App::automation_context(case, "/tmp/active.case.json");
+        app.case_path_input = "/tmp/other.case.json".into();
+        let (sender, receiver) = mpsc::channel();
+        let _sender = sender;
+        app.case_load_worker = Some(receiver);
+        app.case_load_progress = Some(std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(1)));
+        let active_title = app.case.title.clone();
+        app.cancel_case_load();
+        assert!(app.case_load_worker.is_none());
+        assert!(app.case_load_progress.is_none());
+        assert_eq!(app.case_path_input, "/tmp/active.case.json");
+        assert_eq!(app.case.title, active_title);
+        assert_eq!(app.status, "CASE OPEN CANCELED · CURRENT CASE KEPT");
     }
 
     #[test]
