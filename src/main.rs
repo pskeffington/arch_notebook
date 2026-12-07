@@ -1132,6 +1132,7 @@ struct ChartEntityPositionWorkerResult {
     positions: HashMap<Uuid, egui::Pos2>,
     entity_indices: HashMap<Uuid, usize>,
     visible_entity_indices: Vec<usize>,
+    dense_overview: Option<(Option<Uuid>, Option<HashSet<Uuid>>, DenseEntityOverview)>,
 }
 
 struct ChartEntityPositionWorker {
@@ -6624,6 +6625,14 @@ impl App {
                         Arc::new(result.entity_indices),
                     ));
                     let visible_entity_indices = Arc::new(result.visible_entity_indices);
+                    let dense_overview =
+                        result
+                            .dense_overview
+                            .and_then(|(selected, focus_group, overview)| {
+                                ((selected == self.selected)
+                                    && (focus_group == self.chart_focus_group))
+                                    .then(|| (selected, Arc::new(overview)))
+                            });
                     let route_lanes = Arc::new(chart_route_lanes_with_positions(
                         &self.case,
                         &positions,
@@ -6640,7 +6649,7 @@ impl App {
                         positions: Arc::clone(&positions),
                         visible_entity_indices,
                         route_lanes: Arc::clone(&route_lanes),
-                        dense_overview: None,
+                        dense_overview,
                     });
                     return Some((positions, route_lanes));
                 }
@@ -6658,6 +6667,8 @@ impl App {
                 .iter()
                 .map(|entity| (entity.id, entity.x, entity.y, entity.attributes.len()))
                 .collect::<Vec<_>>();
+            let selected = self.selected;
+            let focus_group = self.chart_focus_group.clone();
             let worker_key = key.clone();
             let (sender, receiver) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
@@ -6692,11 +6703,28 @@ impl App {
                                 worker_key.viewport,
                                 worker_key.zoom,
                             );
+                        let dense_overview =
+                            (entities.len() > DENSE_CHART_ENTITY_LIMIT).then(|| {
+                                let individually_painted =
+                                    selected.into_iter().collect::<HashSet<_>>();
+                                let overview = chart_dense_entity_overview_from_positions(
+                                    entities
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(index, (id, _, _, _))| (index, *id)),
+                                    &positions,
+                                    worker_key.viewport,
+                                    &individually_painted,
+                                    focus_group.as_ref(),
+                                );
+                                (selected, focus_group, overview)
+                            });
                         let _ = sender.send(ChartEntityPositionWorkerResult {
                             key: worker_key,
                             positions,
                             entity_indices,
                             visible_entity_indices,
+                            dense_overview,
                         });
                     }
                 });
@@ -36853,11 +36881,30 @@ fn chart_dense_entity_overview(
     individually_painted: &HashSet<Uuid>,
     focus_group: Option<&HashSet<Uuid>>,
 ) -> DenseEntityOverview {
+    chart_dense_entity_overview_from_positions(
+        entities
+            .iter()
+            .enumerate()
+            .map(|(index, entity)| (index, entity.id)),
+        positions,
+        viewport,
+        individually_painted,
+        focus_group,
+    )
+}
+
+fn chart_dense_entity_overview_from_positions(
+    entities: impl Iterator<Item = (usize, Uuid)>,
+    positions: &HashMap<Uuid, egui::Pos2>,
+    viewport: egui::Rect,
+    individually_painted: &HashSet<Uuid>,
+    focus_group: Option<&HashSet<Uuid>>,
+) -> DenseEntityOverview {
     let mut cells = HashMap::<(i32, i32), (usize, DenseEntityMarker)>::new();
     let mut markers = HashMap::new();
     let mut visible_entity_count = 0;
-    for (entity_index, entity) in entities.iter().enumerate() {
-        let Some(&position) = positions.get(&entity.id) else {
+    for (entity_index, entity_id) in entities {
+        let Some(&position) = positions.get(&entity_id) else {
             continue;
         };
         if !position.x.is_finite()
@@ -36867,8 +36914,8 @@ fn chart_dense_entity_overview(
             continue;
         }
         visible_entity_count += 1;
-        let focused = usize::from(focus_group.is_some_and(|group| group.contains(&entity.id)));
-        if individually_painted.contains(&entity.id) {
+        let focused = usize::from(focus_group.is_some_and(|group| group.contains(&entity_id)));
+        if individually_painted.contains(&entity_id) {
             markers.insert(
                 entity_index,
                 DenseEntityMarker {
@@ -62841,22 +62888,38 @@ mod tests {
         assert!(find_headless_text_point(&first_canvas_shapes, "File").is_some());
         let geometry_wait_started = std::time::Instant::now();
         let geometry_deadline = geometry_wait_started + std::time::Duration::from_secs(5);
-        while app.chart_entity_position_cache.is_none() {
+        let mut first_complete_frame_ns = None;
+        let mut complete_texts = Vec::new();
+        let mut render_time = first_canvas_ns;
+        let first_canvas_texts = collect_headless_texts(&first_canvas_shapes);
+        if first_canvas_texts
+            .iter()
+            .any(|text| text.starts_with("DENSE OVERVIEW ·"))
+        {
+            first_complete_frame_ns = Some(first_canvas_ns);
+            complete_texts = first_canvas_texts;
+        }
+        while first_complete_frame_ns.is_none() {
             assert!(
                 std::time::Instant::now() < geometry_deadline,
                 "dense geometry worker completes within five seconds"
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
             time += 1.0 / 60.0;
-            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            let render_started = std::time::Instant::now();
+            let shapes =
+                render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            render_time = render_started.elapsed().as_nanos();
+            complete_texts = collect_headless_texts(&shapes);
+            if complete_texts
+                .iter()
+                .any(|text| text.starts_with("DENSE OVERVIEW ·"))
+            {
+                first_complete_frame_ns = Some(render_time);
+            }
         }
         let geometry_wait_ms = geometry_wait_started.elapsed().as_millis();
-        let complete_frame_started = std::time::Instant::now();
-        time += 1.0 / 60.0;
-        let complete_shapes =
-            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
-        let complete_frame_ns = complete_frame_started.elapsed().as_nanos();
-        let complete_texts = collect_headless_texts(&complete_shapes);
+        let complete_frame_ns = first_complete_frame_ns.expect("overview frame is rendered");
         assert!(
             complete_texts
                 .iter()
@@ -62864,7 +62927,7 @@ mod tests {
             "large visible entity sets should render their condensed overview: {complete_texts:?}"
         );
         println!(
-            "FILE_OPEN_MILLION bytes={fixture_bytes} sha256={fixture_sha256} entities=100000 links=1000000 load_ms={} loading_frame_ms={loading_frame_ms} first_canvas_ns={first_canvas_ns} geometry_wait_ms={geometry_wait_ms} first_complete_frame_ns={complete_frame_ns}",
+            "FILE_OPEN_MILLION bytes={fixture_bytes} sha256={fixture_sha256} entities=100000 links=1000000 load_ms={} loading_frame_ms={loading_frame_ms} first_canvas_ns={first_canvas_ns} geometry_wait_ms={geometry_wait_ms} first_complete_frame_ns={complete_frame_ns} final_poll_frame_ns={render_time}",
             load_started.elapsed().as_millis(),
         );
         drop(app);

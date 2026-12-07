@@ -4,46 +4,48 @@
 
 - **Task / owner:** Stress and repair File → Open case UX for large folders and large case files / Codex implementation session.
 - **Repository / branch:** `pskeffington/arch_notebook` / `codex/ui-00-chart-nested-conditions`.
-- **Baseline source:** `a896e1baff21f6a3a9e67f617032cdbc7eada856`.
-- **Candidate source:** `22507fb849fd1609e1d1e8053d4ae254b80d9e13`.
+- **Baseline source:** `1997d7253ed9d88994cbe6ff6359625ad6466269`.
+- **Candidate source:** pending code commit for this evidence update.
 - **Changed product path:** `src/main.rs`.
-- **Large fixture:** deterministic fictional JSON case with 100,000 entities and 1,000,000 links; 440,882,408 bytes; SHA-256 `44bfbfae2ee9dedb765e30c73f575f41f08b3c15bfcab74fb183d51768f365ed`. The fixture was read through a temporary symbolic link and was not modified.
+- **Large fixture:** generated deterministically by the ignored acceptance test; 100,000 entities, 1,000,000 links, 455,593,839 bytes; SHA-256 `e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97`. The test removes its temporary case directory through a drop guard.
 - **Measurement boundary:** headless desktop UI and CPU work. GPU, compositor, native window interaction, and physical frame pacing are not established by these results.
-
-The generated 440.9 MB fixture was removed from the temporary directory after testing to keep that workspace clean. Reproduction requires supplying the same deterministic bytes at the documented path and checking the digest above; the large generated case is not stored in Git.
 
 ## Reproduced issue and repair
 
-The File → Open case picker synchronously enumerated folders, checked each entry’s directory metadata, and called `is_file()` on the selected-path field during every frame. On a busy or network-mounted directory, those filesystem operations could block the UI before the asynchronous case loader even started.
+The File → Open case picker synchronously enumerated folders, checked each entry’s directory metadata, checked whether the selected path was a file during every UI frame, and probed the current path before opening. On a busy or network-mounted directory these operations could block the UI before the asynchronous case loader started.
 
-Folder scanning and directory checks now run on a worker. The picker shows a loading indicator, reports folder errors, and discards stale results if the folder field changes while a scan is running. It continues to scan at most 20,000 entries and display at most 2,000 matches. Opening the picker chooses its starting directory from the current path shape without `is_dir()` metadata probes. The Open button checks only the `.json` extension in the UI; the existing case-load worker validates and reads the selected path.
+Folder scanning and directory checks now run on a worker. The picker shows a loading indicator, reports folder errors, and discards stale results if the folder field changes during a scan. Listing remains bounded to 20,000 scanned entries and 2,000 displayed matches. The picker chooses its initial folder from the current path shape without filesystem metadata probes. The Open button checks only the `.json` extension in the UI; the case-load worker validates and reads the selected path.
+
+The first complete chart frame also built a 100,000-entry entity-ID index synchronously even though the dense geometry worker was already visiting those entities. That index and the condensed entity overview are now assembled by the same worker and installed with its position result, moving the large aggregation off the UI thread.
 
 ## Acceptance results
 
 | Gate | Result | Evidence |
 | --- | --- | --- |
-| Large directory scan does not run on the UI thread | **PASS** | `case_picker_scans_large_folders_off_the_ui_thread_and_bounds_results`: 2,100 JSON entries; picker request immediately installs a worker; scan returns 2,000 entries and marks the list truncated. Test passed in 0.03 s. |
-| Stale scan does not leave the picker spinner active | **PASS** | `case_picker_discards_stale_folder_results_without_leaving_spinner_active`: changing the typed folder before applying the scan discards its entries and clears loading. |
-| File menu and unsaved-change flow | **PASS** | `file_menu_is_visible_and_open_case_preserves_unsaved_changes`; existing compact-window, cancel, invalid-case, and loading-overlay regressions also pass in the full suite. |
-| Full Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`: exit 0; 181 passed, 0 failed, 4 ignored; 65.92 s. |
-| Release workspace check | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline`: exit 0. |
+| Large directory scan stays off the UI thread and bounds output | **PASS** | `case_picker_scans_large_folders_off_the_ui_thread_and_bounds_results`: 2,100 JSON entries; request immediately dispatches a worker; result contains 2,000 entries and marks truncation. |
+| Stale scan does not leave the spinner active | **PASS** | `case_picker_discards_stale_folder_results_without_leaving_spinner_active`: changing the folder field before applying a scan discards stale entries and clears loading. |
+| Dense geometry worker publishes index and overview | **PASS** | The geometry worker now returns both values; full suite and the dense overview interaction regression pass. The optimized 100k timing is not yet verified. |
+| File menu, unsaved-change, compact-window, cancellation, invalid-file, and loading-overlay behaviors | **PASS** | Existing headless interaction regressions passed in the full suite. |
+| Full Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`: exit 0; 182 passed, 0 failed, 4 ignored; 65.26 s. |
+| Release workspace check | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline`: exit 0 on the current source. |
 | Formatting and whitespace | **PASS** | `cargo fmt --all -- --check` and `git diff --check`: exit 0. |
-| 100k entity / 1m link File → Open | **PASS for loading responsiveness; first-frame target narrowly missed** | Optimized opt-in test passed: worker completed in 1,998 ms, loading frame measured 0 ms at whole-millisecond timer precision (<1 ms), and first loaded chart frame measured 17 ms versus the 16.7 ms CPU target. The exact debug test also passed; it measured 39,305 ms worker time, a 7 ms loading frame, and a 61 ms first loaded frame. Debug timing is included for contrast, not as the optimized UX target. |
-| Native display / GPU / compositor | **NOT MEASURED** | These checks run headlessly; they do not substitute for native visual review or physical presentation timing. |
+| 100k / 1m File → Open, optimized | **BLOCKED** | The corrected test times the first frame containing the dense overview. The release test process disappeared without returning a result while `/tmp` was 93% full (1.3 GB free). No current-candidate stress result is claimed. Earlier 16.341 ms and 7.99–9.11 ms “complete frame” readings are withdrawn because they timed a later warm repaint. |
+| Chart phase diagnostics | **STALE / NOT EVIDENCE FOR CANDIDATE** | [Retained raw phase trace](artifacts/CASE-OPEN-100K-1M-20261207.jsonl), SHA-256 `94ea21db5750e618ba920848635e18bfad69c95473dc452036853571b14a934d`. It predates the overview-worker change and records CPU work only. |
+| Native display / GPU / compositor | **NOT MEASURED** | Headless UI output does not substitute for native visual review or physical presentation timing. |
 
 ## Reproduction
 
-The large case must be present at the fixture path and match the SHA-256 above.
+The opt-in test generates a deterministic fictional case, opens it through File → Open, waits for dense chart geometry, measures the first complete frame, and removes the generated case directory.
 
 ```sh
 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline
 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline
 ```
 
-Optimized 100k/1m File → Open run:
+Optimized end-to-end run with phase diagnostics:
 
 ```sh
-ARCH_NOTEBOOK_UI_STRESS_CASE=/home/sysadmin/tmp/arch-notebook-ui-stress-100k-1m-20261207.case.json \
+ARCH_NOTEBOOK_CHART_DIAGNOSTICS=/tmp/case-open-100k-1m.jsonl \
 CARGO_TARGET_DIR=/tmp/arch-notebook-target \
 cargo test --release --locked --offline \
   file_menu_opens_and_renders_100k_entity_1m_link_case -- --ignored --nocapture
@@ -51,4 +53,4 @@ cargo test --release --locked --offline \
 
 ## Handoff status
 
-Large-folder browser responsiveness, bounded listing, stale-result handling, and loading-screen responsiveness: **PASS** in the tested headless scope. Optimized first loaded frame: **17 ms**, a narrow miss against 16.7 ms; continue reducing cold first-frame chart work. Native input, GPU, and compositor review remain **OPEN / NOT MEASURED**.
+Large-folder browser responsiveness, bounded listing, stale-result handling, and worker-side index/overview preparation: **PASS** at unit/full-suite scope. Corrected optimized 100k/1m File → Open timing is **BLOCKED** by the incomplete test process and constrained temporary storage; rerun after recovering build space. The prior first-complete-frame timing is withdrawn. Native input, GPU, and compositor review remain **OPEN / NOT MEASURED**. The separate large focused-group render benchmark still records a cold first update above target; see [focused-chart stress QA](LARGE-FOCUS-GROUP-OVERVIEW-01-20261207.md).
