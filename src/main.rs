@@ -62847,6 +62847,110 @@ mod tests {
     }
 
     #[test]
+    fn compact_case_picker_reports_bad_folder_and_recovers_after_go() {
+        let root = std::env::temp_dir().join(format!(
+            "arch-notebook-case-picker-recovery-{}",
+            Uuid::new_v4()
+        ));
+        let valid_directory = root.join("valid");
+        let missing_directory = root.join("missing");
+        std::fs::create_dir_all(&valid_directory).expect("create recovery fixture directory");
+        std::fs::write(valid_directory.join("recovery.CASE.JSON"), b"{}").unwrap();
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let mut app = App::automation_context(case, "/tmp/case-picker-recovery.case.json");
+        app.case_path_input = missing_directory.to_string_lossy().into_owned();
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1000.0, 650.0);
+        let mut time = 0.0;
+
+        let toolbar = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _file = click_headless_visible_text_at(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File", viewport,
+        );
+        let menu = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _open = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+            viewport,
+        );
+        wait_for_case_open_directory(&mut app, &context);
+        assert!(app.case_open_directory_error.is_some());
+        let error_frame = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        assert!(
+            find_headless_text_point(&error_frame, "Could not read this folder:").is_some(),
+            "compact picker should make folder errors visible: {:?}",
+            collect_headless_texts(&error_frame)
+        );
+        assert!(find_headless_text_point(&error_frame, "Cancel").is_some());
+
+        app.case_open_directory = valid_directory.to_string_lossy().into_owned();
+        time += 1.0 / 60.0;
+        let before_go = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _go = click_headless_visible_text_at(
+            &context, &mut app, &mut frame, &mut time, &before_go, "Go", viewport,
+        );
+        wait_for_case_open_directory(&mut app, &context);
+        assert!(app.case_open_directory_error.is_none());
+        assert!(app.case_open_entries.iter().any(|(path, is_directory)| {
+            !is_directory
+                && path
+                    .file_name()
+                    .is_some_and(|name| name == "recovery.CASE.JSON")
+        }));
+        let recovered = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time + 1.0 / 60.0,
+            Vec::new(),
+            viewport,
+        );
+        let filename = find_headless_text_point(&recovered, "recovery.CASE.JSON")
+            .expect("case picker lists uppercase JSON extensions");
+        assert!(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, viewport).contains(filename),
+            "recovered case entry stays visible within compact viewport"
+        );
+        drop(app);
+        std::fs::remove_dir_all(&root).expect("remove case picker recovery fixtures");
+    }
+
+    #[test]
     #[ignore = "opt-in File-menu load and first complete frame of a generated 100k / 1m case"]
     fn file_menu_opens_and_renders_100k_entity_1m_link_case() {
         let case_directory = std::env::temp_dir().join(format!(
