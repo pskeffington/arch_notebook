@@ -62713,7 +62713,7 @@ mod tests {
             viewport,
         );
         time += 1.0 / 60.0;
-        render_headless_app_frame_at(
+        let final_shapes = render_headless_app_frame_at(
             &context,
             &mut app,
             &mut frame,
@@ -62732,6 +62732,16 @@ mod tests {
             app.case.active_chart_title, "Saved chart QA 499",
             "click at {last_tab:?} did not select the last tab; status: {}; first clicked widget: {first_clicked:?}; hovered widgets: {last_hovered:?}; clicked widget: {last_clicked:?} response: {clicked_response:?}",
             app.status,
+        );
+        let active_tab = find_headless_text_point(&final_shapes, "Saved chart QA 499")
+            .expect("active chart title remains in the tab strip after switching");
+        let active_tab_is_visible = final_shapes.iter().any(|clipped| {
+            find_headless_text_point(std::slice::from_ref(clipped), "Saved chart QA 499")
+                .is_some_and(|point| clipped.clip_rect.contains(point))
+        });
+        assert!(
+            active_tab_is_visible,
+            "active chart tab at {active_tab:?} must remain within the tab-strip clip after switching"
         );
     }
 

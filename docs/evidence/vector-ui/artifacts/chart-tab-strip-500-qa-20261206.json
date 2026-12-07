@@ -23,7 +23,7 @@
       "failed": 0,
       "ignored": 0,
       "log": "chart-tab-strip-500-focused-20261206.log",
-      "sha256": "91bdaf924658b36651ee0b0480409f5a98217639db6d7f2cfcadc4615706ddfd"
+      "sha256": "70ec6677eaed291c989e9ffb2f43a9ae0d61dba9913a2d6f7d9f8f9ebe2c608e"
     },
     "full_release_suite": {
       "command": "CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1",
@@ -32,9 +32,9 @@
       "failed": 0,
       "ignored": 3,
       "log": "chart-tab-strip-500-release-tests-20261206.log",
-      "sha256": "90eec640779a0fa5273316d6dad3c75769d3a087e4d214b2799bb7887b1a9ec1"
+      "sha256": "2715581a2fee91977f2d611804ad446f2ec105039cdddc2ac57bf3935f0ee3fc"
     }
   },
-  "acceptance": "PASS: New, Duplicate, and Copy Selection actions remain visible; first and last of 500 saved tabs activate by pointer at 1000x650 after horizontal scrolling.",
+  "acceptance": "PASS: New, Duplicate, and Copy Selection actions remain visible; first and last of 500 saved tabs activate by pointer at 1000x650 after horizontal scrolling, and the newly active title remains visible in the tab-strip clip.",
   "native_ui": "BLOCKED: session display/compositor unavailable; this test uses headless egui pointer events."
 }
