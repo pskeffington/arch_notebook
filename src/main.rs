@@ -3346,11 +3346,17 @@ type DelimitedImportWorker = Receiver<DelimitedImportCompletion>;
 type CaseLoadWorkerResult = (String, Result<(CaseFile, String, String), String>);
 type CaseOpenDirectoryResult = (PathBuf, Result<(Vec<(PathBuf, bool)>, bool), String>);
 
-fn read_case_open_directory(directory: &Path) -> Result<(Vec<(PathBuf, bool)>, bool), String> {
+fn read_case_open_directory(
+    directory: &Path,
+    cancellation: &AtomicBool,
+) -> Result<(Vec<(PathBuf, bool)>, bool), String> {
     let entries = fs::read_dir(directory).map_err(|error| error.to_string())?;
     let mut visible = Vec::new();
     let mut truncated = false;
     for (scanned, entry) in entries.enumerate() {
+        if cancellation.load(Ordering::Acquire) {
+            return Err("folder scan canceled".into());
+        }
         if scanned >= 20_000 {
             truncated = true;
             break;
@@ -3540,6 +3546,7 @@ struct App {
     case_open_directory: String,
     case_open_entries: Vec<(PathBuf, bool)>,
     case_open_directory_worker: Option<Receiver<CaseOpenDirectoryResult>>,
+    case_open_directory_cancel: Option<Arc<AtomicBool>>,
     case_open_directory_loading: bool,
     case_open_directory_error: Option<String>,
     case_open_entries_truncated: bool,
@@ -4313,6 +4320,7 @@ impl Default for App {
             case_open_directory: String::new(),
             case_open_entries: Vec::new(),
             case_open_directory_worker: None,
+            case_open_directory_cancel: None,
             case_open_directory_loading: false,
             case_open_directory_error: None,
             case_open_entries_truncated: false,
@@ -9067,6 +9075,7 @@ impl App {
             case_open_directory: String::new(),
             case_open_entries: Vec::new(),
             case_open_directory_worker: None,
+            case_open_directory_cancel: None,
             case_open_directory_loading: false,
             case_open_directory_error: None,
             case_open_entries_truncated: false,
@@ -9495,33 +9504,50 @@ impl App {
     }
 
     fn refresh_case_open_directory(&mut self, ctx: &egui::Context) {
+        self.cancel_case_open_directory_scan();
         let directory = PathBuf::from(self.case_open_directory.trim());
         self.case_open_entries.clear();
         self.case_open_entries_truncated = false;
         self.case_open_directory_error = None;
         self.case_open_directory_loading = true;
         let (sender, receiver) = mpsc::channel();
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let worker_cancellation = cancellation.clone();
         let spawn_result = thread::Builder::new()
             .name("arch-notebook-case-directory".into())
             .spawn(move || {
-                let result = read_case_open_directory(&directory);
+                let result = read_case_open_directory(&directory, &worker_cancellation);
                 let _ = sender.send((directory, result));
             });
-        let worker_result = spawn_result
-            .map(|_| receiver)
-            .map_err(|error| format!("could not start background folder scan: {error}"));
-        self.set_case_open_directory_worker(worker_result);
+        match spawn_result {
+            Ok(_) => self.set_case_open_directory_worker(Ok((receiver, cancellation))),
+            Err(error) => self.set_case_open_directory_worker(Err(format!(
+                "could not start background folder scan: {error}"
+            ))),
+        }
         ctx.request_repaint();
+    }
+
+    fn cancel_case_open_directory_scan(&mut self) {
+        if let Some(cancellation) = self.case_open_directory_cancel.take() {
+            cancellation.store(true, Ordering::Release);
+        }
+        self.case_open_directory_worker = None;
+        self.case_open_directory_loading = false;
     }
 
     fn set_case_open_directory_worker(
         &mut self,
-        worker: Result<Receiver<CaseOpenDirectoryResult>, String>,
+        worker: Result<(Receiver<CaseOpenDirectoryResult>, Arc<AtomicBool>), String>,
     ) {
         match worker {
-            Ok(receiver) => self.case_open_directory_worker = Some(receiver),
+            Ok((receiver, cancellation)) => {
+                self.case_open_directory_worker = Some(receiver);
+                self.case_open_directory_cancel = Some(cancellation);
+            }
             Err(error) => {
                 self.case_open_directory_worker = None;
+                self.case_open_directory_cancel = None;
                 self.case_open_directory_loading = false;
                 self.case_open_directory_error = Some(error);
             }
@@ -9536,6 +9562,7 @@ impl App {
         match state {
             Some(Ok((directory, result))) => {
                 self.case_open_directory_worker = None;
+                self.case_open_directory_cancel = None;
                 self.case_open_directory_loading = false;
                 if Path::new(self.case_open_directory.trim()) == directory {
                     match result {
@@ -9555,6 +9582,7 @@ impl App {
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.case_open_directory_worker = None;
+                self.case_open_directory_cancel = None;
                 self.case_open_directory_loading = false;
                 self.case_open_entries.clear();
                 self.case_open_entries_truncated = false;
@@ -25033,6 +25061,7 @@ impl eframe::App for App {
         if escape {
             if self.show_case_open_dialog {
                 self.show_case_open_dialog = false;
+                self.cancel_case_open_directory_scan();
             } else if self.command_palette_open {
                 self.command_palette_open = false;
             } else if self.pending_case_action.is_some() {
@@ -36846,11 +36875,11 @@ impl eframe::App for App {
             }
             self.show_case_open_dialog = dialog_open;
             if !dialog_open {
-                self.case_open_directory_worker = None;
-                self.case_open_directory_loading = false;
+                self.cancel_case_open_directory_scan();
             }
             if open_selected {
                 self.show_case_open_dialog = false;
+                self.cancel_case_open_directory_scan();
                 self.request_case_action(PendingCaseAction::Open);
             }
         }
@@ -63564,6 +63593,44 @@ mod tests {
                 .filter(|text| text.starts_with("STRESS-"))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn case_picker_folder_change_cancels_the_stale_scan() {
+        let directory = std::env::temp_dir().join(format!(
+            "arch-notebook-case-picker-cancel-{}",
+            Uuid::new_v4()
+        ));
+        let _cleanup = TemporaryCaseDirectory(directory.clone());
+        std::fs::create_dir_all(&directory).expect("create cancellable picker directory");
+        std::fs::write(directory.join("case.json"), b"{}").expect("write picker fixture");
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let mut app = App::automation_context(case, &directory.to_string_lossy());
+        let context = egui::Context::default();
+        app.show_case_open_dialog(&context);
+        let cancellation = app
+            .case_open_directory_cancel
+            .as_ref()
+            .expect("folder scan has a cancellation token")
+            .clone();
+        app.case_open_directory = directory.join("next").to_string_lossy().into_owned();
+        app.refresh_case_open_directory(&context);
+        assert!(cancellation.load(super::Ordering::Acquire));
+        assert!(app.case_open_directory_loading);
+        assert!(app.case_open_directory_worker.is_some());
+
+        let already_cancelled = super::AtomicBool::new(true);
+        assert_eq!(
+            super::read_case_open_directory(&directory, &already_cancelled)
+                .expect_err("cancelled scans stop before reading entries"),
+            "folder scan canceled"
+        );
+        app.cancel_case_open_directory_scan();
+        assert!(!app.case_open_directory_loading);
+        assert!(app.case_open_directory_worker.is_none());
+        assert!(app.case_open_directory_cancel.is_none());
     }
 
     #[test]

@@ -7,3 +7,7 @@
 - **Full Rust suite:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` — exit 0, 193 passed, 0 failed, 7 ignored (83.83 s).
 - **Release validation:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline` — exit 0, 6.06 s. A release build command also updated the binary (14,500,984 bytes), but its session did not return an exit status; that build result remains **NOT VERIFIED**.
 - **Native display:** `wayland-info` connected once and showed a 2560×1440 HDMI display; a later probe failed with `Operation not permitted`. The built app exited at startup with `WaylandError(Connection(NoCompositor))`. Native visual interaction is **BLOCKED / NOT VERIFIED** for this session.
+
+## Stale-scan cancellation follow-up
+
+Folder navigation and dialog close now set a cooperative cancellation token for the active directory worker; the scanner checks it between directory entries. This avoids leaving superseded scans to enumerate up to the 20,000-entry cap while a newer folder is being loaded. The regression `case_picker_folder_change_cancels_the_stale_scan` confirms the old token is set, the replacement scan is active, and dialog cancellation clears its worker state. All five `case_picker_` tests passed (5 passed, 0 failed); `cargo fmt --all -- --check`, `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline` (exit 0, 6.05 s), and `git diff --check` passed.
