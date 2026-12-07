@@ -60764,6 +60764,7 @@ mod tests {
         let mut frame = eframe::Frame::_new_kittest();
         let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
         let visible = collect_headless_texts(&shapes);
+        assert!(!visible.iter().any(|text| text == "File"));
         assert!(
             visible.iter().any(|text| text.contains("Opening case")),
             "loading overlay: {visible:?}"
