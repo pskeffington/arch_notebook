@@ -66,6 +66,8 @@ where
     if total_degree > 0 {
         let mut community_degree: Vec<f64> = degree.iter().map(|value| *value as f64).collect();
         let twice_edges = total_degree as f64;
+        let mut links_by_community: HashMap<usize, usize> = HashMap::new();
+        let mut candidates = Vec::new();
 
         for _ in 0..MAX_SWEEPS {
             let mut moved_any = false;
@@ -78,7 +80,7 @@ where
                 let current = community[node];
                 community_degree[current] -= node_degree;
 
-                let mut links_by_community: HashMap<usize, usize> = HashMap::new();
+                links_by_community.clear();
                 for neighbor in &adjacency[node] {
                     *links_by_community.entry(community[*neighbor]).or_default() += 1;
                 }
@@ -93,9 +95,10 @@ where
                     community_degree[current],
                     twice_edges,
                 );
-                let mut candidates: Vec<usize> = links_by_community.keys().copied().collect();
+                candidates.clear();
+                candidates.extend(links_by_community.keys().copied());
                 candidates.sort_unstable();
-                for candidate in candidates {
+                for &candidate in &candidates {
                     let score = modularity_move_score(
                         links_by_community[&candidate],
                         node_degree,
