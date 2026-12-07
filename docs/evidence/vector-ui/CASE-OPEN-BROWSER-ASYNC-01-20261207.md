@@ -58,3 +58,7 @@ cargo test --release --locked --offline \
 ## Handoff status
 
 Large-folder browser responsiveness, bounded listing, stale-result handling, worker-side index/overview preparation, and corrected optimized first-overview frame timing: **PASS** within the measured headless scope. All four 100k/1m first-overview frames were below 16.7 ms and the acceptance test now enforces that limit. Native input, GPU, and compositor review remain **OPEN / NOT MEASURED**. See [focused-chart stress QA](LARGE-FOCUS-GROUP-OVERVIEW-01-20261207.md).
+
+## Exact-head rerun on `bb47dea`
+
+The opt-in File → Open flow was rerun against current source commit `bb47dea6324d02ce28223cddcb7b0273922eb9f5` at a compact 1000×650 viewport. The generated 455,593,839-byte, 100k-entity/1m-link fixture opened successfully: load worker 2,009 ms, loading-overlay update below 1 ms, first canvas update 12.521 ms, geometry wait 21 ms, and first complete dense overview update 10.281 ms. **PASS**, 1 passed, 0 failed. See the [exact-head run report](FILE-OPEN-MILLION-EXACT-HEAD-01-20261207.md) and [raw output](artifacts/file-open-million-exact-head-20261207.log). Native presentation remains unmeasured; see [native launch probe](artifacts/native-desktop-launch-probe-20261207.log).
