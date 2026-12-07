@@ -57277,13 +57277,34 @@ mod tests {
         text: &str,
         pointer: egui::Pos2,
     ) -> Vec<egui::epaint::ClippedShape> {
+        scroll_headless_until_text_at_viewport(
+            context,
+            app,
+            frame,
+            time,
+            text,
+            pointer,
+            egui::vec2(1440.0, 900.0),
+        )
+    }
+
+    fn scroll_headless_until_text_at_viewport(
+        context: &egui::Context,
+        app: &mut super::App,
+        frame: &mut eframe::Frame,
+        time: &mut f64,
+        text: &str,
+        pointer: egui::Pos2,
+        viewport: egui::Vec2,
+    ) -> Vec<egui::epaint::ClippedShape> {
         for _ in 0..100 {
-            let shapes = render_headless_app_frame(context, app, frame, *time, Vec::new());
+            let shapes =
+                render_headless_app_frame_at(context, app, frame, *time, Vec::new(), viewport);
             if find_headless_text_point(&shapes, text).is_some() {
                 return shapes;
             }
             *time += 1.0 / 60.0;
-            render_headless_app_frame(
+            render_headless_app_frame_at(
                 context,
                 app,
                 frame,
@@ -57296,10 +57317,11 @@ mod tests {
                         modifiers: egui::Modifiers::default(),
                     },
                 ],
+                viewport,
             );
             *time += 1.0 / 60.0;
         }
-        let shapes = render_headless_app_frame(context, app, frame, *time, Vec::new());
+        let shapes = render_headless_app_frame_at(context, app, frame, *time, Vec::new(), viewport);
         assert!(
             find_headless_text_point(&shapes, text).is_some(),
             "UI text not found after scrolling: {text}; visible text: {:?}",
@@ -68047,17 +68069,25 @@ mod tests {
         app.import_column_mapping.target = "target".into();
         app.import_column_mapping.relationship = "relationship".into();
         app.import_column_mapping.connection_id = "connection_id".into();
-        let wizard_initial =
-            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let compact_viewport = egui::vec2(1000.0, 650.0);
+        let wizard_initial = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            compact_viewport,
+        );
         let scroll_pointer = find_headless_text_point(&wizard_initial, "Source entity")
             .expect("visible mapping field identifies the import dialog scroll area");
-        let wizard = scroll_headless_until_text_at(
+        let wizard = scroll_headless_until_text_at_viewport(
             &context,
             &mut app,
             &mut frame,
             &mut time,
             "Import into new chart",
             scroll_pointer,
+            compact_viewport,
         );
         assert!(
             find_headless_text_point(&wizard, "Import into new chart").is_some(),
@@ -68067,13 +68097,14 @@ mod tests {
             app.import_headers,
             app.import_column_mapping.record_type
         );
-        let _import_clicked = click_headless_visible_text(
+        let _import_clicked = click_headless_visible_text_at(
             &context,
             &mut app,
             &mut frame,
             &mut time,
             &wizard,
             "Import into new chart",
+            compact_viewport,
         );
         assert!(app.delimited_import_worker.is_some());
         assert!(app.status.contains("IMPORT RUNNING"));

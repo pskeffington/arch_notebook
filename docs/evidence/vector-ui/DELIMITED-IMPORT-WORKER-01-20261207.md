@@ -46,8 +46,8 @@ The 50k/500k acceptance now drives the visible **Import… → Import CSV/TSV** 
 | Check | Result | Evidence |
 | --- | --- | --- |
 | Toolbar menu opens CSV import inspection | **PASS** | `desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker` |
-| Import wizard action can be reached by scrolling at 1440×900 | **PASS** | Same test; the scroll pointer is positioned over a visible mapping field |
-| Full 50k entity / 500k relationship import through visible UI actions | **PASS** | 29,427,833-byte CSV; 550,000 rows scanned; 50,000 entities and 500,000 links applied; 2,135 ms worker plus apply; maximum measured headless update 17.269 ms. Raw log: [`import-wizard-menu-50k-500k-20261207.log`](artifacts/import-wizard-menu-50k-500k-20261207.log). |
+| Import wizard action can be reached by scrolling at 1000×650 | **PASS** | Same test; the wizard renders at compact size, and the scroll pointer is positioned over a visible mapping field |
+| Full 50k entity / 500k relationship import through visible UI actions | **PASS** | 29,427,833-byte CSV; 550,000 rows scanned; 50,000 entities and 500,000 links applied; 2,053 ms worker plus apply; maximum measured headless update 14.368 ms. Raw log: [`import-wizard-compact-50k-500k-20261207.log`](artifacts/import-wizard-compact-50k-500k-20261207.log). |
 | Native display presentation | **NOT MEASURED** | Headless rendering does not measure physical display presentation or GPU/compositor performance. |
 | Release build check after dialog fix | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline`: exit 0; 6.19 s. Raw checks: [`import-wizard-regression-checks-20261207.log`](artifacts/import-wizard-regression-checks-20261207.log). |
 
