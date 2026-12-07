@@ -62915,6 +62915,110 @@ mod tests {
     }
 
     #[test]
+    fn compact_file_open_failure_keeps_case_and_exposes_recovery_controls() {
+        let directory = std::env::temp_dir().join(format!(
+            "arch-notebook-compact-open-failure-{}",
+            Uuid::new_v4()
+        ));
+        let _cleanup = TemporaryCaseDirectory(directory.clone());
+        std::fs::create_dir_all(&directory).expect("create compact open-failure directory");
+        let invalid_path = directory.join("broken.case.json");
+        std::fs::write(&invalid_path, b"{ broken case }").expect("write malformed case");
+        let active_path = directory.join("active.case.json");
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let original_title = case.title.clone();
+        let mut app = App::automation_context(case, &active_path.to_string_lossy());
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1000.0, 650.0);
+        let mut time = 0.0;
+
+        let toolbar = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _file = click_headless_visible_text_at(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File", viewport,
+        );
+        let menu = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _open = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+            viewport,
+        );
+        wait_for_case_open_directory(&mut app, &context);
+        time += 1.0 / 60.0;
+        let picker = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let selected = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &picker,
+            "broken.case.json",
+            viewport,
+        );
+        let _open_selected = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &selected,
+            "Open selected case",
+            viewport,
+        );
+        wait_for_case_load(&mut app, &context);
+
+        assert!(app.status.starts_with("LOAD FAILED ·"));
+        assert_eq!(app.case.title, original_title);
+        assert_eq!(app.case_path, active_path.to_string_lossy());
+        let failed = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        for control in ["File", "Open case"] {
+            assert!(
+                find_headless_text_point(&failed, control).is_some(),
+                "compact failure recovery keeps {control:?} available: {:?}",
+                collect_headless_texts(&failed)
+            );
+        }
+        assert!(
+            find_headless_text_point(&failed, "LOAD FAILED ·").is_some(),
+            "compact File → Open failure stays visible: {:?}",
+            collect_headless_texts(&failed)
+        );
+    }
+
+    #[test]
     fn open_case_loads_and_renders_50k_entity_500k_relationship_case() {
         let mut case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
