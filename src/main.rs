@@ -63815,11 +63815,32 @@ mod tests {
             loading_frame_ms < 1_000,
             "loading frame took {loading_frame_ms} ms"
         );
+        let mut loading_ui_frames = 1usize;
+        let mut max_loading_ui_frame_ns = load_started.elapsed().as_nanos();
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
         while app.case_load_worker.is_some() && std::time::Instant::now() < deadline {
-            app.poll_case_load_worker(&context);
             std::thread::sleep(std::time::Duration::from_millis(5));
+            time += 1.0 / 60.0;
+            let frame_started = std::time::Instant::now();
+            let loading_shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            if app.case_load_worker.is_some() {
+                let frame_ns = frame_started.elapsed().as_nanos();
+                max_loading_ui_frame_ns = max_loading_ui_frame_ns.max(frame_ns);
+                loading_ui_frames += 1;
+                assert!(
+                    find_headless_text_point(&loading_shapes, "Opening case").is_some(),
+                    "loading overlay remains visible while case worker runs: {:?}",
+                    collect_headless_texts(&loading_shapes)
+                );
+            }
         }
         assert!(
             app.case_load_worker.is_none(),
@@ -63829,6 +63850,15 @@ mod tests {
         assert_eq!(app.case.entities.len(), 100_000);
         assert_eq!(app.case.links.len(), 1_000_000);
         assert_eq!(app.case_path, case_path.to_string_lossy().into_owned());
+        assert!(
+            loading_ui_frames >= 2,
+            "loading UI rendered {loading_ui_frames} frames while the case was being parsed"
+        );
+        assert!(
+            max_loading_ui_frame_ns < 16_700_000,
+            "slowest loading update took {:.3} ms",
+            max_loading_ui_frame_ns as f64 / 1_000_000.0
+        );
         time += 1.0 / 60.0;
         let first_canvas_started = std::time::Instant::now();
         let first_canvas_shapes = render_headless_app_frame_at(
@@ -63892,7 +63922,7 @@ mod tests {
             "large visible entity sets should render their condensed overview: {complete_texts:?}"
         );
         println!(
-            "FILE_OPEN_MILLION width={} height={} bytes={fixture_bytes} sha256={fixture_sha256} entities=100000 links=1000000 load_ms={} loading_frame_ms={loading_frame_ms} first_canvas_ns={first_canvas_ns} geometry_wait_ms={geometry_wait_ms} first_complete_frame_ns={complete_frame_ns} final_poll_frame_ns={render_time}",
+            "FILE_OPEN_MILLION width={} height={} bytes={fixture_bytes} sha256={fixture_sha256} entities=100000 links=1000000 load_ms={} loading_frame_ms={loading_frame_ms} loading_ui_frames={loading_ui_frames} max_loading_ui_frame_ns={max_loading_ui_frame_ns} first_canvas_ns={first_canvas_ns} geometry_wait_ms={geometry_wait_ms} first_complete_frame_ns={complete_frame_ns} final_poll_frame_ns={render_time}",
             viewport.x,
             viewport.y,
             load_started.elapsed().as_millis(),
