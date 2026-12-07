@@ -21,7 +21,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver},
     },
     thread,
@@ -3259,6 +3259,8 @@ struct DelimitedImportInspection {
     record_count: usize,
 }
 
+type CaseLoadWorkerResult = (String, Result<(CaseFile, String, String), String>);
+
 struct App {
     case: CaseFile,
     selected: Option<Uuid>,
@@ -3392,8 +3394,15 @@ struct App {
     path_result: Vec<Uuid>,
     path_link_result: Vec<usize>,
     path_analysis_worker: Option<PathAnalysisWorker>,
+    case_load_worker: Option<Receiver<CaseLoadWorkerResult>>,
+    case_load_progress: Option<Arc<AtomicUsize>>,
     case_path: String,
     case_path_input: String,
+    show_case_open_dialog: bool,
+    case_open_directory: String,
+    case_open_entries: Vec<(PathBuf, bool)>,
+    case_open_directory_error: Option<String>,
+    case_open_entries_truncated: bool,
     saved_case_json: Option<String>,
     disk_case_json: Option<String>,
     case_disk_signature: Option<(u64, SystemTime)>,
@@ -4145,8 +4154,15 @@ impl Default for App {
             path_result: Vec::new(),
             path_link_result: Vec::new(),
             path_analysis_worker: None,
+            case_load_worker: None,
+            case_load_progress: None,
             case_path: case_path.clone(),
             case_path_input: case_path,
+            show_case_open_dialog: false,
+            case_open_directory: String::new(),
+            case_open_entries: Vec::new(),
+            case_open_directory_error: None,
+            case_open_entries_truncated: false,
             saved_case_json,
             disk_case_json,
             case_disk_signature,
@@ -7476,8 +7492,15 @@ impl App {
             path_result: Vec::new(),
             path_link_result: Vec::new(),
             path_analysis_worker: None,
+            case_load_worker: None,
+            case_load_progress: None,
             case_path: case_path.to_owned(),
             case_path_input: case_path.to_owned(),
+            show_case_open_dialog: false,
+            case_open_directory: String::new(),
+            case_open_entries: Vec::new(),
+            case_open_directory_error: None,
+            case_open_entries_truncated: false,
             saved_case_json,
             disk_case_json: None,
             case_disk_signature,
@@ -7898,6 +7921,76 @@ impl App {
         }
     }
 
+    fn refresh_case_open_directory(&mut self) {
+        let directory = PathBuf::from(self.case_open_directory.trim());
+        match fs::read_dir(&directory) {
+            Ok(entries) => {
+                let mut visible = Vec::new();
+                let mut truncated = false;
+                for (scanned, entry) in entries.enumerate() {
+                    if scanned >= 20_000 {
+                        truncated = true;
+                        break;
+                    }
+                    let Ok(entry) = entry else { continue };
+                    let path = entry.path();
+                    let is_directory = path.is_dir();
+                    let is_case_file = path
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+                    if is_directory || is_case_file {
+                        if visible.len() == 2_000 {
+                            truncated = true;
+                            break;
+                        }
+                        visible.push((path, is_directory));
+                    }
+                }
+                visible.sort_by(|(path_a, directory_a), (path_b, directory_b)| {
+                    directory_b.cmp(directory_a).then_with(|| {
+                        path_a
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_lowercase()
+                            .cmp(
+                                &path_b
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .to_lowercase(),
+                            )
+                    })
+                });
+                self.case_open_entries = visible;
+                self.case_open_directory_error = None;
+                self.case_open_entries_truncated = truncated;
+            }
+            Err(error) => {
+                self.case_open_entries.clear();
+                self.case_open_entries_truncated = false;
+                self.case_open_directory_error = Some(error.to_string());
+            }
+        }
+    }
+
+    fn show_case_open_dialog(&mut self) {
+        let current_path = Path::new(self.case_path_input.trim());
+        let directory = if current_path.is_dir() {
+            Some(current_path.to_path_buf())
+        } else {
+            current_path
+                .parent()
+                .filter(|path| path.is_dir())
+                .map(Path::to_path_buf)
+        }
+        .or_else(|| env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+        self.case_open_directory = directory.to_string_lossy().into_owned();
+        self.refresh_case_open_directory();
+        self.show_case_open_dialog = true;
+    }
+
     fn perform_case_action(&mut self, action: PendingCaseAction) {
         self.pending_case_action = None;
         self.pending_chart_delete = None;
@@ -7955,23 +8048,92 @@ impl App {
     }
 
     fn load(&mut self) {
+        if self.case_load_worker.is_some() {
+            return;
+        }
         let requested_path = self.case_path_input.trim().to_string();
         if requested_path.is_empty() {
             self.status = "LOAD FAILED · case path cannot be empty".into();
             return;
         }
-        match fs::read_to_string(&requested_path)
-            .map_err(|e| e.to_string())
-            .and_then(|contents| {
-                serde_json::from_str::<CaseFile>(&contents)
-                    .map(|case| (case, contents))
-                    .map_err(|error| error.to_string())
-            }) {
-            Ok((mut c, disk_case_json)) => {
+        let (sender, receiver) = mpsc::channel();
+        let progress = Arc::new(AtomicUsize::new(0));
+        let worker_progress = progress.clone();
+        let worker_path = requested_path.clone();
+        thread::spawn(move || {
+            let result = (|| {
+                let contents =
+                    fs::read_to_string(&worker_path).map_err(|error| error.to_string())?;
+                worker_progress.store(1, Ordering::Release);
+                let mut case = serde_json::from_str::<CaseFile>(&contents)
+                    .map_err(|error| error.to_string())?;
+                worker_progress.store(2, Ordering::Release);
+                normalize_snapshot_database_paths(&mut case, &worker_path);
+                case.active_chart_zoom = clamp_chart_zoom(case.active_chart_zoom);
+                let pan = chart_pan_from_saved(case.active_chart_pan);
+                case.active_chart_pan = [pan.x, pan.y];
+                let saved_case_json =
+                    serde_json::to_string(&case).map_err(|error| error.to_string())?;
+                Ok((case, contents, saved_case_json))
+            })();
+            let _ = sender.send((worker_path, result));
+        });
+        self.case_load_worker = Some(receiver);
+        self.case_load_progress = Some(progress);
+        self.status = format!(
+            "LOADING CASE · {} · READING FILE",
+            Path::new(&requested_path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+        );
+    }
+
+    fn poll_case_load_worker(&mut self, ctx: &egui::Context) {
+        let state = self.case_load_worker.as_ref().map(Receiver::try_recv);
+        match state {
+            Some(Ok((path, result))) => {
+                self.case_load_worker = None;
+                self.case_load_progress = None;
+                self.apply_loaded_case(path, result);
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.case_load_worker = None;
+                self.case_load_progress = None;
+                self.status = "LOAD FAILED · background case loader stopped unexpectedly".into();
+            }
+            Some(Err(mpsc::TryRecvError::Empty)) => {
+                let stage = self
+                    .case_load_progress
+                    .as_ref()
+                    .map(|progress| progress.load(Ordering::Acquire))
+                    .unwrap_or(0);
+                let phase = match stage {
+                    0 => "READING FILE",
+                    1 => "PARSING CASE DATA",
+                    _ => "PREPARING CASE",
+                };
+                let filename = Path::new(self.case_path_input.trim())
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                self.status = format!("LOADING CASE · {filename} · {phase}");
+                ctx.request_repaint_after(Duration::from_millis(125));
+            }
+            None => {}
+        }
+    }
+
+    fn apply_loaded_case(
+        &mut self,
+        requested_path: String,
+        result: Result<(CaseFile, String, String), String>,
+    ) {
+        match result {
+            Ok((c, disk_case_json, saved_case_json)) => {
                 let cleared_one_run_overrides =
                     !self.automation_run_parameter_text.trim().is_empty();
                 let fit_on_load = chart_view_needs_initial_fit(&c);
-                normalize_snapshot_database_paths(&mut c, &requested_path);
                 self.discard_sql_entity_source_lookup();
                 self.chart_zoom = clamp_chart_zoom(c.active_chart_zoom);
                 self.chart_pan = chart_pan_from_saved(c.active_chart_pan);
@@ -7994,7 +8156,7 @@ impl App {
                 self.disk_case_json = Some(disk_case_json);
                 self.note_case_disk_synchronized();
                 let focused_external_run = self.focus_reloaded_external_run();
-                self.saved_case_json = self.current_case_json();
+                self.saved_case_json = Some(saved_case_json);
                 self.sql_snapshot_source = None;
                 self.sql_snapshot_index = None;
                 self.sql_comparison_baseline_id = None;
@@ -22896,6 +23058,42 @@ fn path_record_exclusion_reason(
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.poll_case_load_worker(ctx);
+        if self.case_load_worker.is_some() {
+            let filename = Path::new(self.case_path_input.trim())
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let phase = match self
+                .case_load_progress
+                .as_ref()
+                .map(|progress| progress.load(Ordering::Acquire))
+                .unwrap_or(0)
+            {
+                0 => "Reading the file",
+                1 => "Parsing case data",
+                _ => "Preparing the case",
+            };
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(egui::Color32::from_rgb(12, 19, 27)))
+                .show(ctx, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    ui.vertical_centered(|ui| {
+                        ui.add_space((ui.available_height() * 0.35).max(48.0));
+                        ui.spinner();
+                        ui.heading("Opening case");
+                        ui.label(filename);
+                        ui.label(phase);
+                        ui.add_space(8.0);
+                        ui.label(
+                            "The current case stays loaded until the selected file is validated.",
+                        );
+                    });
+                });
+            ctx.request_repaint_after(Duration::from_millis(125));
+            return;
+        }
         self.poll_community_layout_worker(ctx);
         self.poll_proximity_analysis_worker(ctx);
         self.poll_community_analysis_worker(ctx);
@@ -23734,7 +23932,9 @@ impl eframe::App for App {
             self.delete_selected();
         }
         if escape {
-            if self.command_palette_open {
+            if self.show_case_open_dialog {
+                self.show_case_open_dialog = false;
+            } else if self.command_palette_open {
                 self.command_palette_open = false;
             } else if self.pending_case_action.is_some() {
                 self.pending_case_action = None;
@@ -23786,7 +23986,7 @@ impl eframe::App for App {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.menu_button("File", |ui| {
                                 if ui.button("Open case…").clicked() {
-                                    self.request_case_action(PendingCaseAction::Open);
+                                    self.show_case_open_dialog();
                                     ui.close_menu();
                                 }
                                 if ui.button("New case").clicked() {
@@ -23829,7 +24029,7 @@ impl eframe::App for App {
                             });
                             if ui.button("Save case").clicked() { self.save(); }
                             if ui.button("Save as").clicked() { self.save_as(); }
-                            if ui.button("Open case").clicked() { self.request_case_action(PendingCaseAction::Open); }
+                            if ui.button("Open case").clicked() { self.show_case_open_dialog(); }
                             if ui
                                 .add_enabled(
                                     self.automation_worker.is_none()
@@ -35342,6 +35542,102 @@ impl eframe::App for App {
                 self.show_import_wizard = false;
             }
         }
+        if self.show_case_open_dialog {
+            let mut dialog_open = true;
+            let mut navigate_to = None;
+            let mut open_selected = false;
+            let mut cancel_dialog = false;
+            let entries = self.case_open_entries.clone();
+            egui::Window::new("Open case")
+                .open(&mut dialog_open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(620.0)
+                .show(ctx, |ui| {
+                    ui.label("Choose a JSON case file. You can browse folders or enter a full path.");
+                    ui.horizontal(|ui| {
+                        ui.label("Folder");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.case_open_directory)
+                                .desired_width(420.0),
+                        );
+                        if ui.button("Go").clicked() {
+                            navigate_to = Some(PathBuf::from(self.case_open_directory.trim()));
+                        }
+                        if ui.button("Up").clicked() {
+                            navigate_to = Path::new(self.case_open_directory.trim())
+                                .parent()
+                                .map(Path::to_path_buf);
+                        }
+                    });
+                    if let Some(error) = &self.case_open_directory_error {
+                        ui.colored_label(
+                            egui::Color32::LIGHT_RED,
+                            format!("Could not read this folder: {error}"),
+                        );
+                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            for (path, is_directory) in &entries {
+                                let name = path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy();
+                                let label = if *is_directory {
+                                    format!("▸  {name}/")
+                                } else {
+                                    format!("▤  {name}")
+                                };
+                                let selected = !*is_directory
+                                    && Path::new(self.case_path_input.trim()) == path;
+                                if ui.selectable_label(selected, label).clicked() {
+                                    if *is_directory {
+                                        navigate_to = Some(path.clone());
+                                    } else {
+                                        self.case_path_input = path.to_string_lossy().into_owned();
+                                    }
+                                }
+                            }
+                        });
+                    if self.case_open_entries_truncated {
+                        ui.label("Folder listing is limited for responsiveness. Enter a narrower folder to continue.");
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Selected case");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.case_path_input)
+                                .desired_width(420.0),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                Path::new(self.case_path_input.trim()).is_file(),
+                                egui::Button::new("Open selected case"),
+                            )
+                            .clicked()
+                        {
+                            open_selected = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel_dialog = true;
+                        }
+                    });
+                });
+            if cancel_dialog {
+                dialog_open = false;
+            }
+            if let Some(directory) = navigate_to {
+                self.case_open_directory = directory.to_string_lossy().into_owned();
+                self.refresh_case_open_directory();
+            }
+            self.show_case_open_dialog = dialog_open;
+            if open_selected {
+                self.show_case_open_dialog = false;
+                self.request_case_action(PendingCaseAction::Open);
+            }
+        }
         if let Some(action) = self.pending_case_action {
             egui::Window::new("Unsaved changes")
                 .collapsible(false)
@@ -35610,7 +35906,7 @@ impl eframe::App for App {
                 self.command_palette_open = false;
                 if let Some(command) = selected_command {
                     match command {
-                        QuickCommand::OpenCase => self.request_case_action(PendingCaseAction::Open),
+                        QuickCommand::OpenCase => self.show_case_open_dialog(),
                         QuickCommand::NewCase => self.request_case_action(PendingCaseAction::New),
                         QuickCommand::Chart => {
                             self.page = WorkspacePage::Chart;
@@ -52483,15 +52779,6 @@ fn main() -> eframe::Result<()> {
         [path] if path.to_ascii_lowercase().ends_with(".case.json") => Some(path.clone()),
         _ => report_cli_usage_error("usage: arch-notebook [--open-case <case.json>]", false),
     };
-    if let Some(path) = desktop_case_path.as_deref() {
-        let contents = match fs::read_to_string(path) {
-            Ok(contents) => contents,
-            Err(error) => report_cli_error("case open failed", error.to_string(), false),
-        };
-        if let Err(error) = serde_json::from_str::<CaseFile>(&contents) {
-            report_cli_error("case open failed", error.to_string(), false);
-        }
-    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1440.0, 900.0])
@@ -52533,6 +52820,18 @@ mod tests {
         sql_seed_identities_for_entity, sql_seed_identity_label,
     };
     use std::sync::mpsc;
+
+    fn wait_for_case_load(app: &mut App, context: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while app.case_load_worker.is_some() && std::time::Instant::now() < deadline {
+            app.poll_case_load_worker(context);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            app.case_load_worker.is_none(),
+            "case loading worker should finish before the acceptance timeout"
+        );
+    }
 
     fn install_path_worker_result(app: &mut super::App, result: PathAnalysisWorkerResult) {
         let criteria = result.criteria;
@@ -55464,6 +55763,50 @@ mod tests {
         let point = find_headless_text_point(shapes, text)
             .unwrap_or_else(|| panic!("visible UI text not found: {text}"));
         click_headless_point(context, app, frame, time, point)
+    }
+
+    fn click_headless_visible_text_at(
+        context: &egui::Context,
+        app: &mut super::App,
+        frame: &mut eframe::Frame,
+        time: &mut f64,
+        shapes: &[egui::epaint::ClippedShape],
+        text: &str,
+        viewport: egui::Vec2,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let point = find_headless_text_point(shapes, text)
+            .unwrap_or_else(|| panic!("visible UI text not found: {text}"));
+        *time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            context,
+            app,
+            frame,
+            *time,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            viewport,
+        );
+        *time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            context,
+            app,
+            frame,
+            *time,
+            vec![egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            viewport,
+        )
     }
 
     fn click_headless_point(
@@ -60192,6 +60535,7 @@ mod tests {
         assert!(find_headless_text_point(&shapes, "File").is_some());
 
         app.request_external_case_reload();
+        wait_for_case_load(&mut app, &context);
         assert!(app.page == super::WorkspacePage::Data);
         assert!(app.data_mode == super::DataMode::Automation);
         assert_eq!(app.automation_run_filter, run_id.to_string());
@@ -60235,6 +60579,11 @@ mod tests {
                 .expect("correctness fixture is a valid case");
         let mut app = App::automation_context(case, "/tmp/quick-open-case-actions.case.json");
         app.case.description = "Unsaved edit".into();
+        app.case_path_input = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/chart/correctness.case.json"
+        )
+        .into();
         app.command_palette_open = true;
 
         let context = egui::Context::default();
@@ -60248,13 +60597,32 @@ mod tests {
             collect_headless_texts(&open_palette)
         );
         assert!(find_headless_text_point(&open_palette, "New case").is_some());
-        let _after_open = click_headless_visible_text(
+        let _open_requested = click_headless_visible_text(
             &context,
             &mut app,
             &mut frame,
             &mut time,
             &open_palette,
             "Open case",
+        );
+        assert!(app.show_case_open_dialog);
+        time += 1.0 / 60.0;
+        let picker = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let selected_file = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &picker,
+            "correctness.case.json",
+        );
+        let _picker_opened = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &selected_file,
+            "Open selected case",
         );
         assert!(matches!(
             app.pending_case_action,
@@ -60287,6 +60655,11 @@ mod tests {
                 .expect("correctness fixture is a valid case");
         let mut app = App::automation_context(case, "/tmp/file-menu-open-case.case.json");
         app.case.description = "Unsaved edit".into();
+        app.case_path_input = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/chart/correctness.case.json"
+        )
+        .into();
 
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
@@ -60304,13 +60677,36 @@ mod tests {
             "File menu visible text: {:?}",
             collect_headless_texts(&menu)
         );
-        let _opened = click_headless_visible_text(
+        let _picker_opened = click_headless_visible_text(
             &context,
             &mut app,
             &mut frame,
             &mut time,
             &menu,
             "Open case…",
+        );
+        time += 1.0 / 60.0;
+        let picker = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(
+            find_headless_text_point(&picker, "Choose a JSON case file").is_some(),
+            "File → Open case must show the case picker: {:?}",
+            collect_headless_texts(&picker)
+        );
+        let selected_file = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &picker,
+            "correctness.case.json",
+        );
+        let _opened = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &selected_file,
+            "Open selected case",
         );
         assert!(matches!(
             app.pending_case_action,
@@ -60326,6 +60722,40 @@ mod tests {
             )
             .is_some(),
             "File → Open case must expose the unsaved-change confirmation"
+        );
+    }
+
+    #[test]
+    fn case_loading_progress_overlay_blocks_input_and_shows_file_name() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let mut app = App::automation_context(case, "/tmp/loading-overlay-start.case.json");
+        app.case_path_input = "/tmp/large-investigation.case.json".into();
+        let (sender, receiver) = mpsc::channel();
+        let _sender = sender;
+        app.case_load_worker = Some(receiver);
+        app.case_load_progress = Some(std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(1)));
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let visible = collect_headless_texts(&shapes);
+        assert!(
+            visible.iter().any(|text| text.contains("Opening case")),
+            "loading overlay: {visible:?}"
+        );
+        assert!(
+            visible
+                .iter()
+                .any(|text| text.contains("large-investigation.case.json")),
+            "loading filename: {visible:?}"
+        );
+        assert!(
+            visible
+                .iter()
+                .any(|text| text.contains("Parsing case data")),
+            "loading phase: {visible:?}"
         );
     }
 
@@ -60353,13 +60783,31 @@ mod tests {
         );
         time += 1.0 / 60.0;
         let menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
-        let _open = click_headless_visible_text(
+        let _picker_requested = click_headless_visible_text(
             &context,
             &mut app,
             &mut frame,
             &mut time,
             &menu,
             "Open case…",
+        );
+        time += 1.0 / 60.0;
+        let picker = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let selected_file = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &picker,
+            "correctness.case.json",
+        );
+        let _confirmation_action_shapes = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &selected_file,
+            "Open selected case",
         );
         assert!(matches!(
             app.pending_case_action,
@@ -60465,35 +60913,45 @@ mod tests {
             egui::Rect::from_min_size(egui::Pos2::ZERO, viewport).contains(open_case),
             "Open case menu item remains inside the compact viewport"
         );
-        time += 1.0 / 60.0;
-        render_headless_app_frame_at(
+        let _picker_opened = click_headless_visible_text_at(
             &context,
             &mut app,
             &mut frame,
-            time,
-            vec![
-                egui::Event::PointerMoved(open_case),
-                egui::Event::PointerButton {
-                    pos: open_case,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::default(),
-                },
-            ],
+            &mut time,
+            &menu,
+            "Open case…",
             viewport,
         );
         time += 1.0 / 60.0;
-        render_headless_app_frame_at(
+        let picker = render_headless_app_frame_at(
             &context,
             &mut app,
             &mut frame,
             time,
-            vec![egui::Event::PointerButton {
-                pos: open_case,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::default(),
-            }],
+            Vec::new(),
+            viewport,
+        );
+        assert!(
+            find_headless_text_point(&picker, "Choose a JSON case file").is_some(),
+            "compact case picker text: {:?}",
+            collect_headless_texts(&picker)
+        );
+        let selected_file = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &picker,
+            "correctness.case.json",
+            viewport,
+        );
+        let _confirmation_action_shapes = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &selected_file,
+            "Open selected case",
             viewport,
         );
         assert!(matches!(
@@ -60555,6 +61013,7 @@ mod tests {
             }],
             viewport,
         );
+        wait_for_case_load(&mut app, &context);
         assert!(app.pending_case_action.is_none());
         assert_eq!(app.case_path, app.case_path_input);
         assert_eq!(app.case.entities.len(), 8);
@@ -60587,6 +61046,8 @@ mod tests {
         let mut app = App::automation_context(case, &active_path_string);
         app.case_path_input = invalid_path_string.clone();
         app.request_case_action(super::PendingCaseAction::Open);
+        let context = egui::Context::default();
+        wait_for_case_load(&mut app, &context);
 
         assert!(app.status.starts_with("LOAD FAILED ·"));
         assert!(app.status.contains("key must be a string"));
@@ -60597,7 +61058,6 @@ mod tests {
         assert_eq!(app.case_path_input, invalid_path_string);
         assert!(app.pending_case_action.is_none());
         assert!(!app.has_unsaved_changes());
-        let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
         assert!(
@@ -60642,10 +61102,10 @@ mod tests {
         let serialized = serde_json::to_vec(&case).expect("stress case serializes");
         let fixture_bytes = serialized.len();
         let fixture_sha256 = super::sha256_hex(&serialized);
-        let case_path = std::env::temp_dir().join(format!(
-            "arch-notebook-file-open-stress-{}.case.json",
-            Uuid::new_v4()
-        ));
+        let case_directory =
+            std::env::temp_dir().join(format!("arch-notebook-file-open-stress-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&case_directory).expect("create isolated case-open directory");
+        let case_path = case_directory.join("stress.case.json");
         std::fs::write(&case_path, &serialized).expect("write synthetic stress case");
         drop(serialized);
         drop(case);
@@ -60653,11 +61113,62 @@ mod tests {
         let initial_case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
                 .expect("correctness fixture remains a valid case");
+        let initial_title = initial_case.title.clone();
         let mut app =
             App::automation_context(initial_case, "/tmp/file-open-stress-start.case.json");
         app.case_path_input = case_path.to_string_lossy().into_owned();
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let toolbar = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let _file_menu = click_headless_visible_text(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File",
+        );
+        let menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let _picker_menu = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+        );
+        time += 1.0 / 60.0;
+        let picker = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(find_headless_text_point(&picker, "stress.case.json").is_some());
+        let selected_file = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &picker,
+            "stress.case.json",
+        );
         let load_started = std::time::Instant::now();
-        app.load();
+        let _load_requested = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &selected_file,
+            "Open selected case",
+        );
+        time += 1.0 / 60.0;
+        let loading_frame =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let loading_frame_ms = load_started.elapsed().as_millis();
+        assert!(app.case_load_worker.is_some());
+        assert_eq!(app.case.title, initial_title);
+        assert!(
+            find_headless_text_point(&loading_frame, "Opening case").is_some(),
+            "large file loading UI text: {:?}",
+            collect_headless_texts(&loading_frame)
+        );
+        assert!(
+            loading_frame_ms < 1_000,
+            "loading UI frame took {loading_frame_ms} ms"
+        );
+        wait_for_case_load(&mut app, &context);
         let load_elapsed_ms = load_started.elapsed().as_millis();
         assert_eq!(app.status, "CASE LOADED");
         assert_eq!(app.case.entities.len(), 50_000);
@@ -60668,17 +61179,16 @@ mod tests {
         );
         assert_eq!(app.case_path, case_path.to_string_lossy());
 
-        let context = egui::Context::default();
-        let mut frame = eframe::Frame::_new_kittest();
         let frame_started = std::time::Instant::now();
-        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        time += 1.0 / 60.0;
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         let first_frame_elapsed_ms = frame_started.elapsed().as_millis();
         assert!(find_headless_text_point(&shapes, "File").is_some());
         println!(
-            "FILE_OPEN_STRESS_JSON bytes={fixture_bytes} sha256={fixture_sha256} entities=50000 relationships=500000 load_ms={load_elapsed_ms} first_frame_ms={first_frame_elapsed_ms}"
+            "FILE_OPEN_STRESS_JSON bytes={fixture_bytes} sha256={fixture_sha256} entities=50000 relationships=500000 load_ms={load_elapsed_ms} loading_frame_ms={loading_frame_ms} first_loaded_frame_ms={first_frame_elapsed_ms}"
         );
         drop(app);
-        std::fs::remove_file(&case_path).expect("remove synthetic stress case");
+        std::fs::remove_dir_all(&case_directory).expect("remove synthetic stress directory");
     }
 
     #[test]
