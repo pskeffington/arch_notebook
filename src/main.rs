@@ -9501,11 +9501,20 @@ impl App {
         self.case_open_directory_error = None;
         self.case_open_directory_loading = true;
         let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || {
-            let result = read_case_open_directory(&directory);
-            let _ = sender.send((directory, result));
-        });
-        self.case_open_directory_worker = Some(receiver);
+        let spawn_result = thread::Builder::new()
+            .name("arch-notebook-case-directory".into())
+            .spawn(move || {
+                let result = read_case_open_directory(&directory);
+                let _ = sender.send((directory, result));
+            });
+        match spawn_result {
+            Ok(_) => self.case_open_directory_worker = Some(receiver),
+            Err(error) => {
+                self.case_open_directory_loading = false;
+                self.case_open_directory_error =
+                    Some(format!("could not start background folder scan: {error}"));
+            }
+        }
         ctx.request_repaint();
     }
 
