@@ -1309,6 +1309,40 @@ struct ConnectionTableCache {
     groups: Option<std::sync::Arc<Vec<ConnectionGroup>>>,
 }
 
+struct ConnectionTableWorkerResult {
+    key: ConnectionTableCacheKey,
+    indices: Vec<usize>,
+    groups: Vec<ConnectionGroup>,
+}
+
+struct ConnectionTableWorker {
+    key: ConnectionTableCacheKey,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<AtomicUsize>,
+    receiver: Receiver<ConnectionTableWorkerResult>,
+}
+
+struct ConnectionTableWorkerLink {
+    index: usize,
+    from: Uuid,
+    to: Uuid,
+    source_matches: bool,
+    date: Option<String>,
+    search_text: Option<String>,
+    sort_text: String,
+    confidence: u8,
+}
+
+struct ConnectionTableSnapshot {
+    key: ConnectionTableCacheKey,
+    entities: Vec<(Uuid, String, String, String)>,
+    entity_search_index: HashMap<Uuid, String>,
+    links: Vec<ConnectionTableWorkerLink>,
+    next_link: usize,
+}
+
+const CONNECTION_TABLE_SNAPSHOT_BATCH: usize = 8_192;
+
 #[derive(Clone)]
 struct ConnectedEntityCountsCache {
     chart_id: Uuid,
@@ -3376,6 +3410,8 @@ struct App {
     link_table_view: LinkTableView,
     connections_pair_filter: Option<(Uuid, Uuid)>,
     connections_table_cache: Option<ConnectionTableCache>,
+    connections_table_worker: Option<ConnectionTableWorker>,
+    connections_table_snapshot: Option<ConnectionTableSnapshot>,
     data_query: String,
     data_source_filter: Option<String>,
     connections_for_selected: bool,
@@ -4137,6 +4173,8 @@ impl Default for App {
             link_table_view: LinkTableView::Connections,
             connections_pair_filter: None,
             connections_table_cache: None,
+            connections_table_worker: None,
+            connections_table_snapshot: None,
             data_query: String::new(),
             data_source_filter: None,
             connections_for_selected: false,
@@ -6243,6 +6281,10 @@ impl App {
         self.theme_line_event_cache = None;
         self.focused_route_cache = None;
         self.connections_table_cache = None;
+        if let Some(worker) = self.connections_table_worker.take() {
+            worker.cancel.store(true, Ordering::Release);
+        }
+        self.connections_table_snapshot = None;
         self.connected_entity_counts_cache = None;
         self.linked_entity_panel_cache = None;
         self.proximity_entity_names_cache = None;
@@ -6959,7 +7001,13 @@ impl App {
             .connections_table_cache
             .as_ref()
             .is_some_and(|cache| cache.key == key);
-        if cache_matches {
+        if cache_matches
+            && (self.link_table_view == LinkTableView::LinkRecords
+                || self
+                    .connections_table_cache
+                    .as_ref()
+                    .is_some_and(|cache| cache.groups.is_some()))
+        {
             let needs_groups = self.link_table_view == LinkTableView::Connections
                 && self
                     .connections_table_cache
@@ -6991,6 +7039,349 @@ impl App {
                 .as_ref()
                 .expect("matching connection table cache");
             return (cache.indices.clone(), cache.groups.clone());
+        }
+
+        if self.link_table_view == LinkTableView::Connections {
+            if self
+                .connections_table_worker
+                .as_ref()
+                .is_some_and(|worker| worker.key != key)
+                && let Some(worker) = self.connections_table_worker.take()
+            {
+                worker.cancel.store(true, Ordering::Release);
+            }
+            let completed = self
+                .connections_table_worker
+                .as_ref()
+                .filter(|worker| worker.key == key)
+                .map(|worker| worker.receiver.try_recv());
+            match completed {
+                Some(Ok(result)) if result.key == key => {
+                    self.connections_table_worker = None;
+                    let indices = Arc::new(result.indices);
+                    let groups = Arc::new(result.groups);
+                    self.connections_table_cache = Some(ConnectionTableCache {
+                        key,
+                        indices: indices.clone(),
+                        groups: Some(groups.clone()),
+                    });
+                    self.status.clear();
+                    return (indices, Some(groups));
+                }
+                Some(Ok(_)) | Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                    self.connections_table_worker = None;
+                }
+                Some(Err(mpsc::TryRecvError::Empty)) | None => {}
+            }
+
+            if self.connections_table_worker.is_none() {
+                let terms = chart_search_terms(&self.data_query);
+                let sort = self.link_sort;
+                let source_filter = key.data_source_filter.clone();
+                let needs_search = !terms.is_empty();
+                if self
+                    .connections_table_snapshot
+                    .as_ref()
+                    .is_none_or(|snapshot| snapshot.key != key)
+                {
+                    // Warm the entity-name index while the loading state is
+                    // visible, so the first frame containing groups can stay
+                    // focused on painting the visible rows.
+                    let _ = self.cached_chart_entity_indices();
+                    let entities = self
+                        .case
+                        .entities
+                        .iter()
+                        .map(|entity| {
+                            (
+                                entity.id,
+                                entity.name.to_lowercase(),
+                                entity.kind.to_lowercase(),
+                                if needs_search {
+                                    entity_search_text(entity).to_lowercase()
+                                } else {
+                                    String::new()
+                                },
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let entity_search_index = if needs_search {
+                        entities
+                            .iter()
+                            .map(|(id, _, _, text)| (*id, text.clone()))
+                            .collect()
+                    } else {
+                        HashMap::new()
+                    };
+                    self.connections_table_snapshot = Some(ConnectionTableSnapshot {
+                        key: key.clone(),
+                        entities,
+                        entity_search_index,
+                        links: Vec::with_capacity(self.case.links.len()),
+                        next_link: 0,
+                    });
+                }
+                let snapshot = self
+                    .connections_table_snapshot
+                    .as_mut()
+                    .expect("connection snapshot initialized");
+                let end = (snapshot.next_link + CONNECTION_TABLE_SNAPSHOT_BATCH)
+                    .min(self.case.links.len());
+                for (index, link) in self.case.links[snapshot.next_link..end].iter().enumerate() {
+                    let sort_text = match sort {
+                        LinkSort::RecordId => link.connection_id.to_lowercase(),
+                        LinkSort::Relationship => link.label.to_lowercase(),
+                        LinkSort::Date => link.date.clone(),
+                        LinkSort::SourceReference => link.source_reference.to_lowercase(),
+                        LinkSort::Source | LinkSort::Target | LinkSort::Confidence => String::new(),
+                    };
+                    let search_text = needs_search
+                        .then(|| link_search_text_indexed(link, &snapshot.entity_search_index));
+                    snapshot.links.push(ConnectionTableWorkerLink {
+                        index: snapshot.next_link + index,
+                        from: link.from,
+                        to: link.to,
+                        source_matches: source_filter
+                            .as_deref()
+                            .is_none_or(|source| link.ingest_source.as_deref() == Some(source)),
+                        date: (key.timeline_filter || sort == LinkSort::Date)
+                            .then(|| link.date.clone()),
+                        search_text,
+                        sort_text,
+                        confidence: link.confidence,
+                    });
+                }
+                snapshot.next_link = end;
+                if end < self.case.links.len() {
+                    self.connections_table_cache = Some(ConnectionTableCache {
+                        key: key.clone(),
+                        indices: Arc::new(Vec::new()),
+                        groups: None,
+                    });
+                    self.status = format!(
+                        "PREPARING CONNECTIONS OVERVIEW · {end}/{} link records",
+                        self.case.links.len()
+                    );
+                    return (Arc::new(Vec::new()), None);
+                }
+                let snapshot = self
+                    .connections_table_snapshot
+                    .take()
+                    .expect("connection snapshot complete");
+                let entities = snapshot.entities;
+                let links = snapshot.links;
+                let _entity_search_index = snapshot.entity_search_index;
+                let worker_key = key.clone();
+                let cancel = Arc::new(AtomicBool::new(false));
+                let worker_cancel = cancel.clone();
+                let progress = Arc::new(AtomicUsize::new(0));
+                let worker_progress = progress.clone();
+                let (sender, receiver) = mpsc::channel();
+                let spawned = std::thread::Builder::new()
+                    .name("connections-overview".into())
+                    .spawn(move || {
+                        let entity_order = entities
+                            .iter()
+                            .map(|(id, name, kind, _)| (*id, (name.as_str(), kind.as_str())))
+                            .collect::<HashMap<_, _>>();
+                        let entity_search = entities
+                            .iter()
+                            .filter(|(_, _, _, text)| !text.is_empty())
+                            .map(|(id, _, _, text)| (*id, text.clone()))
+                            .collect::<HashMap<_, _>>();
+                        let mut indices = Vec::new();
+                        let mut grouped: HashMap<(Uuid, Uuid), Vec<usize>> = HashMap::new();
+                        for (position, link) in links.iter().enumerate() {
+                            if position % 1024 == 0 {
+                                worker_progress.store(position, Ordering::Relaxed);
+                                if worker_cancel.load(Ordering::Acquire) {
+                                    return;
+                                }
+                            }
+                            if worker_key
+                                .scoped_entity
+                                .is_some_and(|id| link.from != id && link.to != id)
+                            {
+                                continue;
+                            }
+                            if !link.source_matches {
+                                continue;
+                            }
+                            if worker_key.timeline_filter {
+                                let Some((start, end)) = worker_key.timeline_range else {
+                                    continue;
+                                };
+                                if !link
+                                    .date
+                                    .as_deref()
+                                    .and_then(parse_iso_date_ordinal)
+                                    .is_some_and(|day| (start..=end).contains(&day))
+                                {
+                                    continue;
+                                }
+                            }
+                            if let Some((first, second)) = worker_key.pair_filter
+                                && !((link.from == first && link.to == second)
+                                    || (link.from == second && link.to == first))
+                            {
+                                continue;
+                            }
+                            let matches = terms.iter().all(|term| {
+                                link.search_text
+                                    .as_deref()
+                                    .is_some_and(|text| text.contains(term))
+                                    || entity_search
+                                        .get(&link.from)
+                                        .is_some_and(|text| text.contains(term))
+                                    || entity_search
+                                        .get(&link.to)
+                                        .is_some_and(|text| text.contains(term))
+                            });
+                            if !matches {
+                                continue;
+                            }
+                            indices.push(link.index);
+                            let order_key = |id: Uuid| {
+                                entity_order
+                                    .get(&id)
+                                    .map(|(name, kind)| (*name, *kind, id))
+                                    .unwrap_or(("(missing)", "", id))
+                            };
+                            let pair = if order_key(link.from) <= order_key(link.to) {
+                                (link.from, link.to)
+                            } else {
+                                (link.to, link.from)
+                            };
+                            grouped.entry(pair).or_default().push(link.index);
+                        }
+                        worker_progress.store(links.len(), Ordering::Relaxed);
+                        if worker_cancel.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let mut groups = grouped
+                            .into_iter()
+                            .map(|((first, second), link_indices)| ConnectionGroup {
+                                first,
+                                second,
+                                link_indices,
+                            })
+                            .collect::<Vec<_>>();
+                        let entity_names = entities
+                            .iter()
+                            .map(|(id, name, _, _)| (*id, name.as_str()))
+                            .collect::<HashMap<_, _>>();
+                        let group_sort_key = |group: &ConnectionGroup| match sort {
+                            LinkSort::RecordId => (
+                                group
+                                    .link_indices
+                                    .iter()
+                                    .map(|idx| links[*idx].sort_text.clone())
+                                    .min()
+                                    .unwrap_or_default(),
+                                group.first,
+                                group.second,
+                            ),
+                            LinkSort::Source => (
+                                entity_names
+                                    .get(&group.first)
+                                    .copied()
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                                group.first,
+                                group.second,
+                            ),
+                            LinkSort::Date => (
+                                group
+                                    .link_indices
+                                    .iter()
+                                    .filter_map(|idx| links[*idx].date.as_deref())
+                                    .min()
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                                group.first,
+                                group.second,
+                            ),
+                            LinkSort::Relationship => (
+                                group
+                                    .link_indices
+                                    .iter()
+                                    .map(|idx| links[*idx].sort_text.clone())
+                                    .min()
+                                    .unwrap_or_default(),
+                                group.first,
+                                group.second,
+                            ),
+                            LinkSort::Target => (
+                                entity_names
+                                    .get(&group.second)
+                                    .copied()
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                                group.first,
+                                group.second,
+                            ),
+                            LinkSort::Confidence => (
+                                format!(
+                                    "{:03}",
+                                    255u8.saturating_sub(
+                                        group
+                                            .link_indices
+                                            .iter()
+                                            .map(|idx| links[*idx].confidence)
+                                            .max()
+                                            .unwrap_or_default()
+                                    )
+                                ),
+                                group.first,
+                                group.second,
+                            ),
+                            LinkSort::SourceReference => (
+                                group
+                                    .link_indices
+                                    .iter()
+                                    .map(|idx| links[*idx].sort_text.clone())
+                                    .min()
+                                    .unwrap_or_default(),
+                                group.first,
+                                group.second,
+                            ),
+                        };
+                        groups.sort_by_key(group_sort_key);
+                        if !worker_cancel.load(Ordering::Acquire) {
+                            let _ = sender.send(ConnectionTableWorkerResult {
+                                key: worker_key,
+                                indices,
+                                groups,
+                            });
+                        }
+                    });
+                if spawned.is_ok() {
+                    self.connections_table_worker = Some(ConnectionTableWorker {
+                        key: key.clone(),
+                        cancel,
+                        progress,
+                        receiver,
+                    });
+                    self.connections_table_cache = Some(ConnectionTableCache {
+                        key,
+                        indices: Arc::new(Vec::new()),
+                        groups: None,
+                    });
+                } else {
+                    self.status = "Could not start Connections overview worker".into();
+                    return (Arc::new(Vec::new()), None);
+                }
+            }
+            let worker = self
+                .connections_table_worker
+                .as_ref()
+                .expect("Connections worker active");
+            self.status = format!(
+                "BUILDING CONNECTIONS OVERVIEW · {}/{} links",
+                worker.progress.load(Ordering::Relaxed),
+                self.case.links.len()
+            );
+            return (Arc::new(Vec::new()), None);
         }
 
         let entity_search_index: HashMap<Uuid, String> = if self.data_query.trim().is_empty() {
@@ -7476,6 +7867,8 @@ impl App {
             link_table_view: LinkTableView::Connections,
             connections_pair_filter: None,
             connections_table_cache: None,
+            connections_table_worker: None,
+            connections_table_snapshot: None,
             data_query: String::new(),
             data_source_filter: None,
             connections_for_selected: false,
@@ -29299,8 +29692,26 @@ impl eframe::App for App {
                             }
                             if self.connections_for_selected && self.selected.is_none_or(|id|!self.case.entities.iter().any(|entity|entity.id==id)){self.connections_for_selected=false;}
                             let scoped_to=self.connections_for_selected.then_some(self.selected).flatten();
-                            let entity_names:HashMap<Uuid,(String,String)>=self.case.entities.iter().map(|entity|(entity.id,(entity.name.clone(),entity.kind.clone()))).collect();
                             let (indices, cached_groups) = self.prepare_connection_table_rows(scoped_to);
+                            if self.link_table_view == LinkTableView::Connections
+                                && cached_groups.is_none()
+                            {
+                                let progress = self.connections_table_worker.as_ref()
+                                    .map(|worker| worker.progress.load(Ordering::Relaxed))
+                                    .or_else(|| self.connections_table_snapshot.as_ref().map(|snapshot| snapshot.next_link))
+                                    .unwrap_or(0);
+                                let phase = if self.connections_table_worker.is_some() { "Building" } else { "Preparing" };
+                                ui.label(format!("{phase} Connections overview · {progress}/{} link records", self.case.links.len()));
+                                ctx.request_repaint_after(Duration::from_millis(16));
+                                return;
+                            }
+                            let connection_entity_indices = (self.link_table_view == LinkTableView::Connections)
+                                .then(|| self.cached_chart_entity_indices());
+                            let entity_names: HashMap<Uuid, (String, String)> = if self.link_table_view == LinkTableView::LinkRecords {
+                                self.case.entities.iter().map(|entity| (entity.id, (entity.name.clone(), entity.kind.clone()))).collect()
+                            } else {
+                                HashMap::new()
+                            };
                             ui.horizontal(|ui|{ui.label(format!("{} link records",indices.len()));if let Some(id)=scoped_to{if let Some(entity)=self.case.entities.iter().find(|entity|entity.id==id){ui.label(format!("Connected to {} · {}",entity.name,entity.kind));}}ui.label("Select a row to inspect; use View on chart to locate its endpoints.");});
                             if self.connections_pair_filter.is_some() {
                                 ui.horizontal(|ui| {
@@ -29342,18 +29753,15 @@ impl eframe::App for App {
                                                     let Some(group) = groups.get(row) else {
                                                         continue;
                                                     };
-                                                    let first = entity_names
-                                                        .get(&group.first)
-                                                        .map(|(name, kind)| {
-                                                            format!("{name} · {kind}")
-                                                        })
-                                                        .unwrap_or_else(|| "(missing entity)".into());
-                                                    let second = entity_names
-                                                        .get(&group.second)
-                                                        .map(|(name, kind)| {
-                                                            format!("{name} · {kind}")
-                                                        })
-                                                        .unwrap_or_else(|| "(missing entity)".into());
+                                                    let entity_label = |id: Uuid| {
+                                                        connection_entity_indices.as_ref()
+                                                            .and_then(|map| map.get(&id))
+                                                            .and_then(|index| self.case.entities.get(*index))
+                                                            .map(|entity| format!("{} · {}", entity.name, entity.kind))
+                                                            .unwrap_or_else(|| "(missing entity)".into())
+                                                    };
+                                                    let first = entity_label(group.first);
+                                                    let second = entity_label(group.second);
                                                     let mut relationships: Vec<String> = group
                                                         .link_indices
                                                         .iter()
@@ -54396,6 +54804,30 @@ mod tests {
         render_headless_app_frame_at(context, app, frame, time, events, egui::vec2(1440.0, 900.0))
     }
 
+    fn render_until_connections_ready(
+        context: &egui::Context,
+        app: &mut super::App,
+        frame: &mut eframe::Frame,
+        time: &mut f64,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut shapes = render_headless_app_frame(context, app, frame, *time, Vec::new());
+        while !app
+            .connections_table_cache
+            .as_ref()
+            .is_some_and(|cache| cache.groups.is_some())
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Connections overview worker completes within 20 seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            *time += 1.0 / 60.0;
+            shapes = render_headless_app_frame(context, app, frame, *time, Vec::new());
+        }
+        shapes
+    }
+
     fn render_headless_app_frame_at(
         context: &egui::Context,
         app: &mut super::App,
@@ -61866,6 +62298,42 @@ mod tests {
         let overview_started = std::time::Instant::now();
         let overview = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
         let overview_frame_ns = overview_started.elapsed().as_nanos();
+        assert!(
+            find_headless_text_point(&overview, "Preparing Connections overview").is_some()
+                || find_headless_text_point(&overview, "Building Connections overview").is_some()
+        );
+        let first_snapshot_progress = app
+            .connections_table_snapshot
+            .as_ref()
+            .expect("initial frame starts bounded snapshot preparation")
+            .next_link;
+        assert!(first_snapshot_progress > 0);
+        assert!(first_snapshot_progress <= super::CONNECTION_TABLE_SNAPSHOT_BATCH);
+        let mut overview = overview;
+        let mut overview_time = 0.0;
+        let mut ready_frame_ns = 0;
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !app
+            .connections_table_cache
+            .as_ref()
+            .is_some_and(|cache| cache.groups.is_some())
+        {
+            assert!(
+                std::time::Instant::now() < ready_deadline,
+                "500k overview worker completes within 20 seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            overview_time += 1.0 / 60.0;
+            let frame_started = std::time::Instant::now();
+            overview = render_headless_app_frame(
+                &context,
+                &mut app,
+                &mut frame,
+                overview_time,
+                Vec::new(),
+            );
+            ready_frame_ns = frame_started.elapsed().as_nanos();
+        }
         let overview_text = collect_headless_texts(&overview);
         assert!(
             overview_text
@@ -61885,10 +62353,6 @@ mod tests {
             visible_pairs > 0 && visible_pairs < 100,
             "only viewport connection pairs should be built; got {visible_pairs}"
         );
-        eprintln!(
-            "dense Connections frame build: {overview_frame_ns} ns for 10k entities, 500k records, 5k pairs, {visible_pairs} visible pair actions"
-        );
-
         let cached_rows = app
             .connections_table_cache
             .as_ref()
@@ -61902,7 +62366,7 @@ mod tests {
                 &context,
                 &mut app,
                 &mut frame,
-                (sample + 1) as f64 / 60.0,
+                overview_time + (sample + 1) as f64 / 60.0,
                 Vec::new(),
             );
             cached_frame_samples.push(started.elapsed().as_nanos());
@@ -61917,11 +62381,29 @@ mod tests {
                 .expect("cache is retained between repaint frames")
                 .indices
         ));
-        eprintln!("dense Connections cached frame median: {cached_median_ns} ns over five frames");
+        eprintln!(
+            "dense Connections staged loading: first frame {overview_frame_ns} ns, first ready frame {ready_frame_ns} ns, 5 warm cached median {cached_median_ns} ns for 10k entities, 500k records, 5k pairs, {visible_pairs} visible pair actions"
+        );
 
         app.data_query = "PAIR-000001".into();
-        let filtered =
-            render_headless_app_frame(&context, &mut app, &mut frame, 6.0 / 60.0, Vec::new());
+        let mut filter_time = overview_time + 1.0;
+        let mut filtered =
+            render_headless_app_frame(&context, &mut app, &mut frame, filter_time, Vec::new());
+        let filter_deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !app
+            .connections_table_cache
+            .as_ref()
+            .is_some_and(|cache| cache.groups.is_some())
+        {
+            assert!(
+                std::time::Instant::now() < filter_deadline,
+                "filtered overview worker completes within 20 seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            filter_time += 1.0 / 60.0;
+            filtered =
+                render_headless_app_frame(&context, &mut app, &mut frame, filter_time, Vec::new());
+        }
         assert!(
             collect_headless_texts(&filtered)
                 .iter()
@@ -61937,8 +62419,24 @@ mod tests {
         assert!(!std::sync::Arc::ptr_eq(&cached_rows, &filtered_rows));
 
         app.data_query.clear();
-        let restored =
-            render_headless_app_frame(&context, &mut app, &mut frame, 7.0 / 60.0, Vec::new());
+        let mut restore_time = filter_time + 1.0;
+        let mut restored =
+            render_headless_app_frame(&context, &mut app, &mut frame, restore_time, Vec::new());
+        let restore_deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !app
+            .connections_table_cache
+            .as_ref()
+            .is_some_and(|cache| cache.groups.is_some())
+        {
+            assert!(
+                std::time::Instant::now() < restore_deadline,
+                "restored overview worker completes within 20 seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            restore_time += 1.0 / 60.0;
+            restored =
+                render_headless_app_frame(&context, &mut app, &mut frame, restore_time, Vec::new());
+        }
         assert!(
             collect_headless_texts(&restored)
                 .iter()
@@ -61955,6 +62453,7 @@ mod tests {
         app.invalidate_network_groups();
         assert!(app.connections_table_cache.is_none());
 
+        app.link_table_view = super::LinkTableView::LinkRecords;
         app.link_sort = super::LinkSort::Date;
         let (sorted_rows, _) = app.prepare_connection_table_rows(None);
         assert_eq!(app.case.links[sorted_rows[0]].connection_id, "PAIR-000000");
@@ -61963,11 +62462,14 @@ mod tests {
         let (record_rows, record_groups) = app.prepare_connection_table_rows(None);
         assert!(record_groups.is_none());
         assert_eq!(app.case.links[record_rows[1]].connection_id, "PAIR-000002");
-        assert!(!std::sync::Arc::ptr_eq(&sorted_rows, &record_rows));
+        assert!(std::sync::Arc::ptr_eq(&sorted_rows, &record_rows));
         app.link_table_view = super::LinkTableView::Connections;
-        let _ = app.prepare_connection_table_rows(None);
+        let mut interaction_time = restore_time + 1.0;
+        let _ =
+            render_until_connections_ready(&context, &mut app, &mut frame, &mut interaction_time);
 
         let scoped_entity = app.case.entities[2].id;
+        app.link_table_view = super::LinkTableView::LinkRecords;
         app.connections_for_selected = true;
         app.selected = Some(scoped_entity);
         let (scoped_rows, _) = app.prepare_connection_table_rows(Some(scoped_entity));
@@ -61983,6 +62485,24 @@ mod tests {
         let (filtered_rows, _) = app.prepare_connection_table_rows(Some(scoped_entity));
         assert_eq!(filtered_rows.len(), 100);
 
+        app.link_table_view = super::LinkTableView::Connections;
+        interaction_time += 1.0;
+        let _ =
+            render_until_connections_ready(&context, &mut app, &mut frame, &mut interaction_time);
+        let filtered_overview = app
+            .connections_table_cache
+            .as_ref()
+            .expect("filtered Connections worker publishes its result");
+        assert_eq!(filtered_overview.indices.len(), 100);
+        assert_eq!(
+            filtered_overview
+                .groups
+                .as_ref()
+                .expect("filtered groups publish together")
+                .len(),
+            1
+        );
+
         app.connections_pair_filter = None;
         app.connections_for_selected = false;
         app.selected = None;
@@ -61992,8 +62512,11 @@ mod tests {
         app.link_sort = super::LinkSort::Date;
         app.invalidate_network_groups();
 
-        assert!(find_headless_text_point(&overview, "View 100 records").is_some());
-        let mut click_time = 8.0 / 60.0;
+        app.link_table_view = super::LinkTableView::Connections;
+        interaction_time += 1.0;
+        let _ =
+            render_until_connections_ready(&context, &mut app, &mut frame, &mut interaction_time);
+        let mut click_time = interaction_time + 1.0 / 60.0;
         let _ = click_headless_text(
             &context,
             &mut app,
