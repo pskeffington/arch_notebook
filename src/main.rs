@@ -1292,6 +1292,7 @@ struct ConnectionGroup {
 struct ConnectionTableCacheKey {
     chart_id: Uuid,
     graph_revision: u64,
+    view: LinkTableView,
     data_query: String,
     data_source_filter: Option<String>,
     scoped_entity: Option<Uuid>,
@@ -3902,7 +3903,7 @@ enum LinkSort {
     SourceReference,
 }
 
-#[derive(PartialEq, Clone, Copy)]
+#[derive(PartialEq, Eq, Clone, Copy)]
 enum LinkTableView {
     Connections,
     LinkRecords,
@@ -6917,6 +6918,7 @@ impl App {
         ConnectionTableCacheKey {
             chart_id: self.case.active_chart_id,
             graph_revision: self.most_connected_graph_revision,
+            view: self.link_table_view,
             data_query: self.data_query.clone(),
             data_source_filter: self.data_source_filter.clone(),
             scoped_entity,
@@ -7015,12 +7017,17 @@ impl App {
                 link_matches_search(link, &entity_search_index, &data_search_terms)
             })
             .collect();
-        sort_connection_indices(
-            &mut indices,
-            &self.case.links,
-            &self.case.entities,
-            self.link_sort,
-        );
+        // The overview sorts entity-pair groups below; sorting every record
+        // here only to regroup them adds an avoidable O(n log n) cold-frame hit.
+        // Link-record order is prepared when that view is opened.
+        if self.link_table_view == LinkTableView::LinkRecords {
+            sort_connection_indices(
+                &mut indices,
+                &self.case.links,
+                &self.case.entities,
+                self.link_sort,
+            );
+        }
         let indices = std::sync::Arc::new(indices);
         let groups = if self.link_table_view == LinkTableView::Connections {
             let mut groups = grouped_connections(&self.case.entities, &self.case.links, &indices);
@@ -17679,6 +17686,8 @@ fn grouped_connections(
             )
         })
         .collect();
+    // Overview callers collect indices by enumerating source links, so each
+    // group's record indices are already in ascending order.
     for index in indices {
         let Some(link) = links.get(*index) else {
             continue;
@@ -17686,10 +17695,10 @@ fn grouped_connections(
         let order_key = |id: Uuid| {
             entity_order
                 .get(&id)
-                .cloned()
-                .unwrap_or_else(|| ("(missing)".into(), String::new()))
+                .map(|(name, kind)| (name.as_str(), kind.as_str(), id))
+                .unwrap_or(("(missing)", "", id))
         };
-        let pair = if (order_key(link.from), link.from) <= (order_key(link.to), link.to) {
+        let pair = if order_key(link.from) <= order_key(link.to) {
             (link.from, link.to)
         } else {
             (link.to, link.from)
@@ -17698,13 +17707,10 @@ fn grouped_connections(
     }
     let mut groups: Vec<ConnectionGroup> = groups
         .into_iter()
-        .map(|((first, second), mut link_indices)| {
-            link_indices.sort_unstable();
-            ConnectionGroup {
-                first,
-                second,
-                link_indices,
-            }
+        .map(|((first, second), link_indices)| ConnectionGroup {
+            first,
+            second,
+            link_indices,
         })
         .collect();
     groups.sort_by_key(|group| (group.first, group.second));
@@ -17747,7 +17753,13 @@ fn sort_connection_groups(
         }),
         LinkSort::Date => groups.sort_by_cached_key(|group| {
             (
-                link_text(group, |link| &link.date),
+                group
+                    .link_indices
+                    .iter()
+                    .filter_map(|index| links.get(*index).map(|link| link.date.as_str()))
+                    .min()
+                    .unwrap_or_default()
+                    .to_owned(),
                 group.first,
                 group.second,
             )
@@ -61240,7 +61252,7 @@ mod tests {
                 ..entity_template.clone()
             })
             .collect();
-        case.links = (0..100_000)
+        case.links = (0..500_000)
             .map(|index| super::Link {
                 from: case.entities[(index % 5_000) * 2].id,
                 to: case.entities[(index % 5_000) * 2 + 1].id,
@@ -61273,7 +61285,7 @@ mod tests {
         assert!(
             overview_text
                 .iter()
-                .any(|text| text.contains("100000 link records"))
+                .any(|text| text.contains("500000 link records"))
         );
         assert!(
             overview_text
@@ -61282,14 +61294,14 @@ mod tests {
         );
         let visible_pairs = overview_text
             .iter()
-            .filter(|text| text.starts_with("View 20 records"))
+            .filter(|text| text.starts_with("View 100 records"))
             .count();
         assert!(
             visible_pairs > 0 && visible_pairs < 100,
             "only viewport connection pairs should be built; got {visible_pairs}"
         );
         eprintln!(
-            "dense Connections frame build: {overview_frame_ns} ns for 10k entities, 100k records, 5k pairs, {visible_pairs} visible pair actions"
+            "dense Connections frame build: {overview_frame_ns} ns for 10k entities, 500k records, 5k pairs, {visible_pairs} visible pair actions"
         );
 
         let cached_rows = app
@@ -61309,7 +61321,7 @@ mod tests {
                 Vec::new(),
             );
             cached_frame_samples.push(started.elapsed().as_nanos());
-            assert!(find_headless_text_point(&frame_shapes, "View 20 records").is_some());
+            assert!(find_headless_text_point(&frame_shapes, "View 100 records").is_some());
         }
         cached_frame_samples.sort_unstable();
         let cached_median_ns = cached_frame_samples[cached_frame_samples.len() / 2];
@@ -61345,7 +61357,7 @@ mod tests {
         assert!(
             collect_headless_texts(&restored)
                 .iter()
-                .any(|text| text.contains("100000 link records"))
+                .any(|text| text.contains("500000 link records"))
         );
         assert_eq!(
             app.connections_table_cache
@@ -61353,31 +61365,38 @@ mod tests {
                 .expect("cleared query rebuilds full index")
                 .indices
                 .len(),
-            100_000
+            500_000
         );
         app.invalidate_network_groups();
         assert!(app.connections_table_cache.is_none());
 
-        app.link_sort = super::LinkSort::RecordId;
+        app.link_sort = super::LinkSort::Date;
         let (sorted_rows, _) = app.prepare_connection_table_rows(None);
         assert_eq!(app.case.links[sorted_rows[0]].connection_id, "PAIR-000000");
         assert!(!std::sync::Arc::ptr_eq(&cached_rows, &sorted_rows));
+        app.link_table_view = super::LinkTableView::LinkRecords;
+        let (record_rows, record_groups) = app.prepare_connection_table_rows(None);
+        assert!(record_groups.is_none());
+        assert_eq!(app.case.links[record_rows[1]].connection_id, "PAIR-000002");
+        assert!(!std::sync::Arc::ptr_eq(&sorted_rows, &record_rows));
+        app.link_table_view = super::LinkTableView::Connections;
+        let _ = app.prepare_connection_table_rows(None);
 
         let scoped_entity = app.case.entities[2].id;
         app.connections_for_selected = true;
         app.selected = Some(scoped_entity);
         let (scoped_rows, _) = app.prepare_connection_table_rows(Some(scoped_entity));
-        assert_eq!(scoped_rows.len(), 20);
+        assert_eq!(scoped_rows.len(), 100);
         app.data_source_filter = Some("source-b".into());
         let (source_rows, _) = app.prepare_connection_table_rows(Some(scoped_entity));
-        assert_eq!(source_rows.len(), 20);
+        assert_eq!(source_rows.len(), 100);
         app.connections_pair_filter = Some((app.case.entities[2].id, app.case.entities[3].id));
         app.connections_within_timeline_range = true;
         let january_third =
             super::parse_iso_date_ordinal("2025-01-03").expect("synthetic date parses");
         app.timeline_range = Some((january_third, january_third));
         let (filtered_rows, _) = app.prepare_connection_table_rows(Some(scoped_entity));
-        assert_eq!(filtered_rows.len(), 20);
+        assert_eq!(filtered_rows.len(), 100);
 
         app.connections_pair_filter = None;
         app.connections_for_selected = false;
@@ -61388,14 +61407,14 @@ mod tests {
         app.link_sort = super::LinkSort::Date;
         app.invalidate_network_groups();
 
-        assert!(find_headless_text_point(&overview, "View 20 records").is_some());
+        assert!(find_headless_text_point(&overview, "View 100 records").is_some());
         let mut click_time = 8.0 / 60.0;
         let _ = click_headless_text(
             &context,
             &mut app,
             &mut frame,
             &mut click_time,
-            "View 20 records",
+            "View 100 records",
         );
         assert!(matches!(
             app.link_table_view,
@@ -61412,7 +61431,7 @@ mod tests {
         assert!(
             collect_headless_texts(&pair_records)
                 .iter()
-                .any(|text| text.contains("20 link records"))
+                .any(|text| text.contains("100 link records"))
         );
         assert!(find_headless_text_point(&pair_records, "Clear pair filter").is_some());
 

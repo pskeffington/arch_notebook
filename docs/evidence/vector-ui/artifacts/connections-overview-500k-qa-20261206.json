@@ -1,0 +1,54 @@
+{
+  "task": "500k relationship Connections overview interaction and cold-frame performance",
+  "owner": "large-scale UI QA session",
+  "baseline_commit": "40467330a7ee131b805331bf1de69b368862f9ab",
+  "branch": "codex/ui-00-chart-nested-conditions",
+  "fixture": {
+    "entities": 10000,
+    "relationship_records": 500000,
+    "entity_pair_groups": 5000,
+    "viewport_visible_pair_actions": 18
+  },
+  "baseline": {
+    "result": "PASS with UI latency issue",
+    "command": "CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline connections_overview_virtualizes_pairs_and_opens_pair_records -- --nocapture",
+    "cold_frame_ns_samples": [442262228, 424099175],
+    "cached_frame_median_ns_samples": [4052267, 3721332],
+    "raw_baseline_log_retained": false,
+    "observation": "Tool output from two pre-optimization runs; both reported a 500k-record cold Connections frame above 400 ms."
+  },
+  "change": [
+    "Skip global per-record sorting while building the Connections overview; sort when Link Records view is requested.",
+    "Include the active table view in the connection cache key so sorting and grouped rows do not leak between views.",
+    "Avoid cloning normalized entity names per link during pair grouping and avoid re-sorting source-ordered record indices inside groups."
+  ],
+  "interaction_assertions": [
+    "only viewport connection-pair actions are rendered",
+    "search builds and invalidates the filtered cache",
+    "source, selected-entity, pair and timeline filters return expected records",
+    "pointer activation opens the selected pair's 100 records",
+    "switching to Link Records applies Date ordering; returning to Connections restores grouped rows"
+  ],
+  "candidate": {
+    "cold_frame_ns": 95651852,
+    "cached_frame_median_ns": 3407979,
+    "cached_frame_samples": 5,
+    "focused_test": {
+      "result": "PASS",
+      "passed": 1,
+      "failed": 0,
+      "log": "connections-overview-500k-focused-20261206.log",
+      "sha256": "76d8247ed25d36f146e66cd1fa394aa45a3a696083c75e538ac4600dfbf4166d"
+    },
+    "full_release_suite": {
+      "result": "PASS",
+      "passed": 175,
+      "failed": 0,
+      "ignored": 3,
+      "log": "connections-overview-500k-release-tests-20261206.log",
+      "sha256": "acbaf2c6a0203d4aab6fd129bea09e27d6a0b372063b7587cd33cb8d15387dd9"
+    }
+  },
+  "performance_acceptance": "PARTIAL: approximately 4.4x cold-frame improvement; candidate cold frame remains above 16.7 ms.",
+  "native_ui": "BLOCKED: no accessible display/compositor; headless egui interaction only."
+}
