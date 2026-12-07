@@ -37498,11 +37498,18 @@ fn geometric_link_lane_offsets_for_indices(
     let point_key = |point: egui::Pos2| (coordinate_key(point.x), coordinate_key(point.y));
     let mut first_entity_at_point: HashMap<(u32, u32), Uuid> = HashMap::new();
     let mut duplicate_points = HashSet::new();
-    for (entity_id, point) in entity_positions {
+    for entity_id in included_links
+        .iter()
+        .filter_map(|index| case.links.get(*index))
+        .flat_map(|link| [link.from, link.to])
+    {
+        let Some(point) = entity_positions.get(&entity_id) else {
+            continue;
+        };
         let key = point_key(*point);
         if first_entity_at_point
-            .insert(key, *entity_id)
-            .is_some_and(|first_id| first_id != *entity_id)
+            .insert(key, entity_id)
+            .is_some_and(|first_id| first_id != entity_id)
         {
             duplicate_points.insert(key);
         }
