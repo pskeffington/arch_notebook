@@ -11,7 +11,7 @@
 //! communities. These are exploratory structural partitions, not ground-truth
 //! social groups.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use uuid::Uuid;
 
@@ -40,7 +40,7 @@ where
         .enumerate()
         .map(|(index, id)| (*id, index))
         .collect();
-    let mut simple_edges = BTreeSet::new();
+    let mut simple_edges = HashSet::new();
     for (from, to) in edges {
         let (Some(&from), Some(&to)) = (id_to_index.get(&from), id_to_index.get(&to)) else {
             continue;
@@ -56,7 +56,9 @@ where
         adjacency[from].push(to);
         adjacency[to].push(from);
     }
-    // BTreeSet iteration already makes every neighbor list sorted.
+    // Neighbor order does not affect membership: per-node community counts
+    // are integer-aggregated, candidate labels are sorted before scoring, and
+    // each final group is sorted. Hash iteration avoids ordering every edge.
     let degree: Vec<usize> = adjacency.iter().map(Vec::len).collect();
     let total_degree: usize = degree.iter().sum();
 
@@ -305,6 +307,25 @@ mod tests {
             partition(&nodes, &simple_edges),
             partition(&nodes, &noisy_edges)
         );
+    }
+
+    #[test]
+    fn duplicate_heavy_edge_permutations_keep_partition_stable() {
+        let nodes: Vec<_> = (1..=24).map(|value| (id(value), "entity")).collect();
+        let mut edges: Vec<_> = (1..24)
+            .map(|value| (id(value), id(value + 1)))
+            .chain((1..=24).map(|value| (id(value), id(((value + 7) % 24) + 1))))
+            .collect();
+        let originals = edges.clone();
+        edges.extend(originals.iter().copied().map(|(from, to)| (to, from)));
+        edges.extend(originals);
+        let expected = partition(&nodes, &edges);
+
+        for rotation in [3, 17, 31, 47] {
+            edges.rotate_left(rotation);
+            assert_eq!(expected, partition(&nodes, &edges));
+        }
+        assert_total_and_connected(&nodes, &edges, &expected);
     }
 
     #[test]
