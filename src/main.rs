@@ -62854,8 +62854,10 @@ mod tests {
         ));
         let valid_directory = root.join("valid");
         let missing_directory = root.join("missing");
+        let _cleanup = TemporaryCaseDirectory(root.clone());
         std::fs::create_dir_all(&valid_directory).expect("create recovery fixture directory");
-        std::fs::write(valid_directory.join("recovery.CASE.JSON"), b"{}").unwrap();
+        std::fs::write(valid_directory.join("recovery.CASE.JSON"), b"{}")
+            .expect("write uppercase JSON recovery fixture");
         let case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
                 .expect("correctness fixture is a valid case");
@@ -62946,8 +62948,6 @@ mod tests {
             egui::Rect::from_min_size(egui::Pos2::ZERO, viewport).contains(filename),
             "recovered case entry stays visible within compact viewport"
         );
-        drop(app);
-        std::fs::remove_dir_all(&root).expect("remove case picker recovery fixtures");
     }
 
     #[test]
