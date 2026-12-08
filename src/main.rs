@@ -3410,6 +3410,35 @@ type DelimitedImportWorker = Receiver<DelimitedImportCompletion>;
 type CaseLoadWorkerResult = (String, Result<(CaseFile, String, String), String>);
 type CaseOpenDirectoryResult = (PathBuf, Result<(Vec<(PathBuf, bool)>, bool), String>);
 
+struct CancellableCaseReader<R> {
+    inner: R,
+    cancellation: Arc<AtomicBool>,
+    progress: Arc<AtomicUsize>,
+}
+
+impl<R> CancellableCaseReader<R> {
+    fn new(inner: R, cancellation: Arc<AtomicBool>, progress: Arc<AtomicUsize>) -> Self {
+        Self {
+            inner,
+            cancellation,
+            progress,
+        }
+    }
+}
+
+impl<R: Read> Read for CancellableCaseReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancellation.load(Ordering::Acquire) {
+            self.progress.store(3, Ordering::Release);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "case load canceled",
+            ));
+        }
+        self.inner.read(buffer)
+    }
+}
+
 fn read_case_open_directory(
     directory: &Path,
     cancellation: &AtomicBool,
@@ -3607,6 +3636,7 @@ struct App {
     path_link_result: Vec<usize>,
     path_analysis_worker: Option<PathAnalysisWorker>,
     case_load_worker: Option<Receiver<CaseLoadWorkerResult>>,
+    case_load_cancellation: Option<Arc<AtomicBool>>,
     case_load_progress: Option<Arc<AtomicUsize>>,
     case_path: String,
     case_path_input: String,
@@ -4385,6 +4415,7 @@ impl Default for App {
             path_link_result: Vec::new(),
             path_analysis_worker: None,
             case_load_worker: None,
+            case_load_cancellation: None,
             case_load_progress: None,
             case_path: case_path.clone(),
             case_path_input: case_path,
@@ -9528,6 +9559,7 @@ impl App {
             path_link_result: Vec::new(),
             path_analysis_worker: None,
             case_load_worker: None,
+            case_load_cancellation: None,
             case_load_progress: None,
             case_path: case_path.to_owned(),
             case_path_input: case_path.to_owned(),
@@ -10145,18 +10177,40 @@ impl App {
         let (sender, receiver) = mpsc::channel();
         let progress = Arc::new(AtomicUsize::new(0));
         let worker_progress = progress.clone();
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let worker_cancellation = cancellation.clone();
         let worker_path = requested_path.clone();
         let spawn_result = thread::Builder::new()
             .name("arch-notebook-case-load".into())
             .spawn(move || {
                 let result = (|| {
-                    let contents =
-                        fs::read_to_string(&worker_path).map_err(|error| error.to_string())?;
+                    let file = fs::File::open(&worker_path).map_err(|error| error.to_string())?;
+                    let mut reader = CancellableCaseReader::new(
+                        file,
+                        worker_cancellation.clone(),
+                        worker_progress.clone(),
+                    );
+                    let mut contents = String::new();
+                    reader
+                        .read_to_string(&mut contents)
+                        .map_err(|error| error.to_string())?;
+                    if worker_cancellation.load(Ordering::Acquire) {
+                        worker_progress.store(3, Ordering::Release);
+                        return Err("case load canceled".into());
+                    }
                     worker_progress.store(1, Ordering::Release);
                     let mut case = serde_json::from_str::<CaseFile>(&contents)
                         .map_err(|error| error.to_string())?;
+                    if worker_cancellation.load(Ordering::Acquire) {
+                        worker_progress.store(3, Ordering::Release);
+                        return Err("case load canceled".into());
+                    }
                     worker_progress.store(2, Ordering::Release);
                     normalize_snapshot_database_paths(&mut case, &worker_path);
+                    if worker_cancellation.load(Ordering::Acquire) {
+                        worker_progress.store(3, Ordering::Release);
+                        return Err("case load canceled".into());
+                    }
                     case.active_chart_zoom = clamp_chart_zoom(case.active_chart_zoom);
                     let pan = chart_pan_from_saved(case.active_chart_pan);
                     case.active_chart_pan = [pan.x, pan.y];
@@ -10164,6 +10218,10 @@ impl App {
                         serde_json::to_string(&case).map_err(|error| error.to_string())?;
                     Ok((case, contents, saved_case_json))
                 })();
+                if worker_cancellation.load(Ordering::Acquire) {
+                    worker_progress.store(3, Ordering::Release);
+                    return;
+                }
                 let _ = sender.send((worker_path, result));
             });
         if let Err(error) = spawn_result {
@@ -10171,6 +10229,7 @@ impl App {
             return;
         }
         self.case_load_worker = Some(receiver);
+        self.case_load_cancellation = Some(cancellation);
         self.case_load_progress = Some(progress);
         self.status = format!(
             "LOADING CASE · {} · READING FILE",
@@ -10186,11 +10245,13 @@ impl App {
         match state {
             Some(Ok((path, result))) => {
                 self.case_load_worker = None;
+                self.case_load_cancellation = None;
                 self.case_load_progress = None;
                 self.apply_loaded_case(path, result);
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.case_load_worker = None;
+                self.case_load_cancellation = None;
                 self.case_load_progress = None;
                 self.status = "LOAD FAILED · background case loader stopped unexpectedly".into();
             }
@@ -10217,7 +10278,11 @@ impl App {
     }
 
     fn cancel_case_load(&mut self) {
-        if self.case_load_worker.take().is_some() {
+        if self.case_load_worker.is_some() {
+            if let Some(cancellation) = self.case_load_cancellation.take() {
+                cancellation.store(true, Ordering::Release);
+            }
+            self.case_load_worker = None;
             self.case_load_progress = None;
             self.case_path_input = self.case_path.clone();
             self.status = "CASE OPEN CANCELED · CURRENT CASE KEPT".into();
@@ -66048,6 +66113,148 @@ mod tests {
             viewport.x,
             viewport.y,
             load_started.elapsed().as_millis(),
+        );
+        drop(app);
+    }
+
+    #[test]
+    #[ignore = "opt-in cancellation stress for a generated 100k / 1m case load"]
+    fn file_menu_cancels_100k_entity_1m_link_case_load() {
+        let case_directory = std::env::temp_dir().join(format!(
+            "arch-notebook-file-open-cancel-million-{}",
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&case_directory).expect("create isolated case-open directory");
+        let _cleanup = TemporaryCaseDirectory(case_directory.clone());
+        let case_path = case_directory.join("stress.case.json");
+        let stress_case = synthetic_100k_entity_1m_link_case();
+        let serialized = serde_json::to_vec(&stress_case).expect("stress case serializes");
+        let fixture_bytes = serialized.len();
+        std::fs::write(&case_path, &serialized).expect("write generated stress case");
+        drop(serialized);
+        drop(stress_case);
+
+        let initial_case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let active_title = initial_case.title.clone();
+        let active_path = "/tmp/file-open-cancel-million-start.case.json";
+        let mut app = App::automation_context(initial_case, active_path);
+        app.case_path_input = case_path.to_string_lossy().into_owned();
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let viewport = egui::vec2(1000.0, 650.0);
+        let toolbar = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _file = click_headless_visible_text_at(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File", viewport,
+        );
+        let menu = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _open = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+            viewport,
+        );
+        wait_for_case_open_directory(&mut app, &context);
+        time += 1.0 / 60.0;
+        let picker = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let selected = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &picker,
+            "stress.case.json",
+            viewport,
+        );
+        let _load = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &selected,
+            "Open selected case",
+            viewport,
+        );
+        assert!(app.case_load_worker.is_some());
+        let worker_progress = app
+            .case_load_progress
+            .as_ref()
+            .expect("case load exposes progress for cancellation")
+            .clone();
+        let worker_cancellation = app
+            .case_load_cancellation
+            .as_ref()
+            .expect("case load exposes a cancellation token")
+            .clone();
+        let loading = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        assert!(find_headless_text_point(&loading, "Cancel opening case").is_some());
+        let cancel_started = std::time::Instant::now();
+        let _canceled = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &loading,
+            "Cancel opening case",
+            viewport,
+        );
+        assert!(app.case_load_worker.is_none());
+        assert_eq!(app.case_path_input, active_path);
+        assert_eq!(app.status, "CASE OPEN CANCELED · CURRENT CASE KEPT");
+        assert!(worker_cancellation.load(super::Ordering::Acquire));
+        let cancellation_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while worker_progress.load(super::Ordering::Acquire) != 3
+            && std::time::Instant::now() < cancellation_deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let cancellation_ms = cancel_started.elapsed().as_millis();
+        assert_eq!(
+            worker_progress.load(super::Ordering::Acquire),
+            3,
+            "the background reader observes cancellation instead of parsing the entire large case"
+        );
+        assert_eq!(app.case.title, active_title);
+        assert_eq!(app.case.entities.len(), 8);
+        assert_eq!(app.case.links.len(), 8);
+        assert_eq!(app.case_path, active_path);
+        println!(
+            "FILE_OPEN_CANCEL_MILLION bytes={fixture_bytes} entities=100000 links=1000000 cancellation_ms={cancellation_ms} worker_stage={}",
+            worker_progress.load(super::Ordering::Acquire),
         );
         drop(app);
     }
