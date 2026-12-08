@@ -21630,6 +21630,41 @@ fn chart_navigator_entity_sample_indices_from_priority(
     sampled
 }
 
+fn chart_drag_entity_origins(
+    entities: &[Entity],
+    entity_indices: &HashMap<Uuid, usize>,
+    selected_entities: &HashSet<Uuid>,
+) -> HashMap<Uuid, (f32, f32)> {
+    selected_entities
+        .iter()
+        .filter_map(|entity_id| {
+            let entity = entities.get(*entity_indices.get(entity_id)?)?;
+            (!entity.position_locked).then_some((*entity_id, (entity.x, entity.y)))
+        })
+        .collect()
+}
+
+fn apply_chart_drag_delta(
+    entities: &mut [Entity],
+    entity_indices: &HashMap<Uuid, usize>,
+    drag_origins: &HashMap<Uuid, (f32, f32)>,
+    dx: f32,
+    dy: f32,
+) -> usize {
+    let mut moved = 0;
+    for (entity_id, (origin_x, origin_y)) in drag_origins {
+        if let Some(entity) = entity_indices
+            .get(entity_id)
+            .and_then(|index| entities.get_mut(*index))
+        {
+            entity.x = origin_x + dx;
+            entity.y = origin_y + dy;
+            moved += 1;
+        }
+    }
+    moved
+}
+
 fn chart_navigator_viewport(
     viewport: egui::Rect,
     canvas: egui::Rect,
@@ -32828,18 +32863,11 @@ impl eframe::App for App {
                                             self.selected = Some(entity_id);
                                             self.selected_link = None;
                                         }
-                                        self.drag_entity_origins = self
-                                            .case
-                                            .entities
-                                            .iter()
-                                            .filter(|candidate| {
-                                                self.selected_entities.contains(&candidate.id)
-                                                    && !candidate.position_locked
-                                            })
-                                            .map(|candidate| {
-                                                (candidate.id, (candidate.x, candidate.y))
-                                            })
-                                            .collect();
+                                        self.drag_entity_origins = chart_drag_entity_origins(
+                                            &self.case.entities,
+                                            &entity_indices,
+                                            &self.selected_entities,
+                                        );
                                         if position_locked {
                                             self.status = "ENTITY POSITION IS LOCKED · unlock it in Data before moving it".into();
                                         }
@@ -32935,14 +32963,13 @@ impl eframe::App for App {
                                     };
                                     let dx = bounded_delta(target_x - anchor_x, min_dx, max_dx);
                                     let dy = bounded_delta(target_y - anchor_y, min_dy, max_dy);
-                                    for entity in &mut self.case.entities {
-                                        if let Some((origin_x, origin_y)) =
-                                            self.drag_entity_origins.get(&entity.id)
-                                        {
-                                            entity.x = origin_x + dx;
-                                            entity.y = origin_y + dy;
-                                        }
-                                    }
+                                    apply_chart_drag_delta(
+                                        &mut self.case.entities,
+                                        &entity_indices,
+                                        &self.drag_entity_origins,
+                                        dx,
+                                        dy,
+                                    );
                                     self.invalidate_chart_entity_position_cache();
                                 } else if self.selected.is_none() {
                                     self.chart_pan = self.chart_pan_origin + response.drag_delta();
@@ -70501,6 +70528,49 @@ mod tests {
             None,
         );
         assert_eq!(small_sample, (0..100).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn chart_drag_updates_only_selected_unlocked_entities_at_large_scale() {
+        let template = layout_entity("Drag stress entity", "PERSON", false);
+        let entities: Vec<_> = (0..100_000)
+            .map(|index| Entity {
+                id: Uuid::from_u128(980_000 + index as u128),
+                x: index as f32 / 100_000.0,
+                y: -(index as f32) / 100_000.0,
+                position_locked: index == 98,
+                ..template.clone()
+            })
+            .collect();
+        let entity_indices: std::collections::HashMap<_, _> = entities
+            .iter()
+            .enumerate()
+            .map(|(index, entity)| (entity.id, index))
+            .collect();
+        let selected = std::collections::HashSet::from([
+            entities[17].id,
+            entities[98].id,
+            entities[99_999].id,
+            Uuid::from_u128(u128::MAX),
+        ]);
+        let origins = super::chart_drag_entity_origins(&entities, &entity_indices, &selected);
+        assert_eq!(origins.len(), 2, "missing and locked entities are excluded");
+        let mut moved_entities = entities;
+        let moved = super::apply_chart_drag_delta(
+            &mut moved_entities,
+            &entity_indices,
+            &origins,
+            0.1,
+            -0.2,
+        );
+        assert_eq!(moved, 2);
+        for index in [17, 99_999] {
+            assert_eq!(moved_entities[index].x, index as f32 / 100_000.0 + 0.1);
+            assert_eq!(moved_entities[index].y, -(index as f32) / 100_000.0 - 0.2);
+        }
+        assert_eq!(moved_entities[98].x, 98.0 / 100_000.0);
+        assert_eq!(moved_entities[50_000].x, 0.5);
+        assert_eq!(moved_entities[50_000].y, -0.5);
     }
 
     #[test]
