@@ -1,0 +1,15 @@
+Native 100k / 1m chart launch attempt — 2026-12-08
+
+Repository: /tmp/arch-notebook-remote-candidate
+Source commit: dc2fe0e9c6ae208bf4a2f4c58f950b5daf6d87bf
+Release binary: /tmp/arch-notebook-target/release/arch-notebook
+Fixture: /tmp/arch-notebook-native-100k-1m.case.json
+Fixture SHA-256: 6449ba4e7be65f5731ce851cb722c3d04e924824819a86fd5009199e7eac506f
+
+Command (normal inherited session environment):
+/tmp/arch-notebook-target/release/arch-notebook /tmp/arch-notebook-native-100k-1m.case.json
+Exit: 1
+Output:
+Error: WinitEventLoop(Os(OsError { line: 89, file: "/home/sysadmin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/winit-0.30.13/src/platform_impl/linux/wayland/event_loop/mod.rs", error: WaylandError(Connection(NoCompositor)) }))
+
+Wayland inventory was separately available through `wayland-info`: wl_compositor, pointer/keyboard seat, and HDMI-A-1 at 2560x1440 / 143.967 Hz. This does not demonstrate that the application can attach a native surface or that GPU rendering/presentation works. Native visual/input/GPU acceptance is BLOCKED for this run.

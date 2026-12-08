@@ -22,6 +22,7 @@ Arch Notebook already has the directly relevant interactive safeguards: dense ov
 | Per-node community scratch allocation | Reuse the neighbor-count `HashMap` and candidate `Vec` across nodes and sweeps instead of constructing fresh buffers for every non-isolate node. Capacity is retained only while it is within four times the current node degree (minimum 16); oversized buffers reset before processing smaller neighborhoods. | **IMPLEMENTED**; full detector A/B and full release suite pass. The capacity guard avoids the hub-specific regression observed with unconditional reuse. |
 | Separate/cached graph stages | Graphify's staged pipeline supports explicit cache boundaries. Arch Notebook already caches chart analysis and rejects stale worker results after chart changes. | **KEEP CURRENT DESIGN**; investigate cache invalidation only with a reproducible repeated-analysis profile. |
 | Dense drag-start hit testing | egui begins a drag after the pointer crosses its threshold, so using the current pointer location for drag-start picking can miss the item under the original press. | **IMPLEMENTED**: hit-test at `press_origin()` and use the cached UUID index for entity lock lookup. The 100k/1m pointer stress now exercises press, threshold movement, drag, release, and neighbor stability; see [follow-up QA](GRAPHIFY-LABS-DRAG-100K-1M-QA-01-20261208.md). |
+| Graphify v0.9.128 watch/reconcile caching | Latest upstream notes report one parse of the existing graph during reconcile, skipping Markdown link reconciliation when Markdown did not change, and indexing prior community membership during saved-label checks. | **KEEP CURRENT DESIGN**: Arch Notebook has revision-tagged worker results and chart/entity/analysis caches, but the Graphify work is in file-based incremental extraction. No equivalent hot path has been shown here; profile repeated case-load or saved-label work before changing cache boundaries. |
 
 ## Acceptance evidence
 
@@ -38,11 +39,17 @@ Arch Notebook already has the directly relevant interactive safeguards: dense ov
 | Current frame CPU/GPU performance | **OPEN** | Existing matched CPU culling evidence is recorded in [G4 culling A/B](G4-CULLING-AB-01-linux.md). GPU/compositor/presentation and native input remain unmeasured in this environment. |
 | Dense pointer drag, 100k / 1m | **PASS, headless CPU** | [Pointer stress evidence](GRAPHIFY-LABS-DRAG-100K-1M-QA-01-20261208.md): drag update 6.702 ms; same run completed navigator pan/zoom/selection and 1m-link expansion with a 10.024 ms maximum progress frame. Full suite: 202 passed, 0 failed, 9 ignored. Native presentation and Clinton-corpus behavior remain open. |
 
+## Current upstream check — 2026-12-08
+
+Graphify-Labs v0.9.128 is the current upstream release at this check. Its performance notes focus on avoiding repeated work in incremental file-graph reconciliation. The visually relevant dense-graph controls remain in v0.9.127: a self-contained Canvas 2D export for large graphs was introduced earlier in v0.9.121, while v0.9.127 added optional hull suppression, density-based auto-hide, and alpha scaling. These are code-graph export features; Arch Notebook is a local interactive relationship analyst whose multiedges and record provenance must remain individually inspectable. Retain the current Rust/egui renderer and measure native presentation before considering a rendering-mode change.
+
 ## Recommendation
 
 Do not import Graphify-Labs as a dependency. Hash-based simple-edge deduplication and capacity-aware scratch reuse are retained based on matched release measurements and deterministic partition regressions. The synthetic full-detector A/B shows improvement across sparse, duplicate-heavy, hub-heavy, and Clinton-sized workloads; the actual Clinton case must still be rerun when its file is mounted. Consider optional density-aware opacity/hull rendering only after native visual and pointer-selection acceptance can run.
 
 ## Sources
 
-- Graphify-Labs [v0.9.127 release notes](https://github.com/Graphify-Labs/graphify/releases): dense-graph hull/auto-hide/alpha controls and same-output performance work.
+- Graphify-Labs [v0.9.128 release notes](https://github.com/Graphify-Labs/graphify/releases): current incremental reconcile caching and same-output performance work.
+- Graphify-Labs [v0.9.127 release notes](https://github.com/Graphify-Labs/graphify/releases/tag/v0.9.127): dense-graph hull/auto-hide/alpha controls.
+- Graphify-Labs [v0.9.121 release notes](https://github.com/Graphify-Labs/graphify/releases/tag/v0.9.121): large-graph Canvas 2D export with deterministic community packing, viewport culling, and sparse low-zoom labels.
 - Graphify-Labs [v8 architecture](https://github.com/Graphify-Labs/graphify/blob/v8/ARCHITECTURE.md): staged Python code-graph pipeline; used here as an architectural reference, not a compatible dependency.

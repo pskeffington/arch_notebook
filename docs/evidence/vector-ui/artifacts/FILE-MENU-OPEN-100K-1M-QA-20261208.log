@@ -1,0 +1,9 @@
+    Finished `release` profile [optimized] target(s) in 0.20s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::file_menu_opens_and_renders_100k_entity_1m_link_case ... FILE_OPEN_MILLION width=1000 height=650 bytes=455593839 sha256=e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97 entities=100000 links=1000000 load_ms=2094 loading_frame_ms=0 loading_ui_frames=399 max_loading_ui_frame_ns=602939 first_canvas_ns=7712840 geometry_wait_ms=28 first_complete_frame_ns=9392382 final_poll_frame_ns=9392382
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 210 filtered out; finished in 6.33s
+
