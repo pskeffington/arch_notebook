@@ -7825,6 +7825,36 @@ impl App {
         overview
     }
 
+    fn chart_entity_at_pointer(
+        &self,
+        positions: &HashMap<Uuid, egui::Pos2>,
+        pointer: egui::Pos2,
+        zoom: f32,
+        compact_nodes: bool,
+    ) -> Option<Uuid> {
+        if compact_nodes
+            && let Some(cache) = self.chart_entity_position_cache.as_ref()
+            && std::ptr::eq(cache.positions.as_ref(), positions)
+            && let Some((_, overview)) = cache.dense_overview.as_ref()
+        {
+            return chart_entity_at_position_with_indices(
+                &self.case.entities,
+                positions,
+                overview.hit_test_indices.iter().rev().copied(),
+                pointer,
+                zoom,
+                true,
+            );
+        }
+        chart_entity_at_position_with_mode(
+            &self.case.entities,
+            positions,
+            pointer,
+            zoom,
+            compact_nodes,
+        )
+    }
+
     fn chart_relationship_types(&mut self) -> Arc<Vec<String>> {
         let chart_id = self.case.active_chart_id;
         let graph_revision = self.most_connected_graph_revision;
@@ -19521,7 +19551,26 @@ fn chart_entity_at_position_with_mode(
     zoom: f32,
     compact_nodes: bool,
 ) -> Option<Uuid> {
-    entities.iter().rev().find_map(|entity| {
+    chart_entity_at_position_with_indices(
+        entities,
+        positions,
+        (0..entities.len()).rev(),
+        pointer,
+        zoom,
+        compact_nodes,
+    )
+}
+
+fn chart_entity_at_position_with_indices(
+    entities: &[Entity],
+    positions: &HashMap<Uuid, egui::Pos2>,
+    mut candidate_indices: impl Iterator<Item = usize>,
+    pointer: egui::Pos2,
+    zoom: f32,
+    compact_nodes: bool,
+) -> Option<Uuid> {
+    candidate_indices.find_map(|index| {
+        let entity = entities.get(index)?;
         positions
             .get(&entity.id)
             .filter(|center| {
@@ -30795,8 +30844,7 @@ impl eframe::App for App {
                                 !self.show_timeline || pointer.y < rect.bottom() - 105.0
                             })
                             .and_then(|pointer| {
-                                chart_entity_at_position_with_mode(
-                                    &self.case.entities,
+                                self.chart_entity_at_pointer(
                                     &entity_positions,
                                     pointer,
                                     chart_zoom,
@@ -30974,7 +31022,7 @@ impl eframe::App for App {
                             && !dense_node_detail_mode
                             && (large_focus_group_overview
                                 || chart_should_condense_visible_entities(viewport_entity_count))
-                            && (large_focus_group_overview || self.selected_entities.is_empty())
+                            && (large_focus_group_overview || self.selected_entities.len() <= 1)
                             && self.selected_link.is_none()
                             && self.path_result.is_empty()
                             && self.sql_source_focus.is_none()
@@ -30982,9 +31030,7 @@ impl eframe::App for App {
                             && timeline_range.is_none()
                             && self.link_creation_from.is_none();
                         let dense_entity_overview = if dense_node_overview {
-                            self.cached_dense_entity_overview(
-                                self.selected.or(hovered_entity_id),
-                            )
+                            self.cached_dense_entity_overview(self.selected)
                         } else {
                             Arc::new(DenseEntityOverview::default())
                         };
@@ -31937,8 +31983,7 @@ impl eframe::App for App {
                                 self.clear_chart_entity_selection();
                             } else {
                                 let positions = &entity_positions;
-                                let entity = chart_entity_at_position_with_mode(
-                                    &self.case.entities,
+                                let entity = self.chart_entity_at_pointer(
                                     &entity_positions,
                                     pos,
                                     self.chart_zoom,
@@ -32100,8 +32145,7 @@ impl eframe::App for App {
                         }
                         if response.secondary_clicked() && !self.link_creation_armed {
                             if let Some(pos) = response.interact_pointer_pos() {
-                                if let Some(entity_id) = chart_entity_at_position_with_mode(
-                                    &self.case.entities,
+                                if let Some(entity_id) = self.chart_entity_at_pointer(
                                     &entity_positions,
                                     pos,
                                     self.chart_zoom,
@@ -32164,8 +32208,7 @@ impl eframe::App for App {
                                         self.selected_link = None;
                                     }
                                 } else if !self.link_creation_armed && !self.chart_navigator_dragging {
-                                    let entity_hit = chart_entity_at_position_with_mode(
-                                        &self.case.entities,
+                                    let entity_hit = self.chart_entity_at_pointer(
                                         &entity_positions,
                                         pos,
                                         self.chart_zoom,
@@ -32992,27 +33035,38 @@ impl eframe::App for App {
                         }
                         ui.add_space(12.0);
                         if let Some(selected_id) = self.selected {
-                            const LINKED_ENTITY_PAGE_SIZE: usize = 25;
                             let page_id = egui::Id::new(("linked_entities_page", selected_id));
                             let mut linked_page = ui
                                 .ctx()
                                 .data(|data| data.get_temp::<usize>(page_id).unwrap_or_default());
-                            let linked_entities = self.linked_entity_panel_rows(selected_id);
-                            let linked_count = linked_entities.len();
-                            let page_count = linked_entities.len().div_ceil(LINKED_ENTITY_PAGE_SIZE);
-                            linked_page = linked_page.min(page_count.saturating_sub(1));
-                            let visible_linked_rows = linked_entity_page_range(
-                                linked_entities.len(),
-                                linked_page,
-                                LINKED_ENTITY_PAGE_SIZE,
+                            let cached_linked_count = self
+                                .linked_entity_panel_cache
+                                .as_ref()
+                                .filter(|cache| {
+                                    cache.chart_id == self.case.active_chart_id
+                                        && cache.graph_revision
+                                            == self.most_connected_graph_revision
+                                        && cache.selected_entity == selected_id
+                                })
+                                .map(|cache| cache.rows.len());
+                            let linked_header = cached_linked_count.map_or_else(
+                                || "LINKED ENTITIES · expand to load".to_owned(),
+                                |count| format!("LINKED ENTITIES · {count}"),
                             );
-                            egui::CollapsingHeader::new(format!(
-                                "LINKED ENTITIES · {}",
-                                linked_count
-                            ))
+                            egui::CollapsingHeader::new(linked_header)
                             .id_salt(("linked_entities", selected_id))
                             .default_open(false)
                             .show(ui, |ui| {
+                                const LINKED_ENTITY_PAGE_SIZE: usize = 25;
+                                let linked_entities = self.linked_entity_panel_rows(selected_id);
+                                let page_count =
+                                    linked_entities.len().div_ceil(LINKED_ENTITY_PAGE_SIZE);
+                                linked_page = linked_page.min(page_count.saturating_sub(1));
+                                let visible_linked_rows = linked_entity_page_range(
+                                    linked_entities.len(),
+                                    linked_page,
+                                    LINKED_ENTITY_PAGE_SIZE,
+                                );
                                 let selected_name = self
                                     .case
                                     .entities
@@ -37500,6 +37554,7 @@ struct DenseEntityMarker {
 struct DenseEntityOverview {
     visible_entity_count: usize,
     markers: HashMap<usize, DenseEntityMarker>,
+    hit_test_indices: Vec<usize>,
 }
 
 fn chart_dense_entity_overview(
@@ -37574,9 +37629,12 @@ fn chart_dense_entity_overview_from_positions(
     for (anchor, marker) in cells.into_values() {
         markers.insert(anchor, marker);
     }
+    let mut hit_test_indices: Vec<_> = markers.keys().copied().collect();
+    hit_test_indices.sort_unstable();
     DenseEntityOverview {
         visible_entity_count,
         markers,
+        hit_test_indices,
     }
 }
 
@@ -55852,19 +55910,21 @@ mod tests {
         time: &mut f64,
     ) -> Vec<egui::epaint::ClippedShape> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while app.chart_entity_position_cache.is_none() {
+        let mut shapes = render_headless_app_frame(context, app, frame, *time, Vec::new());
+        while !app
+            .chart_entity_position_cache
+            .as_ref()
+            .is_some_and(|cache| cache.zoom == app.chart_zoom && cache.pan == app.chart_pan)
+        {
             assert!(
                 std::time::Instant::now() < deadline,
-                "dense chart geometry worker completes within five seconds"
+                "dense chart geometry worker completes for the current pan/zoom within five seconds"
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
             *time += 1.0 / 60.0;
-            let shapes = render_headless_app_frame(context, app, frame, *time, Vec::new());
-            if app.chart_entity_position_cache.is_some() {
-                return shapes;
-            }
+            shapes = render_headless_app_frame(context, app, frame, *time, Vec::new());
         }
-        render_headless_app_frame(context, app, frame, *time, Vec::new())
+        shapes
     }
 
     #[test]
@@ -56308,6 +56368,203 @@ mod tests {
                 "scope": "headless full-app egui frame build and egui CPU tessellation on the same input chart, viewport, zoom, and pan; opt-in show-all-labels and whole-chart-group-focus modes exercise dense overview bounds; focused records are prioritized within the same zoom-sized route sample; culling can change clipped draw output; excludes GPU, compositor, presentation, input-to-display latency, and FPS"
             }))
             .expect("serialize benchmark report")
+        );
+    }
+
+    #[test]
+    #[ignore = "opt-in pointer-driven pan, zoom, and entity selection on a generated 100k / 1m chart"]
+    fn large_chart_pointer_pan_zoom_and_selection_remain_responsive() {
+        use std::time::Instant;
+
+        let case = synthetic_100k_entity_1m_link_case();
+        let mut app = App::automation_context(case, "/tmp/large-chart-pointer-stress.case.json");
+        app.page = super::WorkspacePage::Chart;
+        app.chart_zoom = 1.0;
+        app.chart_pan = egui::Vec2::ZERO;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
+
+        let viewport = app
+            .chart_entity_position_cache
+            .as_ref()
+            .expect("first dense chart frame publishes geometry")
+            .viewport;
+        let navigator = egui::Rect::from_min_size(
+            viewport.right_top() + egui::vec2(-166.0, 12.0),
+            egui::vec2(154.0, 116.0),
+        );
+        let navigator_map = egui::Rect::from_min_max(
+            navigator.min + egui::vec2(8.0, 26.0),
+            navigator.max - egui::vec2(8.0, 8.0),
+        );
+        let pan_before = app.chart_pan;
+        let pan_target = egui::pos2(
+            navigator_map.left() + navigator_map.width() * 0.22,
+            navigator_map.top() + navigator_map.height() * 0.28,
+        );
+        let pan_started = Instant::now();
+        click_headless_point(&context, &mut app, &mut frame, &mut time, pan_target);
+        let pan_update_ns = pan_started.elapsed().as_nanos();
+        assert!(
+            (app.chart_pan - pan_before).length() > 1.0,
+            "clicking the navigator map pans the full-size chart"
+        );
+        render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
+
+        let viewport = app
+            .chart_entity_position_cache
+            .as_ref()
+            .expect("panned chart republishes geometry")
+            .viewport;
+        let pointer = viewport.center() + egui::vec2(-40.0, -20.0);
+        let coordinates = super::ChartCoordinateMap::for_case(&app.case);
+        let before_zoom = super::ChartTransform::with_coordinates(
+            viewport,
+            app.chart_zoom,
+            app.chart_pan,
+            coordinates,
+        )
+        .screen_to_normalized(pointer)
+        .expect("zoom pointer is within chart viewport");
+        time += 1.0 / 60.0;
+        let zoom_started = Instant::now();
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(pointer),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 240.0),
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        let zoom_update_ns = zoom_started.elapsed().as_nanos();
+        assert!(
+            app.chart_zoom > 1.0,
+            "wheel input zooms in on a dense chart"
+        );
+        let viewport = app
+            .chart_entity_position_cache
+            .as_ref()
+            .map(|cache| cache.viewport)
+            .unwrap_or(viewport);
+        let after_zoom = super::ChartTransform::with_coordinates(
+            viewport,
+            app.chart_zoom,
+            app.chart_pan,
+            coordinates,
+        )
+        .screen_to_normalized(pointer)
+        .expect("zoom retains a valid chart viewport");
+        assert!(
+            (before_zoom.x - after_zoom.x).abs() < 0.0001
+                && (before_zoom.y - after_zoom.y).abs() < 0.0001,
+            "wheel zoom keeps the pointer anchored in graph coordinates"
+        );
+
+        render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
+        let cache = app
+            .chart_entity_position_cache
+            .as_ref()
+            .expect("zoomed chart publishes geometry");
+        let overview = cache
+            .dense_overview
+            .as_ref()
+            .map(|(_, overview)| overview)
+            .expect("dense overview exposes its bounded hit-test representatives");
+        let selection_point = overview
+            .hit_test_indices
+            .iter()
+            .filter_map(|index| {
+                app.case.entities.get(*index)?;
+                let point = *cache.positions.get(&app.case.entities[*index].id)?;
+                Some(point)
+            })
+            .find(|point| {
+                cache.viewport.shrink(100.0).contains(*point) && !navigator.contains(*point)
+            })
+            .expect(
+                "zoomed chart has a visible compact entity marker outside the navigator overlay",
+            );
+        let expected_entity = app
+            .chart_entity_at_pointer(&cache.positions, selection_point, app.chart_zoom, true)
+            .expect("selected visible point maps to a compact entity marker");
+        time += 1.0 / 60.0;
+        let selection_press_started = Instant::now();
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(selection_point),
+                egui::Event::PointerButton {
+                    pos: selection_point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        let selection_press_ns = selection_press_started.elapsed().as_nanos();
+        time += 1.0 / 60.0;
+        let selection_release_started = Instant::now();
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: selection_point,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        let selection_release_ns = selection_release_started.elapsed().as_nanos();
+        assert!(
+            app.selected.is_some(),
+            "clicking visible marker {expected_entity} at {selection_point:?} should select an entity; selected link={:?}, status={}",
+            app.selected_link,
+            app.status,
+        );
+        assert!(
+            app.linked_entity_panel_cache.is_none(),
+            "selecting a node does not eagerly scan the million-record chart for its linked-entity panel"
+        );
+        time += 1.0 / 60.0;
+        let selection_settle_started = Instant::now();
+        render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let selection_settle_ns = selection_settle_started.elapsed().as_nanos();
+        let selected_overview = app
+            .chart_entity_position_cache
+            .as_ref()
+            .and_then(|cache| cache.dense_overview.as_ref())
+            .map(|(_, overview)| overview);
+        assert!(
+            selected_overview.is_some_and(|overview| {
+                overview.visible_entity_count > 0
+                    && overview.markers.len() < overview.visible_entity_count
+            }),
+            "selecting one entity should keep the remaining dense chart condensed"
+        );
+        println!(
+            "CHART_POINTER_100K_1M pan_ms={:.3} zoom_ms={:.3} select_press_ms={:.3} select_release_ms={:.3} select_settle_ms={:.3} zoom={} pan=({}, {}) selected={}",
+            pan_update_ns as f64 / 1_000_000.0,
+            zoom_update_ns as f64 / 1_000_000.0,
+            selection_press_ns as f64 / 1_000_000.0,
+            selection_release_ns as f64 / 1_000_000.0,
+            selection_settle_ns as f64 / 1_000_000.0,
+            app.chart_zoom,
+            app.chart_pan.x,
+            app.chart_pan.y,
+            app.selected.is_some(),
         );
     }
 
@@ -65266,8 +65523,8 @@ mod tests {
         let initial =
             render_headless_app_frame_at(&context, &mut app, &mut frame, 0.0, Vec::new(), viewport);
         let initial_frame_ns = started.elapsed().as_nanos();
-        find_headless_text_rect(&initial, "LINKED ENTITIES · 9999")
-            .expect("selected hub exposes its complete unique-neighbor count");
+        find_headless_text_rect(&initial, "LINKED ENTITIES · expand to load")
+            .expect("selected hub exposes a lazy linked-entity section");
         assert_eq!(app.case.entities.len(), 10_000);
         assert_eq!(app.case.links.len(), 100_000);
         assert!(
@@ -65278,22 +65535,41 @@ mod tests {
         eprintln!(
             "dense selected-hub frame: {initial_frame_ns} ns for 10k entities, 100k records, 9,999 unique neighbors"
         );
+        assert!(
+            app.linked_entity_panel_cache.is_none(),
+            "a collapsed linked-entity section does not scan all relationship records"
+        );
+        let mut time = 0.0;
+        let expanded = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &initial,
+            "LINKED ENTITIES · expand to load",
+            viewport,
+        );
         let linked_rows = app
             .linked_entity_panel_cache
             .as_ref()
-            .expect("selected-hub frame prepares linked rows")
+            .expect("expanding the linked-entity section prepares its rows")
             .rows
             .clone();
+        assert!(
+            find_headless_text_point(&expanded, "LINKED ENTITIES · 9999").is_some(),
+            "expanded linked-entity section shows the completed unique-neighbor count"
+        );
         assert_eq!(linked_rows.len(), 9_999);
         assert_eq!(linked_rows.iter().map(|row| row.3).sum::<usize>(), 100_000);
         let mut cached_frame_samples = Vec::new();
-        for sample in 0..5 {
+        for _ in 0..5 {
             let started = std::time::Instant::now();
+            time += 1.0 / 60.0;
             let shapes = render_headless_app_frame_at(
                 &context,
                 &mut app,
                 &mut frame,
-                (sample + 1) as f64 / 60.0,
+                time,
                 Vec::new(),
                 viewport,
             );
