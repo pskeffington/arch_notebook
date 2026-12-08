@@ -1,0 +1,10 @@
+   Compiling arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
+    Finished `release` profile [optimized] target(s) in 3m 28s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::file_menu_opens_and_renders_100k_entity_1m_link_case ... FILE_OPEN_MILLION width=1000 height=650 bytes=455593839 sha256=e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97 entities=100000 links=1000000 load_ms=2110 loading_frame_ms=0 loading_ui_frames=402 max_loading_ui_frame_ns=562105 first_canvas_ns=10919271 geometry_wait_ms=22 first_complete_frame_ns=11311184 final_poll_frame_ns=11311184
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 211 filtered out; finished in 6.34s
+
