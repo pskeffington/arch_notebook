@@ -1113,7 +1113,14 @@ struct ChartEntityPositionCache {
     positions: Arc<HashMap<Uuid, egui::Pos2>>,
     visible_entity_indices: Arc<Vec<usize>>,
     route_lanes: Arc<Vec<f32>>,
-    dense_overview: Option<(Option<Uuid>, Arc<DenseEntityOverview>)>,
+    dense_overview: Option<DenseEntityOverviewCache>,
+}
+
+#[derive(Clone)]
+struct DenseEntityOverviewCache {
+    selected_entity: Option<Uuid>,
+    focus_group_revision: u64,
+    overview: Arc<DenseEntityOverview>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -1139,6 +1146,16 @@ struct ChartEntityPositionWorker {
     key: ChartEntityPositionWorkerKey,
     cancel: Arc<AtomicBool>,
     receiver: Receiver<ChartEntityPositionWorkerResult>,
+}
+
+struct DenseEntityOverviewWorker {
+    chart_id: Uuid,
+    graph_revision: u64,
+    selected_entity: Option<Uuid>,
+    focus_group_revision: u64,
+    positions: Arc<HashMap<Uuid, egui::Pos2>>,
+    cancel: Arc<AtomicBool>,
+    receiver: Receiver<DenseEntityOverview>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -3498,6 +3515,7 @@ struct App {
     chart_entity_order_worker: Option<ChartEntityOrderWorker>,
     chart_entity_position_cache: Option<ChartEntityPositionCache>,
     chart_entity_position_worker: Option<ChartEntityPositionWorker>,
+    dense_entity_overview_worker: Option<DenseEntityOverviewWorker>,
     chart_relationship_type_cache: Option<(Uuid, u64, Option<Uuid>, Arc<Vec<String>>)>,
     path_entity_candidate_cache: Option<PathEntityCandidateCache>,
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
@@ -4273,6 +4291,7 @@ impl Default for App {
             chart_entity_order_worker: None,
             chart_entity_position_cache: None,
             chart_entity_position_worker: None,
+            dense_entity_overview_worker: None,
             chart_relationship_type_cache: None,
             path_entity_candidate_cache: None,
             most_connected_analysis_cache: None,
@@ -7347,6 +7366,9 @@ impl App {
         if let Some(worker) = self.chart_entity_position_worker.take() {
             worker.cancel.store(true, Ordering::Release);
         }
+        if let Some(worker) = self.dense_entity_overview_worker.take() {
+            worker.cancel.store(true, Ordering::Release);
+        }
     }
 
     fn invalidate_network_groups(&mut self) {
@@ -7663,7 +7685,11 @@ impl App {
                             .and_then(|(selected, focus_group, overview)| {
                                 ((selected == self.selected)
                                     && (focus_group == self.chart_focus_group))
-                                    .then(|| (selected, Arc::new(overview)))
+                                    .then(|| DenseEntityOverviewCache {
+                                        selected_entity: selected,
+                                        focus_group_revision: self.chart_focus_group_revision,
+                                        overview: Arc::new(overview),
+                                    })
                             });
                     let route_lanes = Arc::new(chart_route_lanes_with_positions(
                         &self.case,
@@ -7793,9 +7819,6 @@ impl App {
             });
             self.chart_focus_group = focus_group;
             self.chart_focus_group_revision = self.chart_focus_group_revision.wrapping_add(1);
-            if let Some(cache) = self.chart_entity_position_cache.as_mut() {
-                cache.dense_overview = None;
-            }
         }
         if self
             .chart_focus_group
@@ -7809,30 +7832,137 @@ impl App {
 
     fn cached_dense_entity_overview(
         &mut self,
+        context: &egui::Context,
         individually_painted_entity: Option<Uuid>,
     ) -> Arc<DenseEntityOverview> {
         if let Some(cache) = self.chart_entity_position_cache.as_ref()
-            && let Some((cached_entity, overview)) = &cache.dense_overview
-            && *cached_entity == individually_painted_entity
+            && let Some(overview) = &cache.dense_overview
+            && overview.selected_entity == individually_painted_entity
+            && overview.focus_group_revision == self.chart_focus_group_revision
         {
-            return Arc::clone(overview);
+            return Arc::clone(&overview.overview);
         }
         let Some(cache) = self.chart_entity_position_cache.as_ref() else {
             return Arc::new(DenseEntityOverview::default());
         };
         let rect = cache.viewport;
         let positions = Arc::clone(&cache.positions);
-        let focus_group = self.chart_focus_group.as_ref();
-        let individually_painted = individually_painted_entity.into_iter().collect();
+        let chart_id = cache.chart_id;
+        let graph_revision = cache.graph_revision;
+        let focus_group_revision = self.chart_focus_group_revision;
+        let stale_overview = cache
+            .dense_overview
+            .as_ref()
+            .map(|overview| Arc::clone(&overview.overview));
+        let focus_group = self.chart_focus_group.clone();
+
+        let worker_matches = self
+            .dense_entity_overview_worker
+            .as_ref()
+            .is_some_and(|worker| {
+                worker.chart_id == chart_id
+                    && worker.graph_revision == graph_revision
+                    && worker.selected_entity == individually_painted_entity
+                    && worker.focus_group_revision == focus_group_revision
+                    && Arc::ptr_eq(&worker.positions, &positions)
+            });
+        if !worker_matches && let Some(worker) = self.dense_entity_overview_worker.take() {
+            worker.cancel.store(true, Ordering::Release);
+        }
+        if worker_matches {
+            let completed = self
+                .dense_entity_overview_worker
+                .as_ref()
+                .map(|worker| worker.receiver.try_recv());
+            match completed {
+                Some(Ok(overview)) => {
+                    self.dense_entity_overview_worker = None;
+                    let overview = Arc::new(overview);
+                    if let Some(cache) = self.chart_entity_position_cache.as_mut() {
+                        cache.dense_overview = Some(DenseEntityOverviewCache {
+                            selected_entity: individually_painted_entity,
+                            focus_group_revision,
+                            overview: Arc::clone(&overview),
+                        });
+                    }
+                    return overview;
+                }
+                Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                    self.dense_entity_overview_worker = None;
+                }
+                Some(Err(mpsc::TryRecvError::Empty)) => {
+                    context.request_repaint_after(Duration::from_millis(16));
+                    return stale_overview
+                        .unwrap_or_else(|| Arc::new(DenseEntityOverview::default()));
+                }
+                None => {}
+            }
+        }
+
+        let individually_painted: HashSet<Uuid> = individually_painted_entity.into_iter().collect();
+        if self.case.entities.len() > DENSE_CHART_ENTITY_LIMIT {
+            let entities = self
+                .case
+                .entities
+                .iter()
+                .enumerate()
+                .map(|(index, entity)| (index, entity.id))
+                .collect::<Vec<_>>();
+            let worker_positions = Arc::clone(&positions);
+            let worker_focus_group = focus_group.clone();
+            let worker_individually_painted = individually_painted.clone();
+            let worker_cancel = Arc::new(AtomicBool::new(false));
+            let cancel = Arc::clone(&worker_cancel);
+            let (sender, receiver) = mpsc::channel();
+            let worker_started = std::thread::Builder::new()
+                .name("dense-chart-overview".into())
+                .spawn(move || {
+                    let cancellable_entities = entities
+                        .into_iter()
+                        .enumerate()
+                        .take_while(|(index, _)| {
+                            index % 512 != 0 || !cancel.load(Ordering::Acquire)
+                        })
+                        .map(|(_, entity)| entity);
+                    let overview = chart_dense_entity_overview_from_positions(
+                        cancellable_entities,
+                        &worker_positions,
+                        rect,
+                        &worker_individually_painted,
+                        worker_focus_group.as_ref(),
+                    );
+                    if !cancel.load(Ordering::Acquire) {
+                        let _ = sender.send(overview);
+                    }
+                });
+            if worker_started.is_ok() {
+                self.dense_entity_overview_worker = Some(DenseEntityOverviewWorker {
+                    chart_id,
+                    graph_revision,
+                    selected_entity: individually_painted_entity,
+                    focus_group_revision,
+                    positions,
+                    cancel: worker_cancel,
+                    receiver,
+                });
+                context.request_repaint_after(Duration::from_millis(16));
+                return stale_overview.unwrap_or_else(|| Arc::new(DenseEntityOverview::default()));
+            }
+        }
+
         let overview = Arc::new(chart_dense_entity_overview(
             &self.case.entities,
             &positions,
             rect,
             &individually_painted,
-            focus_group,
+            focus_group.as_ref(),
         ));
         if let Some(cache) = self.chart_entity_position_cache.as_mut() {
-            cache.dense_overview = Some((individually_painted_entity, Arc::clone(&overview)));
+            cache.dense_overview = Some(DenseEntityOverviewCache {
+                selected_entity: individually_painted_entity,
+                focus_group_revision,
+                overview: Arc::clone(&overview),
+            });
         }
         overview
     }
@@ -7847,12 +7977,12 @@ impl App {
         if compact_nodes
             && let Some(cache) = self.chart_entity_position_cache.as_ref()
             && std::ptr::eq(cache.positions.as_ref(), positions)
-            && let Some((_, overview)) = cache.dense_overview.as_ref()
+            && let Some(overview) = cache.dense_overview.as_ref()
         {
             return chart_entity_at_position_with_indices(
                 &self.case.entities,
                 positions,
-                overview.hit_test_indices.iter().rev().copied(),
+                overview.overview.hit_test_indices.iter().rev().copied(),
                 pointer,
                 zoom,
                 true,
@@ -9085,6 +9215,7 @@ impl App {
             chart_entity_order_worker: None,
             chart_entity_position_cache: None,
             chart_entity_position_worker: None,
+            dense_entity_overview_worker: None,
             chart_relationship_type_cache: None,
             path_entity_candidate_cache: None,
             most_connected_analysis_cache: None,
@@ -31068,7 +31199,7 @@ impl eframe::App for App {
                             && timeline_range.is_none()
                             && self.link_creation_from.is_none();
                         let dense_entity_overview = if dense_node_overview {
-                            self.cached_dense_entity_overview(self.selected)
+                            self.cached_dense_entity_overview(ctx, self.selected)
                         } else {
                             Arc::new(DenseEntityOverview::default())
                         };
@@ -56525,7 +56656,7 @@ mod tests {
         let overview = cache
             .dense_overview
             .as_ref()
-            .map(|(_, overview)| overview)
+            .map(|overview| &overview.overview)
             .expect("dense overview exposes its bounded hit-test representatives");
         let selection_point = overview
             .hit_test_indices
@@ -56595,11 +56726,26 @@ mod tests {
         let selection_settle_started = Instant::now();
         render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         let selection_settle_ns = selection_settle_started.elapsed().as_nanos();
+        let overview_deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while app
+            .chart_entity_position_cache
+            .as_ref()
+            .and_then(|cache| cache.dense_overview.as_ref())
+            .is_none_or(|overview| overview.selected_entity != app.selected)
+        {
+            assert!(
+                Instant::now() < overview_deadline,
+                "selected dense overview worker completes"
+            );
+            time += 1.0 / 60.0;
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let selected_overview = app
             .chart_entity_position_cache
             .as_ref()
             .and_then(|cache| cache.dense_overview.as_ref())
-            .map(|(_, overview)| overview);
+            .map(|overview| &overview.overview);
         assert!(
             selected_overview.is_some_and(|overview| {
                 overview.visible_entity_count > 0
@@ -58168,16 +58314,18 @@ mod tests {
             &reduced_route_sample,
         );
         assert!(!std::sync::Arc::ptr_eq(&first_routes, &reduced_routes));
-        let overview = app.cached_dense_entity_overview(None);
-        let repeated_overview = app.cached_dense_entity_overview(None);
+        let context = egui::Context::default();
+        let overview = app.cached_dense_entity_overview(&context, None);
+        let repeated_overview = app.cached_dense_entity_overview(&context, None);
         assert!(std::sync::Arc::ptr_eq(&overview, &repeated_overview));
-        let hovered_overview = app.cached_dense_entity_overview(Some(app.case.entities[0].id));
+        let hovered_overview =
+            app.cached_dense_entity_overview(&context, Some(app.case.entities[0].id));
         assert!(!std::sync::Arc::ptr_eq(&overview, &hovered_overview));
         app.set_chart_focus_group(Some(std::collections::HashSet::from([
             app.case.entities[0].id,
             app.case.entities[1].id,
         ])));
-        let focused_overview = app.cached_dense_entity_overview(None);
+        let focused_overview = app.cached_dense_entity_overview(&context, None);
         assert!(!std::sync::Arc::ptr_eq(&overview, &focused_overview));
         assert_eq!(
             focused_overview

@@ -4,8 +4,8 @@
 
 - **Task / owner:** Exercise actual chart pointer interactions at scale, isolate slow selection work, and fix avoidable UI-thread scans / Codex implementation session.
 - **Repository / branch:** `pskeffington/arch_notebook` / `codex/ui-00-chart-nested-conditions`.
-- **Source baseline:** `f28faf3f67c9e55b45f5a2078a490ca243a7fd37` (candidate includes the selected-item neighbor-table deferral).
-- **Changed product path:** `src/main.rs`.
+- **Source baseline:** `0f0ccebf87b6e32d7e7af3e44655e6680c7f5eff` (candidate moves selected overview regrouping to a worker).
+- **Changed product paths:** `src/main.rs`, `README.md`, and this report plus the latest trace artifact.
 - **Fixture:** Deterministic fictional chart; 100,000 entities and 1,000,000 relationships. Same generated fixture as the earlier 100k/1m reports.
 
 ## Failure found and fixes
@@ -18,18 +18,20 @@ Dense chart hit-testing now uses sorted, cached marker representatives when the 
 
 A follow-up code-path review found a second eager neighbor scan in the selected-item inspector. It also ran while its Linked Entities section was collapsed, rebuilding all neighbors and their relationship indices on each selected-item render. That scan is now deferred until the inspector section is expanded and its rows are cached by chart, graph revision, and selected entity. The 10k / 100k selected-hub test verifies both collapsed panels stay unloaded and both load the expected 9,999 neighbors / 100,000 relationship references on expansion.
 
+The next trace isolated the remaining selection spike: changing the individually painted entity synchronously regrouped all visible nodes into dense screen-space markers. The selected-state grouping now runs on a cancellable worker, reuses the prior overview while it runs, and replaces that overview when the worker result matches the current chart, graph revision, transform cache, selection, and focus group. The worker checks cancellation while scanning. The full-scale pointer test waits for the selected overview result and verifies it eventually condenses the chart.
+
 ## Current-head acceptance
 
 | Check | Result | Evidence |
 |---|---|---|
 | Full optimized Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline` — exit 0, 201 passed, 0 failed, 8 ignored. |
 | Selected hub, 10k entities / 100k links | **PASS** | `selected_hub_panel_handles_hundred_thousand_records_and_pages_all_neighbors` verifies both collapsed sections leave their row caches empty, each expansion loads 9,999 unique neighbors / 100,000 relationship references, and stable repaints reuse the caches. |
-| Real pointer pan, zoom, and entity selection, 100k / 1m | **PASS, interaction; frame budget not fully met** | Ignored optimized acceptance `large_chart_pointer_pan_zoom_and_selection_remain_responsive` passed. It clicks the navigator to pan, sends a wheel event to zoom while preserving the graph coordinate under the pointer, then clicks a visible compact marker and confirms entity selection and condensed overview. |
-| Optimized action update timings | **MEASURED; selection path improved, settle remains over 16.7 ms** | Pan click (two UI updates) 18.740 ms total; zoom update 10.717 ms; entity press 8.580 ms; entity release 9.031 ms; selected-state settle update 22.762 ms. These are full headless app update durations, not presentation or GPU timings. |
-| Chart phase trace after both lazy-load fixes | **PASS for removal of collapsed-panel neighbor scans; residual canvas work remains** | Across 35 measured chart frames: Analysis panel maximum 4.260 ms, canvas panel maximum 17.208 ms, chart preparation maximum 2.955 ms, entity paint maximum 0.238 ms, and chart picking 0.043 ms. Raw trace: [phase diagnostics](artifacts/CHART-POINTER-100K-1M-LAZY-BOTH-20261207.jsonl), SHA-256 `8b45b2ba7eabc9d4047bd86fe7bd718f01b5923cb70bdd90095ff84d02ea5ab6`. |
+| Real pointer pan, zoom, and entity selection, 100k / 1m | **PASS** | Ignored optimized acceptance `large_chart_pointer_pan_zoom_and_selection_remain_responsive` passed. It clicks the navigator to pan, sends a wheel event to zoom while preserving the graph coordinate under the pointer, then clicks a visible compact marker and confirms entity selection and condensed overview. |
+| Optimized action update timings | **PASS; measured interaction updates below 16.7 ms** | Pan click (two UI updates) 18.596 ms total; zoom update 9.479 ms; entity press 8.304 ms; entity release 8.808 ms; selected-state settle update 12.975 ms. Each selection update and settle is below 16.7 ms; the two-update pan total is not a single frame. These are full headless app update durations, not presentation or GPU timings. |
+| Chart phase trace after lazy neighbor tables and worker overview | **PASS; observed chart phases below 16.7 ms** | Across 34 measured chart frames: Analysis panel maximum 3.673 ms, canvas panel maximum 7.819 ms, chart preparation maximum 2.418 ms, entity paint maximum 0.265 ms, and chart picking 0.048 ms. Raw trace: [phase diagnostics](artifacts/CHART-POINTER-100K-1M-OVERVIEW-WORKER-20261207.jsonl), SHA-256 `85733ee5b6a1c88d45be8edf5cddfe321e6fe2ef8ef040a458c73ae56ea46bed`. |
 | Native display / GPU / compositor | **NOT MEASURED** | Headless egui input and CPU only; no physical display presentation claim. |
 
-The before/after phase timings are from separate runs and are not paired benchmarks. The second deferral lowered the observed Analysis panel maximum from 14.394 ms to 4.260 ms in these runs. The settle update remains 22.762 ms and the canvas phase peaks at 17.208 ms, so this interaction path still does not meet a strict 16.7 ms full-app CPU update budget in every frame; this is a partial performance improvement, not a full frame-budget pass.
+The before/after phase timings are from separate runs and are not paired benchmarks. The selected overview worker lowered the observed canvas maximum from 17.208 ms to 7.819 ms and the settle update from 22.762 ms to 12.975 ms in these runs. This passes the 16.7 ms CPU update target for the measured pointer and settle updates, but it is not a native display presentation or GPU frame-pacing claim.
 
 ## Reproduction
 
