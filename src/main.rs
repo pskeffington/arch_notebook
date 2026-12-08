@@ -21512,6 +21512,7 @@ fn chart_navigator_map_point(
 
 const CHART_NAVIGATOR_ENTITY_SAMPLE_LIMIT: usize = 1_200;
 
+#[cfg(test)]
 fn chart_navigator_entity_sample_indices(
     entities: &[Entity],
     selected_entities: &HashSet<Uuid>,
@@ -21520,19 +21521,9 @@ fn chart_navigator_entity_sample_indices(
 ) -> Vec<usize> {
     let entity_count = entities.len();
     let sample_limit = entity_count.min(CHART_NAVIGATOR_ENTITY_SAMPLE_LIMIT);
-    if sample_limit == entity_count {
-        return (0..entity_count).collect();
-    }
-
     let include_focus_group =
         focus_group.is_some_and(|group| !group.is_empty() && group.len() <= sample_limit / 4);
-    if selected_entities.is_empty() && selected_entity.is_none() && !include_focus_group {
-        return (0..sample_limit)
-            .map(|slot| slot * entity_count / sample_limit)
-            .collect();
-    }
-
-    let priority: Vec<usize> = entities
+    let priority = entities
         .iter()
         .enumerate()
         .filter_map(|(index, entity)| {
@@ -21543,15 +21534,69 @@ fn chart_navigator_entity_sample_indices(
             .then_some(index)
         })
         .collect();
+    chart_navigator_entity_sample_indices_from_priority(
+        entity_count,
+        selected_entity
+            .and_then(|entity_id| entities.iter().position(|entity| entity.id == entity_id)),
+        priority,
+    )
+}
+
+fn chart_navigator_entity_sample_indices_from_entity_indices(
+    entity_count: usize,
+    entity_indices: &HashMap<Uuid, usize>,
+    selected_entities: &HashSet<Uuid>,
+    selected_entity: Option<Uuid>,
+    focus_group: Option<&HashSet<Uuid>>,
+) -> Vec<usize> {
+    let sample_limit = entity_count.min(CHART_NAVIGATOR_ENTITY_SAMPLE_LIMIT);
+    let include_focus_group =
+        focus_group.is_some_and(|group| !group.is_empty() && group.len() <= sample_limit / 4);
+    let mut priority: Vec<_> = selected_entities
+        .iter()
+        .filter_map(|entity_id| entity_indices.get(entity_id).copied())
+        .collect();
+    if let Some(index) = selected_entity.and_then(|entity_id| entity_indices.get(&entity_id)) {
+        priority.push(*index);
+    }
+    if include_focus_group {
+        priority.extend(
+            focus_group
+                .into_iter()
+                .flat_map(|group| group.iter())
+                .filter_map(|entity_id| entity_indices.get(entity_id).copied()),
+        );
+    }
+    priority.sort_unstable();
+    priority.dedup();
+    chart_navigator_entity_sample_indices_from_priority(
+        entity_count,
+        selected_entity.and_then(|entity_id| entity_indices.get(&entity_id).copied()),
+        priority,
+    )
+}
+
+fn chart_navigator_entity_sample_indices_from_priority(
+    entity_count: usize,
+    selected_entity_index: Option<usize>,
+    priority: Vec<usize>,
+) -> Vec<usize> {
+    let sample_limit = entity_count.min(CHART_NAVIGATOR_ENTITY_SAMPLE_LIMIT);
+    if sample_limit == entity_count {
+        return (0..entity_count).collect();
+    }
+
+    if priority.is_empty() {
+        return (0..sample_limit)
+            .map(|slot| slot * entity_count / sample_limit)
+            .collect();
+    }
 
     if priority.len() >= sample_limit {
         let mut sampled: Vec<usize> = (0..sample_limit)
             .map(|slot| priority[slot * priority.len() / sample_limit])
             .collect();
-        if let Some(selected_entity) = selected_entity
-            && let Some(selected_index) = entities
-                .iter()
-                .position(|entity| entity.id == selected_entity)
+        if let Some(selected_index) = selected_entity_index
             && !sampled.contains(&selected_index)
         {
             sampled[0] = selected_index;
@@ -32345,11 +32390,21 @@ impl eframe::App for App {
                             navigator_rect.min + egui::vec2(8.0, 26.0),
                             navigator_rect.max - egui::vec2(8.0, 8.0),
                         );
-                        let navigator_entity_indices = chart_navigator_entity_sample_indices(
-                            &self.case.entities,
+                        let navigator_sample_started = Instant::now();
+                        let navigator_entity_indices =
+                            chart_navigator_entity_sample_indices_from_entity_indices(
+                            self.case.entities.len(),
+                            &entity_indices,
                             &self.selected_entities,
                             self.selected,
                             self.chart_focus_group.as_ref(),
+                        );
+                        record_chart_diagnostic(
+                            "navigator_entity_sample",
+                            navigator_sample_started.elapsed(),
+                            self.case.entities.len(),
+                            self.case.links.len(),
+                            navigator_entity_indices.len(),
                         );
                         let navigator_is_sampled =
                             navigator_entity_indices.len() < self.case.entities.len();
@@ -70381,6 +70436,22 @@ mod tests {
             Some(entities[4_998].id),
             Some(&focus_group),
         );
+        let entity_indices: std::collections::HashMap<_, _> = entities
+            .iter()
+            .enumerate()
+            .map(|(index, entity)| (entity.id, index))
+            .collect();
+        assert_eq!(
+            sample,
+            super::chart_navigator_entity_sample_indices_from_entity_indices(
+                entities.len(),
+                &entity_indices,
+                &selected_entities,
+                Some(entities[4_998].id),
+                Some(&focus_group),
+            ),
+            "cached-index sampling preserves the scan-based priority result"
+        );
 
         assert_eq!(sample.len(), super::CHART_NAVIGATOR_ENTITY_SAMPLE_LIMIT);
         assert_eq!(
@@ -70406,6 +70477,16 @@ mod tests {
             &all_selected,
             Some(entities[4_999].id),
             None,
+        );
+        assert_eq!(
+            selected_sample,
+            super::chart_navigator_entity_sample_indices_from_entity_indices(
+                entities.len(),
+                &entity_indices,
+                &all_selected,
+                Some(entities[4_999].id),
+                None,
+            )
         );
         assert_eq!(
             selected_sample.len(),
