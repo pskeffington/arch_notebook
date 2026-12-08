@@ -58096,8 +58096,94 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "opt-in large topology analysis pane label lookup benchmark"]
+    fn topology_analysis_panel_resolves_tail_proxy_labels_at_scale() {
+        use std::time::Instant;
+
+        const ENTITY_COUNT: usize = 100_000;
+        const PROXY_COUNT: usize = 8;
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        case.entities = (0..ENTITY_COUNT)
+            .map(|index| {
+                let mut entity =
+                    layout_entity(&format!("Scale entity {index:05}"), "PERSON", false);
+                entity.id = Uuid::from_u128(index as u128 + 1);
+                entity
+            })
+            .collect();
+        case.links.clear();
+        let origin = case.entities[0].id;
+        let proxies = (ENTITY_COUNT - PROXY_COUNT..ENTITY_COUNT)
+            .rev()
+            .map(|index| super::proximity::GroupProxy {
+                entity_id: case.entities[index].id,
+                distinct_group_contacts: 4,
+                distinct_counterpart_entities: 12,
+                relationship_record_count: 14,
+            })
+            .collect();
+        let mut app = App::automation_context(case, "/tmp/topology-label-scale.case.json");
+        app.selected = Some(origin);
+        app.network_proximity_analysis = Some((
+            origin,
+            std::sync::Arc::new(super::proximity::Analysis {
+                proxies,
+                ..super::proximity::Analysis::default()
+            }),
+        ));
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let viewport = egui::vec2(1_440.0, 1_600.0);
+        let visible = scroll_headless_until_text_at_viewport(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            "CROSS-GROUP PROXIES",
+            egui::pos2(1_370.0, 780.0),
+            viewport,
+        );
+        assert!(find_headless_text_rect(&visible, "CROSS-GROUP PROXIES").is_some());
+        let initial_text = collect_headless_texts(&visible);
+        assert!(
+            initial_text
+                .iter()
+                .any(|text| text.contains("Scale entity 99999")),
+            "tail proxy label missing; visible: {initial_text:?}"
+        );
+
+        let mut samples_ns = Vec::with_capacity(25);
+        for sample in 0..25 {
+            time += 1.0 / 60.0;
+            let started = Instant::now();
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            let elapsed = started.elapsed().as_nanos();
+            assert!(find_headless_text_rect(&shapes, "CROSS-GROUP PROXIES").is_some());
+            if sample >= 5 {
+                samples_ns.push(elapsed);
+            }
+        }
+        eprintln!(
+            "TOPOLOGY_LABEL_SCALE entities={ENTITY_COUNT} tail_proxies={PROXY_COUNT} viewport=1440x1600 frame_build_ns={}",
+            serde_json::to_string(&super::duration_summary(&samples_ns))
+                .expect("serialize frame timing summary"),
+        );
+    }
+
+    #[test]
     fn deep_topology_analysis_runs_off_the_chart_update_path() {
-        const ENTITY_COUNT: usize = 10_000;
+        const ENTITY_COUNT: usize = 100_000;
         let mut case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
                 .expect("checked-in chart fixture is valid");
@@ -58154,7 +58240,7 @@ mod tests {
 
     #[test]
     fn large_shortest_path_search_runs_off_the_chart_update_path() {
-        const ENTITY_COUNT: usize = 10_000;
+        const ENTITY_COUNT: usize = 100_000;
         const LINK_COUNT: usize = 100_000;
         let mut case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
@@ -62936,7 +63022,7 @@ mod tests {
     #[test]
     fn large_community_analysis_runs_in_worker_for_10k_entities_and_100k_records() {
         let mut case = super::demo_case();
-        const ENTITY_COUNT: usize = 10_000;
+        const ENTITY_COUNT: usize = 100_000;
         const LINK_COUNT: usize = 100_000;
         case.entities = (0..ENTITY_COUNT)
             .map(|index| {

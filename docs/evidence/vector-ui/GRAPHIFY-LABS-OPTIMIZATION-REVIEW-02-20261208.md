@@ -24,3 +24,24 @@ Topology analysis rows resolved names with `entities.iter().find(...)`. In a lar
 ## Graphify-Labs review outcome
 
 This follows Graphify-Labs' general advice to avoid repeating graph work, using an existing index/cache boundary. It does not port its Canvas 2D export or density-based hiding controls; those could obscure record-level relationships and need native visual and selection benchmarks first.
+
+## Matched large UI benchmark follow-up
+
+Added opt-in `tests::topology_analysis_panel_resolves_tail_proxy_labels_at_scale`, which renders the full production Chart frame at 1440×1600 with 100,000 entities and eight cross-group proxies placed at the end of the entity vector. It asserts the `CROSS-GROUP PROXIES` section and the tail entity label are actually visible, then records 20 warm frame-build samples.
+
+| Variant / run | Median frame build | P95 | Max | Result |
+| --- | ---: | ---: | ---: | --- |
+| Old linear proxy-name lookup, run 1 | 67.299 ms | 72.700 ms | 74.407 ms | **PASS**, 20 samples |
+| Cached UUID-index lookup, run 1 | 55.789 ms | 60.939 ms | 61.944 ms | **PASS**, 20 samples |
+| Old linear proxy-name lookup, adjacent run 2 | 69.221 ms | 77.476 ms | 79.402 ms | **PASS**, 20 samples |
+| Cached UUID-index lookup, adjacent run 2 | 59.173 ms | 83.600 ms | 83.713 ms | **PASS**, 20 samples |
+
+The median improved 17.1% in run 1 and 14.5% in the adjacent second pair. P95/max varied in the second pair, so this headless debug benchmark supports a lower median frame-build cost but does not establish a tail-latency improvement. Measurements include unrelated chart work and are not release-mode or native presentation results.
+
+Run the benchmark with:
+
+```sh
+CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline topology_analysis_panel_resolves_tail_proxy_labels_at_scale -- --ignored --nocapture --test-threads=1
+```
+
+A release-mode run was attempted but `/tmp` reached 97% utilization (578 MB available of 16 GB) and the compiler process disappeared while the command session remained open. It was stopped without claiming a release result. The regular compile, formatting checks, and focused dense-map regression pass on the candidate.
