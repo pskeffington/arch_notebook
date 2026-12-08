@@ -1,0 +1,9 @@
+    Finished `release` profile [optimized] target(s) in 0.13s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::existing_chart_import_snapshots_50k_entities_and_500k_links_in_bounded_steps ... EXISTING_CHART_SNAPSHOT entities=50000 links=500000 page=Chart snapshot_steps=245 max_headless_chart_frame_ms=12.291 snapshot_and_merge_ms=1874
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 211 filtered out; finished in 3.34s
+
