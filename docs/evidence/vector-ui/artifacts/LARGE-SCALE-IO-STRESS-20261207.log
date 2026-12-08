@@ -1,0 +1,36 @@
+    Finished `release` profile [optimized] target(s) in 0.12s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::file_menu_opens_and_renders_100k_entity_1m_link_case ... FILE_OPEN_MILLION width=1000 height=650 bytes=455593839 sha256=e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97 entities=100000 links=1000000 load_ms=1930 loading_frame_ms=0 loading_ui_frames=370 max_loading_ui_frame_ns=494164 first_canvas_ns=7419618 geometry_wait_ms=18 first_complete_frame_ns=8384963 final_poll_frame_ns=8384963
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 207 filtered out; finished in 5.60s
+
+    Finished `release` profile [optimized] target(s) in 0.11s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker ... CSV_DESKTOP_50K_500K input_bytes=29427833 entities=50000 links=500000 worker_plus_apply_ms=1873 max_progress_rows=550000 max_poll_frame_ms=8.135
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 207 filtered out; finished in 2.01s
+
+    Finished `release` profile [optimized] target(s) in 0.12s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::existing_chart_import_snapshots_50k_entities_and_500k_links_in_bounded_steps ... EXISTING_CHART_SNAPSHOT entities=50000 links=500000 page=Chart snapshot_steps=245 max_headless_chart_frame_ms=11.427 snapshot_and_merge_ms=1632
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 207 filtered out; finished in 2.99s
+
+    Finished `release` profile [optimized] target(s) in 0.12s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::graphml_import_worker_processes_100k_items_without_ui_thread_work ... GRAPHML_100K_SCALE input_bytes=5066856 csv_bytes=25048288 items=100000 worker_elapsed_ms=4020
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 207 filtered out; finished in 4.07s
+
