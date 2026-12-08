@@ -37620,7 +37620,7 @@ impl eframe::App for App {
             let mut navigate_to = None;
             let mut open_selected = false;
             let mut cancel_dialog = false;
-            let entries = self.case_open_entries.clone();
+            let entries = &self.case_open_entries;
             egui::Window::new("Open case")
                 .open(&mut dialog_open)
                 .collapsible(false)
@@ -37658,7 +37658,7 @@ impl eframe::App for App {
                     egui::ScrollArea::vertical()
                         .max_height(260.0)
                         .show(ui, |ui| {
-                            for (path, is_directory) in &entries {
+                            for (path, is_directory) in entries {
                                 let name = path
                                     .file_name()
                                     .unwrap_or_default()

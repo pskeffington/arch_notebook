@@ -1,0 +1,13 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
+
+running 6 tests
+test tests::case_picker_folder_change_cancels_the_stale_scan ... ok
+test tests::case_picker_discards_stale_folder_results_without_leaving_spinner_active ... ok
+test tests::case_picker_scans_large_folders_off_the_ui_thread_and_bounds_results ... ok
+test tests::case_picker_worker_start_failure_stops_spinner_and_shows_error ... ok
+test tests::compact_case_picker_reports_bad_folder_and_recovers_after_go ... ok
+test tests::compact_overflowed_case_picker_guides_user_to_narrow_folder ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 206 filtered out; finished in 0.29s
+
