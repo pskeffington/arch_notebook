@@ -45,3 +45,7 @@ CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locke
 ```
 
 A release-mode run was attempted but `/tmp` reached 97% utilization (578 MB available of 16 GB) and the compiler process disappeared while the command session remained open. It was stopped without claiming a release result. The regular compile, formatting checks, and focused dense-map regression pass on the candidate.
+
+### Release retry after target cleanup
+
+The project target was cleaned with `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo clean` (3.2 GiB regenerated artifacts removed, leaving 4.8 GiB free). A fresh release test compiled dependencies and reached `arch-notebook`, but its process disappeared while the tool session remained open; no cargo/rustc process was visible, `/tmp` still had 4.3 GiB free, and no test result was produced. The session was stopped. Release acceptance remains **BLOCKED** by the current build execution failure, independently of the earlier low-disk attempt.
