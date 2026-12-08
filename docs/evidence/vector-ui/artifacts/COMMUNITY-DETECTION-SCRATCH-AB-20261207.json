@@ -1,0 +1,59 @@
+{
+  "task": "Full community detector release-profile A/B for reusable scratch buffers",
+  "baseline_commit": "4eac26637a5d04a941a6646a41e0ed35468959c2",
+  "candidate_source": "working tree based on 92cf1e81ae036a46c61974ddc709dc75113e6388, with capacity-aware scratch reset",
+  "benchmark_source": "benchmarks/community-detection/src/main.rs",
+  "profile": "release, optimized Rust build",
+  "samples_per_run": 7,
+  "paired_runs_per_variant": 10,
+  "method": "Same standalone harness and generated fixtures; each run records the median of seven complete detected_communities calls. Baseline then candidate ran back-to-back 10 times using separate release binaries and the same machine.",
+  "results": [
+    {
+      "fixture": "sparse_10k_100k",
+      "entities": 10000,
+      "records": 100000,
+      "baseline_run_medians_ms": [79.308, 86.371, 83.907, 89.552, 77.435, 88.096, 83.409, 84.055, 84.562, 82.994],
+      "candidate_run_medians_ms": [78.956, 75.197, 82.968, 72.699, 75.067, 78.344, 75.238, 75.514, 78.264, 70.670],
+      "baseline_median_ms": 83.981,
+      "candidate_median_ms": 75.376,
+      "median_improvement_percent": 10.2
+    },
+    {
+      "fixture": "duplicates_10k_100k",
+      "entities": 10000,
+      "records": 100000,
+      "unique_pairs": 10000,
+      "baseline_run_medians_ms": [19.821, 21.407, 19.510, 21.852, 19.062, 20.066, 19.696, 20.628, 19.289, 20.468],
+      "candidate_run_medians_ms": [19.417, 19.441, 20.579, 18.434, 19.216, 17.800, 19.173, 17.914, 20.617, 17.837],
+      "baseline_median_ms": 19.944,
+      "candidate_median_ms": 19.194,
+      "median_improvement_percent": 3.8
+    },
+    {
+      "fixture": "hub_10k_100k",
+      "entities": 10000,
+      "records": 100000,
+      "unique_pairs": 9999,
+      "baseline_run_medians_ms": [16.196, 17.727, 17.890, 17.936, 16.296, 15.782, 16.402, 15.800, 15.243, 15.925],
+      "candidate_run_medians_ms": [16.075, 16.903, 16.819, 16.102, 17.085, 15.670, 16.332, 15.432, 15.717, 14.583],
+      "baseline_median_ms": 16.246,
+      "candidate_median_ms": 16.088,
+      "median_improvement_percent": 1.0
+    },
+    {
+      "fixture": "clinton_sized_synthetic_2813_6173",
+      "entities": 2813,
+      "records": 6173,
+      "baseline_run_medians_ms": [24.568, 26.901, 24.747, 26.718, 24.074, 23.744, 23.778, 25.935, 23.607, 24.409],
+      "candidate_run_medians_ms": [17.922, 17.478, 20.517, 18.341, 29.668, 30.038, 18.589, 17.679, 20.182, 17.289],
+      "baseline_median_ms": 24.489,
+      "candidate_median_ms": 18.465,
+      "median_improvement_percent": 24.6
+    }
+  ],
+  "limitations": [
+    "Synthetic graph shapes only; the Clinton corpus file was unavailable at the documented local path.",
+    "Ten process-level paired runs per variant; values show observed medians and should not be treated as a general hardware-independent guarantee.",
+    "This comparison isolates detected_communities; it does not measure worker dispatch, chart rendering, GPU, compositor, or input latency."
+  ]
+}

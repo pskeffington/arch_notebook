@@ -80,6 +80,13 @@ where
                 let current = community[node];
                 community_degree[current] -= node_degree;
 
+                let retained_capacity_limit = degree[node].saturating_mul(4).max(16);
+                if links_by_community.capacity() > retained_capacity_limit {
+                    links_by_community = HashMap::new();
+                }
+                if candidates.capacity() > retained_capacity_limit {
+                    candidates = Vec::new();
+                }
                 links_by_community.clear();
                 for neighbor in &adjacency[node] {
                     *links_by_community.entry(community[*neighbor]).or_default() += 1;
@@ -329,6 +336,18 @@ mod tests {
             assert_eq!(expected, partition(&nodes, &edges));
         }
         assert_total_and_connected(&nodes, &edges, &expected);
+    }
+
+    #[test]
+    fn high_degree_hub_releases_oversized_scratch_before_leaf_nodes() {
+        let nodes: Vec<_> = (1..=513).map(|value| (id(value), "entity")).collect();
+        let mut edges: Vec<_> = (2..=513).map(|value| (id(1), id(value))).collect();
+        let reversed: Vec<_> = edges.iter().copied().map(|(from, to)| (to, from)).collect();
+        edges.extend(reversed);
+        let groups = partition(&nodes, &edges);
+
+        assert_total_and_connected(&nodes, &edges, &groups);
+        assert_eq!(partition(&nodes, &edges), groups);
     }
 
     #[test]
