@@ -55923,6 +55923,37 @@ mod tests {
             std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_COLLAPSE_ANALYSIS_SECTIONS")
                 .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
         assert!(matches!(focus_mode.as_str(), "none" | "all-entities-group"));
+        let parse_bench_float = |name: &str, default: f32| {
+            std::env::var(name)
+                .ok()
+                .map(|value| {
+                    value
+                        .parse::<f32>()
+                        .unwrap_or_else(|_| panic!("{name} must be a number"))
+                })
+                .unwrap_or(default)
+        };
+        let saved_view = serde_json::from_str::<CaseFile>(&contents)
+            .expect("benchmark case includes its saved chart view");
+        let saved_pan = super::chart_pan_from_saved(saved_view.active_chart_pan);
+        let benchmark_zoom = parse_bench_float(
+            "ARCH_NOTEBOOK_CHART_RENDER_BENCH_ZOOM",
+            super::clamp_chart_zoom(saved_view.active_chart_zoom),
+        );
+        let benchmark_pan_x =
+            parse_bench_float("ARCH_NOTEBOOK_CHART_RENDER_BENCH_PAN_X", saved_pan.x);
+        let benchmark_pan_y =
+            parse_bench_float("ARCH_NOTEBOOK_CHART_RENDER_BENCH_PAN_Y", saved_pan.y);
+        assert!(
+            (0.25..=3.0).contains(&benchmark_zoom),
+            "benchmark zoom must be in the supported 0.25–3.0 range"
+        );
+        assert!(
+            [benchmark_pan_x, benchmark_pan_y]
+                .into_iter()
+                .all(|pan| pan.is_finite() && pan.abs() <= 100_000.0),
+            "benchmark pan must be finite and within ±100,000 points"
+        );
         let cull_first = std::env::var("ARCH_NOTEBOOK_CHART_RENDER_BENCH_CULL_FIRST")
             .map(|value| value != "false")
             .unwrap_or(true);
@@ -55936,6 +55967,8 @@ mod tests {
             let case = serde_json::from_str::<CaseFile>(&contents).expect("parse benchmark case");
             let mut app = App::automation_context(case, &case_path_display);
             app.page = super::WorkspacePage::Chart;
+            app.chart_zoom = benchmark_zoom;
+            app.chart_pan = egui::vec2(benchmark_pan_x, benchmark_pan_y);
             app.show_all_relationship_labels = show_all_labels;
             app.show_timeline = show_timeline || use_timeline_range;
             app.timeline_range = benchmark_timeline_range;
@@ -56266,9 +56299,8 @@ mod tests {
                 "timeline_range": benchmark_timeline_range,
                 "show_timeline": show_timeline || use_timeline_range,
                 "viewport_points": { "width": 1440, "height": 900 },
-                "pan_points": serde_json::from_str::<CaseFile>(&contents)
-                    .map(|case| case.active_chart_pan)
-                    .unwrap_or([0.0, 0.0]),
+                "chart_zoom": benchmark_zoom,
+                "pan_points": [benchmark_pan_x, benchmark_pan_y],
                 "culling_order": culling_order,
                 "sample_order": "culling variants alternate order within each warmup and measurement pair",
                 "variants": variants,

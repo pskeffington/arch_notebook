@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "benchmark": "headless_chart_ui_and_egui_tessellation_cpu",
+  "fixture": {
+    "kind": "deterministic fictional stress fixture",
+    "entities": 100000,
+    "relationships": 1000000,
+    "bytes": 455593839,
+    "sha256": "e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97"
+  },
+  "viewport_points": [1440, 900],
+  "samples": 5,
+  "warmups": 5,
+  "results": [
+    {
+      "zoom": 1.0,
+      "pan_points": [0.0, 0.0],
+      "culling_enabled": {
+        "first_frame_update_ms": 11.095961,
+        "warm_frame_build_median_ms": 7.236574,
+        "tessellation_median_ms": 0.665574,
+        "clipped_shapes": 2869,
+        "mesh_vertices": 68135
+      },
+      "culling_disabled": {
+        "first_frame_update_ms": 12.800753,
+        "warm_frame_build_median_ms": 6.963658,
+        "tessellation_median_ms": 0.861719,
+        "clipped_shapes": 2869,
+        "mesh_vertices": 68135
+      },
+      "pick_probe": {
+        "status": "PASS",
+        "visible_route_candidates": 24,
+        "nearby_routes": 2,
+        "median_scan_ns": 2629,
+        "samples": 30
+      }
+    },
+    {
+      "zoom": 2.0,
+      "pan_points": [-350.0, 220.0],
+      "culling_enabled": {
+        "first_frame_update_ms": 10.912001,
+        "warm_frame_build_median_ms": 7.944534,
+        "tessellation_median_ms": 0.793922,
+        "clipped_shapes": 3715,
+        "mesh_vertices": 77297
+      },
+      "culling_disabled": {
+        "first_frame_update_ms": 12.513869,
+        "warm_frame_build_median_ms": 7.738563,
+        "tessellation_median_ms": 0.863291,
+        "clipped_shapes": 3823,
+        "mesh_vertices": 77297
+      },
+      "pick_probe": {
+        "status": "PASS",
+        "visible_route_candidates": 96,
+        "nearby_routes": 2,
+        "median_scan_ns": 10513,
+        "samples": 30
+      }
+    }
+  ],
+  "limitations": [
+    "headless input and CPU measurement only",
+    "no native display, GPU, compositor, or physical frame pacing validation",
+    "fictional fixture; Clinton corpus unavailable"
+  ]
+}
