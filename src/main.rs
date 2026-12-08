@@ -1354,6 +1354,7 @@ struct ConnectedEntityCountsCache {
 }
 
 type LinkedEntityPanelRows = Vec<(Uuid, String, String, usize, Vec<(usize, String)>)>;
+type SelectedItemLinkedRows = Vec<(Uuid, String, String, Vec<usize>)>;
 
 #[derive(Clone)]
 struct LinkedEntityPanelCache {
@@ -1361,6 +1362,14 @@ struct LinkedEntityPanelCache {
     graph_revision: u64,
     selected_entity: Uuid,
     rows: std::sync::Arc<LinkedEntityPanelRows>,
+}
+
+#[derive(Clone)]
+struct SelectedItemLinkedRecordsCache {
+    chart_id: Uuid,
+    graph_revision: u64,
+    selected_entity: Uuid,
+    rows: std::sync::Arc<SelectedItemLinkedRows>,
 }
 
 #[derive(Clone)]
@@ -3503,6 +3512,7 @@ struct App {
     focused_route_cache: Option<FocusedRouteCache>,
     connected_entity_counts_cache: Option<ConnectedEntityCountsCache>,
     linked_entity_panel_cache: Option<LinkedEntityPanelCache>,
+    selected_item_linked_records_cache: Option<SelectedItemLinkedRecordsCache>,
     proximity_entity_names_cache: Option<ProximityEntityNamesCache>,
     bridge_incident_records_cache: Option<BridgeIncidentRecordsCache>,
     path_pair_records_cache: Option<PathPairRecordsCache>,
@@ -4277,6 +4287,7 @@ impl Default for App {
             focused_route_cache: None,
             connected_entity_counts_cache: None,
             linked_entity_panel_cache: None,
+            selected_item_linked_records_cache: None,
             proximity_entity_names_cache: None,
             bridge_incident_records_cache: None,
             path_pair_records_cache: None,
@@ -7367,6 +7378,7 @@ impl App {
         self.connections_table_snapshot = None;
         self.connected_entity_counts_cache = None;
         self.linked_entity_panel_cache = None;
+        self.selected_item_linked_records_cache = None;
         self.proximity_entity_names_cache = None;
         self.bridge_incident_records_cache = None;
         self.path_pair_records_cache = None;
@@ -8068,6 +8080,31 @@ impl App {
         });
         let rows = std::sync::Arc::new(rows);
         self.linked_entity_panel_cache = Some(LinkedEntityPanelCache {
+            chart_id: self.case.active_chart_id,
+            graph_revision: self.most_connected_graph_revision,
+            selected_entity,
+            rows: rows.clone(),
+        });
+        rows
+    }
+
+    fn selected_item_linked_records(
+        &mut self,
+        selected_entity: Uuid,
+    ) -> std::sync::Arc<SelectedItemLinkedRows> {
+        let cached = self
+            .selected_item_linked_records_cache
+            .as_ref()
+            .filter(|cache| {
+                cache.chart_id == self.case.active_chart_id
+                    && cache.graph_revision == self.most_connected_graph_revision
+                    && cache.selected_entity == selected_entity
+            });
+        if let Some(cache) = cached {
+            return cache.rows.clone();
+        }
+        let rows = std::sync::Arc::new(linked_entities_for(&self.case, selected_entity));
+        self.selected_item_linked_records_cache = Some(SelectedItemLinkedRecordsCache {
             chart_id: self.case.active_chart_id,
             graph_revision: self.most_connected_graph_revision,
             selected_entity,
@@ -9062,6 +9099,7 @@ impl App {
             focused_route_cache: None,
             connected_entity_counts_cache: None,
             linked_entity_panel_cache: None,
+            selected_item_linked_records_cache: None,
             proximity_entity_names_cache: None,
             bridge_incident_records_cache: None,
             path_pair_records_cache: None,
@@ -35293,7 +35331,6 @@ impl eframe::App for App {
                         let mut path_criteria_changed = false;
                         let mut most_connected_graph_changed = false;
                         if let Some(id) = self.selected {
-                            let linked_entities = linked_entities_for(&self.case, id);
                             let sql_identity_snapshots = self
                                 .case
                                 .entities
@@ -35640,13 +35677,25 @@ impl eframe::App for App {
                                     }
                                 }
                             }
-                            egui::CollapsingHeader::new(format!(
-                                "LINKED ENTITIES · {}",
-                                linked_entities.len()
-                            ))
+                            let cached_linked_count = self
+                                .selected_item_linked_records_cache
+                                .as_ref()
+                                .filter(|cache| {
+                                    cache.chart_id == self.case.active_chart_id
+                                        && cache.graph_revision
+                                            == self.most_connected_graph_revision
+                                        && cache.selected_entity == id
+                                })
+                                .map(|cache| cache.rows.len());
+                            let linked_header = cached_linked_count.map_or_else(
+                                || "LINKED ENTITIES · expand to load".to_owned(),
+                                |count| format!("LINKED ENTITIES · {count}"),
+                            );
+                            egui::CollapsingHeader::new(linked_header)
                             .default_open(false)
                             .id_salt(("selected_entity_linked_entities", id))
                             .show(ui, |ui| {
+                                let linked_entities = self.selected_item_linked_records(id);
                                 if linked_entities.is_empty() {
                                     ui.label("This entity has no linked entities.");
                                 }
@@ -35654,7 +35703,7 @@ impl eframe::App for App {
                                     .max_height(190.0)
                                     .show(ui, |ui| {
                                         for (counterpart_id, name, kind, link_indices) in
-                                            &linked_entities
+                                            linked_entities.iter()
                                         {
                                             let label = format!(
                                                 "{name} · {kind} · {} link records",
@@ -56538,6 +56587,10 @@ mod tests {
             app.linked_entity_panel_cache.is_none(),
             "selecting a node does not eagerly scan the million-record chart for its linked-entity panel"
         );
+        assert!(
+            app.selected_item_linked_records_cache.is_none(),
+            "selecting a node does not eagerly build the selected-item connection history"
+        );
         time += 1.0 / 60.0;
         let selection_settle_started = Instant::now();
         render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
@@ -65539,14 +65592,27 @@ mod tests {
             app.linked_entity_panel_cache.is_none(),
             "a collapsed linked-entity section does not scan all relationship records"
         );
+        assert!(
+            app.selected_item_linked_records_cache.is_none(),
+            "a collapsed selected-item history does not scan all relationship records"
+        );
         let mut time = 0.0;
-        let expanded = click_headless_visible_text_at(
+        click_headless_visible_text_at(
             &context,
             &mut app,
             &mut frame,
             &mut time,
             &initial,
             "LINKED ENTITIES · expand to load",
+            viewport,
+        );
+        time += 1.0 / 60.0;
+        let expanded = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
             viewport,
         );
         let linked_rows = app
@@ -65561,6 +65627,42 @@ mod tests {
         );
         assert_eq!(linked_rows.len(), 9_999);
         assert_eq!(linked_rows.iter().map(|row| row.3).sum::<usize>(), 100_000);
+        assert!(app.selected_item_linked_records_cache.is_none());
+        click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &expanded,
+            "LINKED ENTITIES · expand to load",
+            viewport,
+        );
+        time += 1.0 / 60.0;
+        let selected_item_expanded = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        assert!(
+            find_headless_text_point(&selected_item_expanded, "LINKED ENTITIES · 9999").is_some()
+        );
+        let selected_item_rows = app
+            .selected_item_linked_records_cache
+            .as_ref()
+            .expect("selected-item section loads full connection history when expanded")
+            .rows
+            .clone();
+        assert_eq!(selected_item_rows.len(), 9_999);
+        assert_eq!(
+            selected_item_rows
+                .iter()
+                .map(|row| row.3.len())
+                .sum::<usize>(),
+            100_000
+        );
         let mut cached_frame_samples = Vec::new();
         for _ in 0..5 {
             let started = std::time::Instant::now();
@@ -65590,9 +65692,16 @@ mod tests {
         );
         app.invalidate_network_groups();
         assert!(app.linked_entity_panel_cache.is_none());
+        assert!(app.selected_item_linked_records_cache.is_none());
         let rebuilt_rows = app.linked_entity_panel_rows(hub);
         assert_eq!(rebuilt_rows.len(), 9_999);
         assert!(!std::sync::Arc::ptr_eq(&linked_rows, &rebuilt_rows));
+        let rebuilt_selected_item_rows = app.selected_item_linked_records(hub);
+        assert_eq!(rebuilt_selected_item_rows.len(), 9_999);
+        assert!(!std::sync::Arc::ptr_eq(
+            &selected_item_rows,
+            &rebuilt_selected_item_rows
+        ));
 
         assert_eq!(super::linked_entity_page_range(9_999, 0, 25), 0..25);
         assert_eq!(super::linked_entity_page_range(9_999, 1, 25), 25..50);

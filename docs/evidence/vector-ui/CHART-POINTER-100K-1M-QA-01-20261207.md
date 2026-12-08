@@ -4,7 +4,7 @@
 
 - **Task / owner:** Exercise actual chart pointer interactions at scale, isolate slow selection work, and fix avoidable UI-thread scans / Codex implementation session.
 - **Repository / branch:** `pskeffington/arch_notebook` / `codex/ui-00-chart-nested-conditions`.
-- **Source baseline:** `446410392e2b5b6d42007e9a4453c43f3a449ddb`.
+- **Source baseline:** `f28faf3f67c9e55b45f5a2078a490ca243a7fd37` (candidate includes the selected-item neighbor-table deferral).
 - **Changed product path:** `src/main.rs`.
 - **Fixture:** Deterministic fictional chart; 100,000 entities and 1,000,000 relationships. Same generated fixture as the earlier 100k/1m reports.
 
@@ -16,18 +16,20 @@ The release interaction run then exposed avoidable work during selection. The co
 
 Dense chart hit-testing now uses sorted, cached marker representatives when the current overview is available, rather than scanning all entities for every compact-marker pointer check. A single selected entity stays in the condensed overview, with that entity painted individually.
 
+A follow-up code-path review found a second eager neighbor scan in the selected-item inspector. It also ran while its Linked Entities section was collapsed, rebuilding all neighbors and their relationship indices on each selected-item render. That scan is now deferred until the inspector section is expanded and its rows are cached by chart, graph revision, and selected entity. The 10k / 100k selected-hub test verifies both collapsed panels stay unloaded and both load the expected 9,999 neighbors / 100,000 relationship references on expansion.
+
 ## Current-head acceptance
 
 | Check | Result | Evidence |
 |---|---|---|
 | Full optimized Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline` — exit 0, 201 passed, 0 failed, 8 ignored. |
-| Selected hub, 10k entities / 100k links | **PASS** | `selected_hub_panel_handles_hundred_thousand_records_and_pages_all_neighbors` verifies the collapsed section does not populate the linked-row cache, expansion populates 9,999 unique neighbors / 100,000 relationship records, and stable repaints reuse the cache. |
+| Selected hub, 10k entities / 100k links | **PASS** | `selected_hub_panel_handles_hundred_thousand_records_and_pages_all_neighbors` verifies both collapsed sections leave their row caches empty, each expansion loads 9,999 unique neighbors / 100,000 relationship references, and stable repaints reuse the caches. |
 | Real pointer pan, zoom, and entity selection, 100k / 1m | **PASS, interaction; frame budget not fully met** | Ignored optimized acceptance `large_chart_pointer_pan_zoom_and_selection_remain_responsive` passed. It clicks the navigator to pan, sends a wheel event to zoom while preserving the graph coordinate under the pointer, then clicks a visible compact marker and confirms entity selection and condensed overview. |
-| Optimized action update timings | **MEASURED; selection remains over 16.7 ms** | Pan click (two UI updates) 18.821 ms total; zoom update 9.653 ms; entity press 9.971 ms; entity release 22.748 ms; selected-state settle update 35.857 ms. These are full headless app update durations, not presentation or GPU timings. |
-| Chart phase trace after fix | **PASS for removal of eager neighbor scan; residual panel work remains** | Across 33 measured chart frames: chart-analysis panel maximum 14.394 ms, chart-canvas panel maximum 16.833 ms, chart preparation maximum 3.185 ms, chart entity paint maximum 0.298 ms, and chart picking 0.063 ms. Raw trace: [phase diagnostics](artifacts/CHART-POINTER-100K-1M-PHASES-20261207.jsonl), SHA-256 `84d00ee14ca814c80ddb9a45578a01abe745eac72e0a6c81845ddad8a145cf1c`. |
+| Optimized action update timings | **MEASURED; selection path improved, settle remains over 16.7 ms** | Pan click (two UI updates) 18.740 ms total; zoom update 10.717 ms; entity press 8.580 ms; entity release 9.031 ms; selected-state settle update 22.762 ms. These are full headless app update durations, not presentation or GPU timings. |
+| Chart phase trace after both lazy-load fixes | **PASS for removal of collapsed-panel neighbor scans; residual canvas work remains** | Across 35 measured chart frames: Analysis panel maximum 4.260 ms, canvas panel maximum 17.208 ms, chart preparation maximum 2.955 ms, entity paint maximum 0.238 ms, and chart picking 0.043 ms. Raw trace: [phase diagnostics](artifacts/CHART-POINTER-100K-1M-LAZY-BOTH-20261207.jsonl), SHA-256 `8b45b2ba7eabc9d4047bd86fe7bd718f01b5923cb70bdd90095ff84d02ea5ab6`. |
 | Native display / GPU / compositor | **NOT MEASURED** | Headless egui input and CPU only; no physical display presentation claim. |
 
-The before/after phase timings are from separate runs and are not paired benchmarks. The remaining 22.7 ms click-release and 35.9 ms settle updates mean this interaction path does not yet meet a strict 16.7 ms full-app CPU update budget in every frame; the result is reported as partial performance improvement, not a full frame-budget pass.
+The before/after phase timings are from separate runs and are not paired benchmarks. The second deferral lowered the observed Analysis panel maximum from 14.394 ms to 4.260 ms in these runs. The settle update remains 22.762 ms and the canvas phase peaks at 17.208 ms, so this interaction path still does not meet a strict 16.7 ms full-app CPU update budget in every frame; this is a partial performance improvement, not a full frame-budget pass.
 
 ## Reproduction
 
