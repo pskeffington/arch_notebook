@@ -32794,7 +32794,10 @@ impl eframe::App for App {
                         }
                         if response.drag_started() {
                             if let Some(pos) = response.interact_pointer_pos() {
-                                self.chart_navigator_dragging = navigator_rect.contains(pos);
+                                let press_pos = ctx
+                                    .input(|input| input.pointer.press_origin())
+                                    .unwrap_or(pos);
+                                self.chart_navigator_dragging = navigator_rect.contains(press_pos);
                                 let timeline_rect = egui::Rect::from_min_size(
                                     rect.left_bottom() - egui::vec2(0.0, 105.0),
                                     egui::vec2(rect.width(), 105.0),
@@ -32805,13 +32808,13 @@ impl eframe::App for App {
                                 );
                                 if self.show_timeline
                                     && !self.chart_navigator_dragging
-                                    && timeline_rect.contains(pos)
-                                    && !clear_rect.contains(pos)
+                                    && timeline_rect.contains(press_pos)
+                                    && !clear_rect.contains(press_pos)
                                 {
                                     self.timeline_brush_anchor = timeline_date_at_x(
                                         timeline_domain,
                                         timeline_rect,
-                                        pos.x,
+                                        press_pos.x,
                                     );
                                     if let Some(day) = self.timeline_brush_anchor {
                                         self.timeline_range = Some((day, day));
@@ -32821,7 +32824,7 @@ impl eframe::App for App {
                                 } else if !self.link_creation_armed && !self.chart_navigator_dragging {
                                     let entity_hit = self.chart_entity_at_pointer(
                                         &entity_positions,
-                                        pos,
+                                        press_pos,
                                         self.chart_zoom,
                                         dense_chart_mode && !dense_chart_detail_mode,
                                     );
@@ -32837,7 +32840,7 @@ impl eframe::App for App {
                                                     self.chart_zoom,
                                                 )
                                                 .expand(2.0)
-                                                .contains(pos)
+                                                .contains(press_pos)
                                             })
                                             .map(|label| label.id)
                                         })
@@ -32850,10 +32853,9 @@ impl eframe::App for App {
                                         }
                                     } else if let Some((entity_id, position_locked)) = entity_hit
                                         .and_then(|id| {
-                                            self.case
-                                                .entities
-                                                .iter()
-                                                .find(|entity| entity.id == id)
+                                            entity_indices
+                                                .get(&id)
+                                                .and_then(|index| self.case.entities.get(*index))
                                                 .map(|entity| (entity.id, entity.position_locked))
                                         }) {
                                         self.case.chart_coordinate_bounds = Some(coordinates.bounds());
@@ -57206,7 +57208,10 @@ mod tests {
             .hit_test_indices
             .iter()
             .filter_map(|index| {
-                app.case.entities.get(*index)?;
+                let entity = app.case.entities.get(*index)?;
+                if entity.x.abs() > 0.8 || entity.y.abs() > 0.8 {
+                    return None;
+                }
                 let point = *cache.positions.get(&app.case.entities[*index].id)?;
                 Some(point)
             })
@@ -57296,6 +57301,116 @@ mod tests {
                     && overview.markers.len() < overview.visible_entity_count
             }),
             "selecting one entity should keep the remaining dense chart condensed"
+        );
+        assert_eq!(app.selected, Some(expected_entity));
+        let drag_start_point = app
+            .chart_entity_position_cache
+            .as_ref()
+            .and_then(|cache| cache.positions.get(&expected_entity).copied())
+            .expect("selected entity has cached screen coordinates");
+        let drag_target = drag_start_point + egui::vec2(18.0, 12.0);
+        let drag_viewport_size = egui::vec2(1_440.0, 900.0);
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(drag_start_point),
+                egui::Event::PointerButton {
+                    pos: drag_start_point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            drag_viewport_size,
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerMoved(drag_target)],
+            drag_viewport_size,
+        );
+        assert!(
+            context.input(|input| input.pointer.button_down(egui::PointerButton::Primary)),
+            "the drag threshold frame keeps the primary button pressed"
+        );
+        assert_eq!(
+            app.drag_entity_origins.len(),
+            1,
+            "drag start captures only the selected movable entity"
+        );
+        let dragged_entity_id = app
+            .drag_entity_origins
+            .keys()
+            .next()
+            .copied()
+            .expect("drag start records the entity under the pointer");
+        let dragged_entity_index = app
+            .case
+            .entities
+            .iter()
+            .position(|entity| entity.id == dragged_entity_id)
+            .expect("dragged entity remains in the chart");
+        let dragged_entity_before = app.drag_entity_origins[&dragged_entity_id];
+        let neighbor_index = (0..app.case.entities.len())
+            .find(|index| *index != dragged_entity_index)
+            .expect("large chart has a non-dragged neighbor");
+        let neighbor_before_drag = (
+            app.case.entities[neighbor_index].x,
+            app.case.entities[neighbor_index].y,
+        );
+        let drag_update_point = drag_target + egui::vec2(6.0, 4.0);
+        time += 1.0 / 60.0;
+        let drag_update_started = Instant::now();
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerMoved(drag_update_point)],
+            drag_viewport_size,
+        );
+        let drag_update_ns = drag_update_started.elapsed().as_nanos();
+        assert_ne!(
+            (
+                app.case.entities[dragged_entity_index].x,
+                app.case.entities[dragged_entity_index].y
+            ),
+            dragged_entity_before,
+            "pointer drag moves the entity under the pointer"
+        );
+        assert_eq!(
+            (
+                app.case.entities[neighbor_index].x,
+                app.case.entities[neighbor_index].y
+            ),
+            neighbor_before_drag,
+            "pointer drag leaves unselected chart entities unchanged"
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: drag_update_point,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            drag_viewport_size,
+        );
+        println!(
+            "CHART_DRAG_100K update_ms={:.3} moved_entities=1 total_entities={}",
+            drag_update_ns as f64 / 1_000_000.0,
+            app.case.entities.len(),
         );
         let panel_viewport = egui::vec2(1_440.0, 900.0);
         time += 1.0 / 60.0;
