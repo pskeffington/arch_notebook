@@ -1,5 +1,9 @@
 # Local build acceptance record
 
+## 100k/1m focused Chart interaction and culling — 2026-12-07
+
+The current-source 100k/1m Chart benchmark passes in default and focused/all-label modes. In the focused/all-label view, cold Chart update is 13.64 ms with five warmups and 14.52 ms with ten; both meet the 16.7 ms CPU target. Neutral-pan culling produces identical shape/mesh output and no warm frame-build improvement. The benchmark's shape-stability guard failed once when the Analysis section was collapsed with only two warmups; the same configuration passes after five warmups, while expanded Analysis passes at two. This is recorded as a benchmark settling constraint, not an app data-loss issue. Full findings, five raw logs, hashes, and native/GPU limits are in [CHART-UI-100K-1M-INTERACTION-QA-01](evidence/vector-ui/CHART-UI-100K-1M-INTERACTION-QA-01-20261207.md).
+
 ## Exact-head large I/O stress — 2026-12-07
 
 Four optimized opt-in stress gates pass on source `f00d92d`: File → Open for a generated 100k-entity/1m-link case (1.930 s load; 370 loading frames with a 0.494 ms maximum update; first complete overview 8.385 ms), CSV import at 50k entities/500k links (1.873 s; 8.135 ms max poll frame), existing-chart merge at 50k/500k (245 bounded UI steps; 11.427 ms max update; 1.632 s total), and 100k-item GraphML worker import (4.020 s). Each test exits 0. Raw output and limits are in [LARGE-SCALE-IO-STRESS-01](evidence/vector-ui/LARGE-SCALE-IO-STRESS-01-20261207.md); the log SHA-256 is `36d3920c0b2ecfb9bf0c78136e114d693aea9fe96f9b54f0ac46de8fbf83b4ef`. Fixtures are fictional; the local Clinton file is unavailable. Headless CPU results do not establish native GPU/compositor performance or input latency.
