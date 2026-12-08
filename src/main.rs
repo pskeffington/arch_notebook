@@ -70693,6 +70693,103 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "opt-in end-to-end GraphML import UI acceptance at 100k items"]
+    fn graphml_import_applies_100k_items_without_blocking_the_ui() {
+        use std::io::Write as _;
+        use std::time::Instant;
+
+        let work_dir =
+            std::env::temp_dir().join(format!("arch-notebook-graphml-ui-scale-{}", Uuid::new_v4()));
+        std::fs::create_dir(&work_dir).expect("create GraphML UI scale directory");
+        let graphml_path = work_dir.join("100k-items.graphml");
+        let file = std::fs::File::create(&graphml_path).expect("create GraphML fixture");
+        let mut writer = std::io::BufWriter::new(file);
+        writer
+            .write_all(b"<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\"><key id=\"name\" for=\"node\" attr.name=\"name\" attr.type=\"string\"/><graph edgedefault=\"directed\">")
+            .expect("write GraphML header");
+        for index in 0..10_000usize {
+            writeln!(
+                writer,
+                "<node id=\"n{index}\"><data key=\"name\">Entity {index}</data></node>"
+            )
+            .expect("write GraphML entity");
+        }
+        for index in 0..90_000usize {
+            let source = index % 10_000;
+            let target = (index * 37 + 13) % 10_000;
+            writeln!(
+                writer,
+                "<edge id=\"e{index}\" source=\"n{source}\" target=\"n{target}\"/>"
+            )
+            .expect("write GraphML relationship");
+        }
+        writer
+            .write_all(b"</graph></graphml>")
+            .expect("write GraphML footer");
+        writer.flush().expect("flush GraphML fixture");
+        let input_bytes = std::fs::metadata(&graphml_path)
+            .expect("stat GraphML fixture")
+            .len();
+
+        let mut app =
+            App::automation_context(super::demo_case(), "/tmp/graphml-100k-ui-import.case.json");
+        app.background_imports_enabled = true;
+        app.import_into_new_chart = true;
+        app.import_path = graphml_path.to_string_lossy().into_owned();
+        app.page = super::WorkspacePage::Data;
+        let original_chart_id = app.case.active_chart_id;
+        app.import_graphml();
+        assert!(app.interchange_import_worker.is_some());
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let started = Instant::now();
+        let deadline = started + std::time::Duration::from_secs(180);
+        let mut ui_frames = 0usize;
+        let mut max_ui_frame_ns = 0u128;
+        while app.interchange_import_worker.is_some()
+            || app.delimited_import_worker.is_some()
+            || app.delimited_import_snapshot.is_some()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "100k-item GraphML import completes through the UI"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            time += 1.0 / 60.0;
+            let frame_started = Instant::now();
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            ui_frames += 1;
+            max_ui_frame_ns = max_ui_frame_ns.max(frame_started.elapsed().as_nanos());
+        }
+        let elapsed = started.elapsed();
+        let final_entity_count = app.case.entities.len();
+        let final_link_count = app.case.links.len();
+        let final_chart_id = app.case.active_chart_id;
+        let final_status = app.status.clone();
+        std::fs::remove_dir_all(&work_dir).expect("remove GraphML UI scale directory");
+
+        assert_ne!(final_chart_id, original_chart_id);
+        assert_eq!(final_entity_count, 10_000);
+        assert_eq!(final_link_count, 90_000);
+        assert!(
+            final_status.starts_with("GRAPHML IMPORT ·"),
+            "{final_status}"
+        );
+        assert!(
+            max_ui_frame_ns < 16_700_000,
+            "GraphML import UI frame took {} ns",
+            max_ui_frame_ns
+        );
+        eprintln!(
+            "GRAPHML_UI_100K input_bytes={input_bytes} entities={final_entity_count} links={final_link_count} elapsed_ms={} ui_frames={ui_frames} max_ui_frame_ms={:.3}",
+            elapsed.as_millis(),
+            max_ui_frame_ns as f64 / 1_000_000.0
+        );
+    }
+
+    #[test]
     fn xml_xslt_import_worker_reports_source_validation_errors_with_target_chart() {
         let target_chart_id = Uuid::new_v4();
         let work_dir =

@@ -1,0 +1,10 @@
+   Compiling arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
+    Finished `release` profile [optimized] target(s) in 3m 29s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::graphml_import_applies_100k_items_without_blocking_the_ui ... GRAPHML_UI_100K input_bytes=5066856 entities=10000 links=90000 elapsed_ms=6472 ui_frames=2605 max_ui_frame_ms=10.699
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 212 filtered out; finished in 6.51s
+
