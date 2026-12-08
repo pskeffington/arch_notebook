@@ -33301,6 +33301,8 @@ impl eframe::App for App {
                         self.case.labels.len(),
                     );
                     let chart_analysis_panel_started = Instant::now();
+                    // Share the warm chart index across topology name lookups in this pane.
+                    let analysis_entity_indices = self.cached_chart_entity_indices();
                     ui.allocate_ui_with_layout(egui::vec2(right,avail.y),egui::Layout::top_down(egui::Align::Min),|ui|{
                     egui::ScrollArea::vertical()
                         .id_salt("chart_analysis_content")
@@ -34316,11 +34318,9 @@ impl eframe::App for App {
                         ).small().color(muted));
                         let geodesic_origin = self.selected;
                         if let Some(origin) = geodesic_origin {
-                            let origin_name = self
-                                .case
-                                .entities
-                                .iter()
-                                .find(|entity| entity.id == origin)
+                            let origin_name = analysis_entity_indices
+                                .get(&origin)
+                                .and_then(|index| self.case.entities.get(*index))
                                 .map(|entity| entity.name.as_str())
                                 .unwrap_or("(missing entity)");
                             ui.label(egui::RichText::new(format!("Current chart selection · {origin_name}")).small().color(muted));
@@ -34344,7 +34344,10 @@ impl eframe::App for App {
                             let origin = *origin;
                             let layers = &analysis.layers;
                             let entity_names = self.proximity_entity_names();
-                            if let Some(center) = self.case.entities.iter().find(|entity| entity.id == origin) {
+                            if let Some(center) = analysis_entity_indices
+                                .get(&origin)
+                                .and_then(|index| self.case.entities.get(*index))
+                            {
                                 let reached_count: usize = layers.iter().map(Vec::len).sum();
                                 ui.label(egui::RichText::new(format!(
                                     "Computed from {} · {} reachable entities across {}",
@@ -35003,7 +35006,7 @@ impl eframe::App for App {
                                 ui.label(egui::RichText::new("No entity directly contacts multiple proximity groups from this center.").small().color(muted));
                             }
                             for proxy in analysis.proxies.iter().take(6) {
-                                let Some(entity_name) = self.case.entities.iter().find(|entity| entity.id == proxy.entity_id).map(|entity| entity.name.clone()) else { continue };
+                                let Some(entity_name) = analysis_entity_indices.get(&proxy.entity_id).and_then(|index| self.case.entities.get(*index)).map(|entity| entity.name.clone()) else { continue };
                                 ui.horizontal(|ui| {
                                     if ui.small_button(format!("{} · {} groups", entity_name, proxy.distinct_group_contacts)).clicked() {
                                         self.focus_entity_from_chart_search(proxy.entity_id);
@@ -35048,7 +35051,7 @@ impl eframe::App for App {
                             let names = group
                                 .iter()
                                 .take(3)
-                                .filter_map(|id| self.case.entities.iter().find(|entity| entity.id == *id).map(|entity| entity.name.as_str()))
+                                .filter_map(|id| analysis_entity_indices.get(id).and_then(|index| self.case.entities.get(*index)).map(|entity| entity.name.as_str()))
                                 .collect::<Vec<_>>()
                                 .join(" · ");
                             ui.horizontal(|ui| {
@@ -35110,7 +35113,7 @@ impl eframe::App for App {
                                         ui.push_id(index, |ui| {
                                             ui.horizontal(|ui| {
                                                 let member_names = group.iter().take(3)
-                                                    .filter_map(|id| self.case.entities.iter().find(|entity| entity.id == *id).map(|entity| entity.name.as_str()))
+                                                    .filter_map(|id| analysis_entity_indices.get(id).and_then(|index| self.case.entities.get(*index)).map(|entity| entity.name.as_str()))
                                                     .collect::<Vec<_>>().join(" · ");
                                                 ui.label(format!("Community {:02} · {} entities", index + 1, group.len()))
                                                     .on_hover_text(member_names);
@@ -35199,8 +35202,8 @@ impl eframe::App for App {
                                                 let Some(link_index) = interaction.link_indices.get(row).copied() else { continue };
                                                 let Some((from, to, label, directed)) = self.case.links.get(link_index)
                                                     .map(|link| (link.from, link.to, link.label.clone(), link.directed)) else { continue };
-                                                let from_name = self.case.entities.iter().find(|entity| entity.id == from).map(|entity| entity.name.as_str()).unwrap_or("(missing entity)");
-                                                let to_name = self.case.entities.iter().find(|entity| entity.id == to).map(|entity| entity.name.as_str()).unwrap_or("(missing entity)");
+                                                let from_name = analysis_entity_indices.get(&from).and_then(|index| self.case.entities.get(*index)).map(|entity| entity.name.as_str()).unwrap_or("(missing entity)");
+                                                let to_name = analysis_entity_indices.get(&to).and_then(|index| self.case.entities.get(*index)).map(|entity| entity.name.as_str()).unwrap_or("(missing entity)");
                                                 let endpoint_summary = format!(
                                                     "{from_name} {} {to_name} · {label}",
                                                     if directed { "→" } else { "↔" },
@@ -35250,7 +35253,7 @@ impl eframe::App for App {
                                     .show_rows(ui, 42.0, analysis.proxies.len(), |ui, rows| {
                                         for row in rows {
                                             let proxy = &analysis.proxies[row];
-                                            let Some(entity_name) = self.case.entities.iter().find(|entity| entity.id == proxy.entity_id).map(|entity| entity.name.clone()) else { continue };
+                                            let Some(entity_name) = analysis_entity_indices.get(&proxy.entity_id).and_then(|index| self.case.entities.get(*index)).map(|entity| entity.name.clone()) else { continue };
                                             ui.horizontal(|ui| {
                                                 if ui.small_button(format!("Focus · {entity_name}")).on_hover_text("Focus this bridge entity on the chart").clicked() {
                                                     self.focus_entity_from_chart_search(proxy.entity_id);
@@ -35292,11 +35295,9 @@ impl eframe::App for App {
                                 }
                             });
                             for (entity_id, fragment_count) in bridges.iter().take(5) {
-                                let entity_name = self
-                                    .case
-                                    .entities
-                                    .iter()
-                                    .find(|entity| entity.id == *entity_id)
+                                let entity_name = analysis_entity_indices
+                                    .get(entity_id)
+                                    .and_then(|index| self.case.entities.get(*index))
                                     .map(|entity| format!("{} · {}", entity.name, entity.kind))
                                     .unwrap_or_else(|| "(missing entity)".into());
                                 ui.horizontal(|ui| {
