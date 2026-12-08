@@ -41,6 +41,14 @@ The first complete chart frame also built a 100,000-entry entity-ID index synchr
 
 The opt-in test generates a deterministic fictional case, opens it through File → Open, waits for dense chart geometry, measures the first complete frame, and removes the generated case directory.
 
+## Current-head picker recovery rerun — 2026-12-07
+
+- **Source:** `57e0b4db06853a85ed542557f42e7bedef0ab80b` (`codex/ui-00-chart-nested-conditions`; local and origin tracking refs matched before these checks).
+- **Large-folder, stale-scan, worker-failure, and compact recovery coverage:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline case_picker_ -- --nocapture` — exit 0, 6 passed, 0 failed.
+- **Compact-window large active case with unsaved changes:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline compact_file_open_confirmation_keeps_large_unsaved_case_reachable -- --nocapture` — exit 0, 1 passed.
+- **Cancelled load preserves active case and path:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline case_load_ -- --nocapture` — exit 0, 1 passed.
+- These checks exercise headless UI state and input. They do not replace native display interaction or visual review.
+
 ```sh
 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline
 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline
