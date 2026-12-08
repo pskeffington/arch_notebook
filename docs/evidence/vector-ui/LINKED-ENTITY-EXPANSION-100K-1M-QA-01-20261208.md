@@ -31,6 +31,10 @@ All commands used `CARGO_TARGET_DIR=/tmp/arch-notebook-target`, `--release --loc
 
 Each optimized UI progress-frame acceptance test enforces a strict 16.7 ms maximum. The 100k/1m run has the least margin at 14.885 ms, so this check should remain in the stress gate.
 
+## Repeatability follow-up
+
+A repeat run against the committed `ecc9e05092c9f43c09f38112eae68f543d4fc297` source exceeded the enforced threshold: one measured 100k/1m neighbor-expansion frame took 18.304 ms. The exact failed output is retained as `artifacts/LINKED-ENTITY-EXPANSION-REPEATABILITY-FAIL-20261208.log` (SHA-256 `20389b62cf4bbe4a69e6d35dce6d2defa904338e384b60d714b3ef6aa9a38192`). Follow-up uncommitted experiments reducing the scan slice also exceeded the same limit, so they were discarded. The earlier PASS is a successful single run, not repeatable evidence that every frame remains under 16.7 ms. Stable large-chart frame latency remains an open optimization gate.
+
 ## Evidence artifacts
 
 Raw command output and chart diagnostic trace are retained in `artifacts/`:
@@ -43,4 +47,4 @@ Raw command output and chart diagnostic trace are retained in `artifacts/`:
 
 ## Remaining validation
 
-This evidence does not establish native visual/input behavior, GPU/compositor performance, or latency on the real Clinton corpus. The 100k/1m CPU expansion is below but relatively close to the 16.7 ms per-frame target. These remain open gates for the broader large-scale Q/A objective.
+This evidence does not establish native visual/input behavior, GPU/compositor performance, or latency on the real Clinton corpus. The 100k/1m CPU expansion has an observed 18.304 ms repeat-run overrun against the 16.7 ms per-frame target. Repeatable headless and native large-chart latency remain open gates for the broader large-scale Q/A objective.

@@ -1,0 +1,18 @@
+    Finished `release` profile [optimized] target(s) in 0.14s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::large_chart_pointer_pan_zoom_and_selection_remain_responsive ... 
+thread 'tests::large_chart_pointer_pan_zoom_and_selection_remain_responsive' (21) panicked at src/main.rs:57270:13:
+optimized 100k/1m neighbor expansion update took 18304252 ns
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    tests::large_chart_pointer_pan_zoom_and_selection_remain_responsive
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 209 filtered out; finished in 2.24s
+
+error: test failed, to rerun pass `--bin arch-notebook`
