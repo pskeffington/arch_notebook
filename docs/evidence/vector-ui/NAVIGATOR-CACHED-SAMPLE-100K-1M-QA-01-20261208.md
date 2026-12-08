@@ -24,6 +24,7 @@
 - Large-scale drag semantics test: PASS for 100k entities.
 - Full optimized suite: PASS, 202 passed, 0 failed, 9 ignored.
 - Dense pointer and linked expansion stress passed four runs after the indexed sampler change. Maximum measured expansion frames: 12.566, 13.290, 13.053, and 13.100 ms; all below the 16.7 ms headless target. Expansion completed in 7–8 progress frames.
+- Current-head repeat on `bf95a86ae3a52ce07a65c6af0bd4062eb863081c`: four more optimized runs passed. 100k/1m linked-row preparation measured 9.362–10.261 ms maximum progress-frame update (7–8 frames); single-entity drag updates measured 6.693–7.197 ms. The pan-click total spans its pointer-down/up frames (16.189–18.759 ms), so it is not a per-frame 16.7 ms comparison. See [current-head repeat log](artifacts/CHART-POINTER-LINKED-EXPANSION-REPEAT-20261208.log), SHA-256 `ca3c9e1de7fc67790bf9c402affccad4cecb06c2e7f189b7b3d5469a8e25d52f`.
 - The earlier pre-cached-navigator repeatability run on commit `1c86c0403d064c5ef3ff2d15ef6186eb68cb37ef` measured 18.304 ms, exceeding the target.
 - Diagnostic samples for the indexed 1,200-item navigator sampler ranged from 3.2 to 124.8 μs across 20 retained trace frames.
 - `cargo fmt --all -- --check`, `git diff --check`, and `cargo check --locked --offline` pass.
