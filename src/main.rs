@@ -1373,6 +1373,44 @@ struct ConnectedEntityCountsCache {
 type LinkedEntityPanelRows = Vec<(Uuid, String, String, usize, Vec<(usize, String)>)>;
 type SelectedItemLinkedRows = Vec<(Uuid, String, String, Vec<usize>)>;
 
+const LINKED_ENTITY_SCAN_BATCH: usize = 1_024;
+const LINKED_ENTITY_SCAN_FRAME_BUDGET: Duration = Duration::from_millis(2);
+
+#[derive(Clone, PartialEq, Eq)]
+struct LinkedEntityRowsBuildKey {
+    chart_id: Uuid,
+    graph_revision: u64,
+    selected_entity: Uuid,
+}
+
+struct LinkedEntityRowsProgress {
+    key: LinkedEntityRowsBuildKey,
+    next_link: usize,
+    links_by_entity: HashMap<Uuid, Vec<LinkedEntityRowRecord>>,
+    next_entity: usize,
+    entity_details: HashMap<Uuid, (String, String)>,
+    last_advanced_frame: Option<u64>,
+}
+
+struct LinkedEntityRowRecord {
+    index: usize,
+    date: String,
+    label: String,
+    connection_id: String,
+}
+
+struct LinkedEntityRowsWorkerResult {
+    key: LinkedEntityRowsBuildKey,
+    panel_rows: LinkedEntityPanelRows,
+    selected_rows: SelectedItemLinkedRows,
+}
+
+struct LinkedEntityRowsWorker {
+    key: LinkedEntityRowsBuildKey,
+    cancel: Arc<AtomicBool>,
+    receiver: Receiver<LinkedEntityRowsWorkerResult>,
+}
+
 #[derive(Clone)]
 struct LinkedEntityPanelCache {
     chart_id: Uuid,
@@ -3531,6 +3569,8 @@ struct App {
     connected_entity_counts_cache: Option<ConnectedEntityCountsCache>,
     linked_entity_panel_cache: Option<LinkedEntityPanelCache>,
     selected_item_linked_records_cache: Option<SelectedItemLinkedRecordsCache>,
+    linked_entity_rows_progress: Option<LinkedEntityRowsProgress>,
+    linked_entity_rows_worker: Option<LinkedEntityRowsWorker>,
     proximity_entity_names_cache: Option<ProximityEntityNamesCache>,
     bridge_incident_records_cache: Option<BridgeIncidentRecordsCache>,
     path_pair_records_cache: Option<PathPairRecordsCache>,
@@ -4307,6 +4347,8 @@ impl Default for App {
             connected_entity_counts_cache: None,
             linked_entity_panel_cache: None,
             selected_item_linked_records_cache: None,
+            linked_entity_rows_progress: None,
+            linked_entity_rows_worker: None,
             proximity_entity_names_cache: None,
             bridge_incident_records_cache: None,
             path_pair_records_cache: None,
@@ -7401,6 +7443,10 @@ impl App {
         self.connected_entity_counts_cache = None;
         self.linked_entity_panel_cache = None;
         self.selected_item_linked_records_cache = None;
+        self.linked_entity_rows_progress = None;
+        if let Some(worker) = self.linked_entity_rows_worker.take() {
+            worker.cancel.store(true, Ordering::Release);
+        }
         self.proximity_entity_names_cache = None;
         self.bridge_incident_records_cache = None;
         self.path_pair_records_cache = None;
@@ -8147,6 +8193,7 @@ impl App {
         counts
     }
 
+    #[cfg(test)]
     fn linked_entity_panel_rows(
         &mut self,
         selected_entity: Uuid,
@@ -8218,6 +8265,7 @@ impl App {
         rows
     }
 
+    #[cfg(test)]
     fn selected_item_linked_records(
         &mut self,
         selected_entity: Uuid,
@@ -8241,6 +8289,217 @@ impl App {
             rows: rows.clone(),
         });
         rows
+    }
+
+    fn linked_entity_rows_ready(&mut self, context: &egui::Context, selected_entity: Uuid) -> bool {
+        let key = LinkedEntityRowsBuildKey {
+            chart_id: self.case.active_chart_id,
+            graph_revision: self.most_connected_graph_revision,
+            selected_entity,
+        };
+        let caches_match = self
+            .linked_entity_panel_cache
+            .as_ref()
+            .is_some_and(|cache| {
+                cache.chart_id == key.chart_id
+                    && cache.graph_revision == key.graph_revision
+                    && cache.selected_entity == key.selected_entity
+            })
+            && self
+                .selected_item_linked_records_cache
+                .as_ref()
+                .is_some_and(|cache| {
+                    cache.chart_id == key.chart_id
+                        && cache.graph_revision == key.graph_revision
+                        && cache.selected_entity == key.selected_entity
+                });
+        if caches_match {
+            return true;
+        }
+
+        if self
+            .linked_entity_rows_worker
+            .as_ref()
+            .is_some_and(|worker| worker.key != key)
+            && let Some(worker) = self.linked_entity_rows_worker.take()
+        {
+            worker.cancel.store(true, Ordering::Release);
+        }
+        let completed = self
+            .linked_entity_rows_worker
+            .as_ref()
+            .filter(|worker| worker.key == key)
+            .map(|worker| worker.receiver.try_recv());
+        match completed {
+            Some(Ok(result)) if result.key == key => {
+                self.linked_entity_rows_worker = None;
+                self.linked_entity_panel_cache = Some(LinkedEntityPanelCache {
+                    chart_id: key.chart_id,
+                    graph_revision: key.graph_revision,
+                    selected_entity,
+                    rows: Arc::new(result.panel_rows),
+                });
+                self.selected_item_linked_records_cache = Some(SelectedItemLinkedRecordsCache {
+                    chart_id: key.chart_id,
+                    graph_revision: key.graph_revision,
+                    selected_entity,
+                    rows: Arc::new(result.selected_rows),
+                });
+                return true;
+            }
+            Some(Ok(_)) | Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.linked_entity_rows_worker = None;
+            }
+            Some(Err(mpsc::TryRecvError::Empty)) => {
+                context.request_repaint_after(Duration::from_millis(16));
+                return false;
+            }
+            None => {}
+        }
+
+        if self
+            .linked_entity_rows_progress
+            .as_ref()
+            .is_none_or(|progress| progress.key != key)
+        {
+            self.linked_entity_rows_progress = Some(LinkedEntityRowsProgress {
+                key: key.clone(),
+                next_link: 0,
+                links_by_entity: HashMap::new(),
+                next_entity: 0,
+                entity_details: HashMap::new(),
+                last_advanced_frame: None,
+            });
+        }
+
+        let frame_nr = context.cumulative_pass_nr();
+        let started = Instant::now();
+        let mut completed_scan = false;
+        if let Some(progress) = self.linked_entity_rows_progress.as_mut()
+            && progress.last_advanced_frame != Some(frame_nr)
+        {
+            progress.last_advanced_frame = Some(frame_nr);
+            while started.elapsed() < LINKED_ENTITY_SCAN_FRAME_BUDGET {
+                if progress.next_link < self.case.links.len() {
+                    let start = progress.next_link;
+                    let end = (start + LINKED_ENTITY_SCAN_BATCH).min(self.case.links.len());
+                    for (offset, link) in self.case.links[start..end].iter().enumerate() {
+                        let counterpart = if link.from == selected_entity {
+                            Some(link.to)
+                        } else if link.to == selected_entity {
+                            Some(link.from)
+                        } else {
+                            None
+                        };
+                        if let Some(counterpart) = counterpart {
+                            progress
+                                .links_by_entity
+                                .entry(counterpart)
+                                .or_default()
+                                .push(LinkedEntityRowRecord {
+                                    index: start + offset,
+                                    date: link.date.clone(),
+                                    label: link.label.clone(),
+                                    connection_id: link.connection_id.clone(),
+                                });
+                        }
+                    }
+                    progress.next_link = end;
+                } else if progress.next_entity < self.case.entities.len() {
+                    let start = progress.next_entity;
+                    let end = (start + LINKED_ENTITY_SCAN_BATCH).min(self.case.entities.len());
+                    for entity in &self.case.entities[start..end] {
+                        if progress.links_by_entity.contains_key(&entity.id) {
+                            progress
+                                .entity_details
+                                .insert(entity.id, (entity.name.clone(), entity.kind.clone()));
+                        }
+                    }
+                    progress.next_entity = end;
+                } else {
+                    completed_scan = true;
+                    break;
+                }
+            }
+            completed_scan |= progress.next_link == self.case.links.len()
+                && progress.next_entity == self.case.entities.len();
+        }
+
+        if completed_scan {
+            if let Some(progress) = self.linked_entity_rows_progress.take() {
+                let worker_key = progress.key;
+                let cancel = Arc::new(AtomicBool::new(false));
+                let worker_cancel = Arc::clone(&cancel);
+                let (sender, receiver) = mpsc::channel();
+                let worker_started = std::thread::Builder::new()
+                    .name("linked-entity-rows".into())
+                    .spawn(move || {
+                        if let Some(result) = build_linked_entity_rows_worker_result(
+                            worker_key,
+                            progress.links_by_entity,
+                            progress.entity_details,
+                            &worker_cancel,
+                        ) {
+                            let _ = sender.send(result);
+                        }
+                    });
+                if worker_started.is_ok() {
+                    self.linked_entity_rows_worker = Some(LinkedEntityRowsWorker {
+                        key,
+                        cancel,
+                        receiver,
+                    });
+                }
+            }
+        }
+
+        context.request_repaint_after(Duration::from_millis(16));
+        false
+    }
+
+    fn linked_entity_rows_loading_status(&self) -> String {
+        if let Some(progress) = self.linked_entity_rows_progress.as_ref() {
+            if progress.next_link < self.case.links.len() {
+                format!(
+                    "SCANNING CONNECTIONS · {} / {}",
+                    progress.next_link,
+                    self.case.links.len()
+                )
+            } else {
+                format!(
+                    "INDEXING NEIGHBORS · {} / {}",
+                    progress.next_entity,
+                    self.case.entities.len()
+                )
+            }
+        } else if self.linked_entity_rows_worker.is_some() {
+            "SORTING NEIGHBOR DETAILS…".into()
+        } else {
+            "PREPARING NEIGHBOR DETAILS…".into()
+        }
+    }
+
+    fn cancel_stale_linked_entity_rows_build(&mut self) {
+        let key_matches_current = |key: &LinkedEntityRowsBuildKey| {
+            key.chart_id == self.case.active_chart_id
+                && key.graph_revision == self.most_connected_graph_revision
+                && Some(key.selected_entity) == self.selected
+        };
+        if self
+            .linked_entity_rows_progress
+            .as_ref()
+            .is_some_and(|progress| !key_matches_current(&progress.key))
+        {
+            self.linked_entity_rows_progress = None;
+        }
+        if self
+            .linked_entity_rows_worker
+            .as_ref()
+            .is_some_and(|worker| !key_matches_current(&worker.key))
+            && let Some(worker) = self.linked_entity_rows_worker.take()
+        {
+            worker.cancel.store(true, Ordering::Release);
+        }
     }
 
     fn proximity_entity_names(&mut self) -> std::sync::Arc<HashMap<Uuid, (String, String)>> {
@@ -9231,6 +9490,8 @@ impl App {
             connected_entity_counts_cache: None,
             linked_entity_panel_cache: None,
             selected_item_linked_records_cache: None,
+            linked_entity_rows_progress: None,
+            linked_entity_rows_worker: None,
             proximity_entity_names_cache: None,
             bridge_incident_records_cache: None,
             path_pair_records_cache: None,
@@ -19346,6 +19607,7 @@ fn grid_layout_dimensions(entity_count: usize, chart_aspect: f32) -> (usize, usi
     (columns, entity_count.div_ceil(columns))
 }
 
+#[cfg(test)]
 fn linked_entities_for(
     case: &CaseFile,
     entity_id: Uuid,
@@ -19395,6 +19657,95 @@ fn linked_entities_for(
             .then_with(|| first.2.to_lowercase().cmp(&second.2.to_lowercase()))
     });
     linked_entities
+}
+
+fn build_linked_entity_rows_worker_result(
+    key: LinkedEntityRowsBuildKey,
+    links_by_entity: HashMap<Uuid, Vec<LinkedEntityRowRecord>>,
+    entity_details: HashMap<Uuid, (String, String)>,
+    cancel: &AtomicBool,
+) -> Option<LinkedEntityRowsWorkerResult> {
+    let mut panel_rows = Vec::new();
+    let mut selected_rows = Vec::with_capacity(links_by_entity.len());
+    for (counterpart_id, mut records) in links_by_entity {
+        if cancel.load(Ordering::Acquire) {
+            return None;
+        }
+        let details = entity_details.get(&counterpart_id);
+        let (name, kind) = details
+            .cloned()
+            .unwrap_or_else(|| ("(missing entity)".into(), String::new()));
+        if counterpart_id != key.selected_entity
+            && let Some((name, kind)) = details
+        {
+            let relationship_count = records.len();
+            let mut label_first_index = HashMap::<&str, usize>::new();
+            for record in &records {
+                label_first_index
+                    .entry(record.label.as_str())
+                    .and_modify(|index| *index = (*index).min(record.index))
+                    .or_insert(record.index);
+            }
+            let mut labels = label_first_index
+                .into_iter()
+                .map(|(label, index)| (index, label.to_owned()))
+                .collect::<Vec<_>>();
+            let lowercase_labels = labels
+                .iter()
+                .map(|(_, label)| (label.clone(), label.to_lowercase()))
+                .collect::<HashMap<_, _>>();
+            labels.sort_by(|left, right| {
+                lowercase_labels[&left.1]
+                    .cmp(&lowercase_labels[&right.1])
+                    .then_with(|| left.1.cmp(&right.1))
+            });
+            labels.dedup_by(|left, right| left.1 == right.1);
+            panel_rows.push((
+                counterpart_id,
+                name.clone(),
+                kind.clone(),
+                relationship_count,
+                labels,
+            ));
+        }
+        let lowercase_record_labels = records
+            .iter()
+            .map(|record| (record.label.clone(), record.label.to_lowercase()))
+            .collect::<HashMap<_, _>>();
+        records.sort_by(|first, second| {
+            first
+                .date
+                .cmp(&second.date)
+                .then_with(|| {
+                    lowercase_record_labels[&first.label]
+                        .cmp(&lowercase_record_labels[&second.label])
+                })
+                .then_with(|| first.connection_id.cmp(&second.connection_id))
+        });
+        selected_rows.push((
+            counterpart_id,
+            name,
+            kind,
+            records.into_iter().map(|record| record.index).collect(),
+        ));
+    }
+    panel_rows.sort_by(|left, right| {
+        left.1
+            .to_lowercase()
+            .cmp(&right.1.to_lowercase())
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    selected_rows.sort_by(|left, right| {
+        left.1
+            .to_lowercase()
+            .cmp(&right.1.to_lowercase())
+            .then_with(|| left.2.to_lowercase().cmp(&right.2.to_lowercase()))
+    });
+    (!cancel.load(Ordering::Acquire)).then_some(LinkedEntityRowsWorkerResult {
+        key,
+        panel_rows,
+        selected_rows,
+    })
 }
 
 #[cfg(test)]
@@ -24322,6 +24673,7 @@ fn path_record_exclusion_reason(
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.cancel_stale_linked_entity_rows_build();
         self.poll_case_open_directory_worker(ctx);
         self.poll_case_load_worker(ctx);
         self.prepare_delimited_import_snapshot_frame(ctx);
@@ -33227,7 +33579,21 @@ impl eframe::App for App {
                             .default_open(false)
                             .show(ui, |ui| {
                                 const LINKED_ENTITY_PAGE_SIZE: usize = 25;
-                                let linked_entities = self.linked_entity_panel_rows(selected_id);
+                                if !self.linked_entity_rows_ready(ui.ctx(), selected_id) {
+                                    ui.label(
+                                        egui::RichText::new(self.linked_entity_rows_loading_status())
+                                            .small()
+                                            .color(muted),
+                                    );
+                                    return;
+                                }
+                                let Some(linked_entities) = self
+                                    .linked_entity_panel_cache
+                                    .as_ref()
+                                    .map(|cache| Arc::clone(&cache.rows))
+                                else {
+                                    return;
+                                };
                                 let page_count =
                                     linked_entities.len().div_ceil(LINKED_ENTITY_PAGE_SIZE);
                                 linked_page = linked_page.min(page_count.saturating_sub(1));
@@ -35826,15 +36192,99 @@ impl eframe::App for App {
                             .default_open(false)
                             .id_salt(("selected_entity_linked_entities", id))
                             .show(ui, |ui| {
-                                let linked_entities = self.selected_item_linked_records(id);
+                                if !self.linked_entity_rows_ready(ui.ctx(), id) {
+                                    ui.label(
+                                        egui::RichText::new(self.linked_entity_rows_loading_status())
+                                            .small()
+                                            .color(muted),
+                                    );
+                                    return;
+                                }
+                                let Some(linked_entities) = self
+                                    .selected_item_linked_records_cache
+                                    .as_ref()
+                                    .map(|cache| Arc::clone(&cache.rows))
+                                else {
+                                    return;
+                                };
                                 if linked_entities.is_empty() {
                                     ui.label("This entity has no linked entities.");
                                 }
+                                const SELECTED_LINKED_ENTITY_PAGE_SIZE: usize = 25;
+                                let linked_page_id =
+                                    egui::Id::new(("selected_item_linked_page", id));
+                                let mut linked_page = ui.ctx().data_mut(|data| {
+                                    data.get_temp::<usize>(linked_page_id).unwrap_or_default()
+                                });
+                                let linked_page_count = linked_entities
+                                    .len()
+                                    .div_ceil(SELECTED_LINKED_ENTITY_PAGE_SIZE);
+                                linked_page = linked_page
+                                    .min(linked_page_count.saturating_sub(1));
+                                if !linked_entities.is_empty() {
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add_enabled(
+                                                linked_page > 0,
+                                                egui::Button::new("First"),
+                                            )
+                                            .clicked()
+                                        {
+                                            linked_page = 0;
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                linked_page > 0,
+                                                egui::Button::new("Previous"),
+                                            )
+                                            .clicked()
+                                        {
+                                            linked_page -= 1;
+                                        }
+                                        let visible = linked_entity_page_range(
+                                            linked_entities.len(),
+                                            linked_page,
+                                            SELECTED_LINKED_ENTITY_PAGE_SIZE,
+                                        );
+                                        ui.label(format!(
+                                            "Neighbors {}–{} of {}",
+                                            visible.start + 1,
+                                            visible.end,
+                                            linked_entities.len()
+                                        ));
+                                        if ui
+                                            .add_enabled(
+                                                linked_page + 1 < linked_page_count,
+                                                egui::Button::new("Next"),
+                                            )
+                                            .clicked()
+                                        {
+                                            linked_page += 1;
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                linked_page + 1 < linked_page_count,
+                                                egui::Button::new("Last"),
+                                            )
+                                            .clicked()
+                                        {
+                                            linked_page = linked_page_count - 1;
+                                        }
+                                    });
+                                }
+                                ui.ctx().data_mut(|data| {
+                                    data.insert_temp(linked_page_id, linked_page);
+                                });
+                                let visible_linked_entities = linked_entity_page_range(
+                                    linked_entities.len(),
+                                    linked_page,
+                                    SELECTED_LINKED_ENTITY_PAGE_SIZE,
+                                );
                                 egui::ScrollArea::vertical()
                                     .max_height(190.0)
                                     .show(ui, |ui| {
-                                        for (counterpart_id, name, kind, link_indices) in
-                                            linked_entities.iter()
+                                        for (counterpart_id, name, kind, link_indices) in &linked_entities
+                                            [visible_linked_entities]
                                         {
                                             let label = format!(
                                                 "{name} · {kind} · {} link records",
@@ -35846,46 +36296,58 @@ impl eframe::App for App {
                                                     if ui.small_button("Focus entity on chart").clicked() {
                                                         focus_linked_entity = Some(*counterpart_id);
                                                     }
-                                                    for index in link_indices {
-                                                        let Some(link) =
-                                                            self.case.links.get(*index)
-                                                        else {
-                                                            continue;
-                                                        };
-                                                        let direction = if !link.directed {
-                                                            "UNDIRECTED ↔"
-                                                        } else if link.from == id {
-                                                            "OUTGOING →"
-                                                        } else {
-                                                            "INCOMING ←"
-                                                        };
-                                                        let connection_id = if link.connection_id.is_empty() {
-                                                            "no ID"
-                                                        } else {
-                                                            link.connection_id.as_str()
-                                                        };
-                                                        let date = if link.date.is_empty() {
-                                                            "undated"
-                                                        } else {
-                                                            link.date.as_str()
-                                                        };
-                                                        let response = ui.selectable_label(
-                                                            self.selected_link == Some(*index),
-                                                            format!(
-                                                                "{direction} · {} · {date} · {connection_id}",
-                                                                link.label
-                                                            ),
+                                                    egui::ScrollArea::vertical()
+                                                        .max_height(100.0)
+                                                        .show_rows(
+                                                            ui,
+                                                            22.0,
+                                                            link_indices.len(),
+                                                            |ui, visible_records| {
+                                                                for row in visible_records {
+                                                                    let Some(index) = link_indices.get(row) else {
+                                                                        continue;
+                                                                    };
+                                                                    let Some(link) =
+                                                                        self.case.links.get(*index)
+                                                                    else {
+                                                                        continue;
+                                                                    };
+                                                                    let direction = if !link.directed {
+                                                                        "UNDIRECTED ↔"
+                                                                    } else if link.from == id {
+                                                                        "OUTGOING →"
+                                                                    } else {
+                                                                        "INCOMING ←"
+                                                                    };
+                                                                    let connection_id = if link.connection_id.is_empty() {
+                                                                        "no ID"
+                                                                    } else {
+                                                                        link.connection_id.as_str()
+                                                                    };
+                                                                    let date = if link.date.is_empty() {
+                                                                        "undated"
+                                                                    } else {
+                                                                        link.date.as_str()
+                                                                    };
+                                                                    let response = ui.selectable_label(
+                                                                        self.selected_link == Some(*index),
+                                                                        format!(
+                                                                            "{direction} · {} · {date} · {connection_id}",
+                                                                            link.label
+                                                                        ),
+                                                                    );
+                                                                    if response.clicked() {
+                                                                        focus_linked_record = Some(*index);
+                                                                    }
+                                                                    if !link.source_reference.is_empty() {
+                                                                        response.on_hover_text(format!(
+                                                                            "Evidence: {}",
+                                                                            link.source_reference
+                                                                        ));
+                                                                    }
+                                                                }
+                                                            },
                                                         );
-                                                        if response.clicked() {
-                                                            focus_linked_record = Some(*index);
-                                                        }
-                                                        if !link.source_reference.is_empty() {
-                                                            response.on_hover_text(format!(
-                                                                "Evidence: {}",
-                                                                link.source_reference
-                                                            ));
-                                                        }
-                                                    }
                                                 });
                                         }
                                     });
@@ -56753,6 +57215,71 @@ mod tests {
             }),
             "selecting one entity should keep the remaining dense chart condensed"
         );
+        let panel_viewport = egui::vec2(1_440.0, 900.0);
+        time += 1.0 / 60.0;
+        let panel_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            panel_viewport,
+        );
+        let linked_expansion_started = Instant::now();
+        click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &panel_shapes,
+            "LINKED ENTITIES · expand to load",
+            panel_viewport,
+        );
+        let linked_expansion_deadline = Instant::now() + std::time::Duration::from_secs(30);
+        let mut linked_progress_frames = 0usize;
+        let mut linked_max_frame_ns = 0u128;
+        while app.linked_entity_panel_cache.is_none()
+            || app.selected_item_linked_records_cache.is_none()
+        {
+            assert!(
+                Instant::now() < linked_expansion_deadline,
+                "million-record neighbor expansion completes"
+            );
+            time += 1.0 / 60.0;
+            let frame_started = Instant::now();
+            let _ = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                panel_viewport,
+            );
+            linked_progress_frames += 1;
+            linked_max_frame_ns = linked_max_frame_ns.max(frame_started.elapsed().as_nanos());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let selected_neighbor_count = app
+            .selected_item_linked_records_cache
+            .as_ref()
+            .expect("1m-link expansion builds selected-item rows")
+            .rows
+            .len();
+        assert!(selected_neighbor_count > 0);
+        if !cfg!(debug_assertions) {
+            assert!(
+                linked_max_frame_ns < 16_700_000,
+                "optimized 100k/1m neighbor expansion update took {} ns",
+                linked_max_frame_ns
+            );
+        }
+        println!(
+            "LINKED_ROWS_100K_1M total_ms={:.3} progress_frames={} max_progress_frame_ms={:.3} neighbors={}",
+            linked_expansion_started.elapsed().as_secs_f64() * 1_000.0,
+            linked_progress_frames,
+            linked_max_frame_ns as f64 / 1_000_000.0,
+            selected_neighbor_count,
+        );
         println!(
             "CHART_POINTER_100K_1M pan_ms={:.3} zoom_ms={:.3} select_press_ms={:.3} select_release_ms={:.3} select_settle_ms={:.3} zoom={} pan=({}, {}) selected={}",
             pan_update_ns as f64 / 1_000_000.0,
@@ -56764,6 +57291,109 @@ mod tests {
             app.chart_pan.x,
             app.chart_pan.y,
             app.selected.is_some(),
+        );
+    }
+
+    #[test]
+    #[ignore = "opt-in single-neighbor one-million-record expansion stress"]
+    fn one_million_parallel_records_expand_without_blocking_ui() {
+        use std::time::Instant;
+
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture parses");
+        let entity_template = case.entities[0].clone();
+        let link_template = case.links[0].clone();
+        let hub = Uuid::from_u128(970_000);
+        let neighbor = Uuid::from_u128(970_001);
+        case.entities = vec![
+            Entity {
+                id: hub,
+                name: "Hub".into(),
+                ..entity_template.clone()
+            },
+            Entity {
+                id: neighbor,
+                name: "Only Neighbor".into(),
+                ..entity_template
+            },
+        ];
+        case.links = (0..1_000_000)
+            .map(|index| super::Link {
+                from: hub,
+                to: neighbor,
+                connection_id: format!("PARALLEL-{index:07}"),
+                label: "CONTACTS".into(),
+                ..link_template.clone()
+            })
+            .collect();
+        let mut app = App::automation_context(case, "/tmp/parallel-million-links.case.json");
+        app.page = super::WorkspacePage::Chart;
+        app.selected = Some(hub);
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1_440.0, 900.0);
+        let mut time = 0.0;
+        let shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let started = Instant::now();
+        click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &shapes,
+            "LINKED ENTITIES · expand to load",
+            viewport,
+        );
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let mut progress_frames = 0usize;
+        let mut max_frame_ns = 0u128;
+        while app.linked_entity_panel_cache.is_none()
+            || app.selected_item_linked_records_cache.is_none()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "million parallel records finish building"
+            );
+            time += 1.0 / 60.0;
+            let frame_started = Instant::now();
+            render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            progress_frames += 1;
+            max_frame_ns = max_frame_ns.max(frame_started.elapsed().as_nanos());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let panel = app.linked_entity_panel_cache.as_ref().unwrap();
+        let selected = app.selected_item_linked_records_cache.as_ref().unwrap();
+        assert_eq!(panel.rows.len(), 1);
+        assert_eq!(panel.rows[0].3, 1_000_000);
+        assert_eq!(panel.rows[0].4.len(), 1);
+        assert_eq!(selected.rows.len(), 1);
+        assert_eq!(selected.rows[0].3.len(), 1_000_000);
+        if !cfg!(debug_assertions) {
+            assert!(
+                max_frame_ns < 16_700_000,
+                "million-edge frame took {max_frame_ns} ns"
+            );
+        }
+        println!(
+            "LINKED_ROWS_1M_PARALLEL total_ms={:.3} progress_frames={} max_progress_frame_ms={:.3} neighbors=1 records=1000000",
+            started.elapsed().as_secs_f64() * 1_000.0,
+            progress_frames,
+            max_frame_ns as f64 / 1_000_000.0,
         );
     }
 
@@ -56814,6 +57444,36 @@ mod tests {
                 .filter(|rect| clipped.clip_rect.intersects(*rect))
                 .map(|rect| rect.intersect(clipped.clip_rect))
         })
+    }
+
+    fn find_headless_text_points(
+        shapes: &[egui::epaint::ClippedShape],
+        target: &str,
+    ) -> Vec<egui::Pos2> {
+        fn collect(shape: &egui::epaint::Shape, target: &str, output: &mut Vec<egui::Pos2>) {
+            match shape {
+                egui::epaint::Shape::Text(text) if text.galley.text().contains(target) => {
+                    output.push(text.visual_bounding_rect().center());
+                }
+                egui::epaint::Shape::Vec(children) => {
+                    for child in children {
+                        collect(child, target, output);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut points = Vec::new();
+        for clipped in shapes {
+            let mut candidates = Vec::new();
+            collect(&clipped.shape, target, &mut candidates);
+            points.extend(
+                candidates
+                    .into_iter()
+                    .filter(|point| clipped.clip_rect.contains(*point)),
+            );
+        }
+        points
     }
 
     #[test]
@@ -57781,6 +58441,47 @@ mod tests {
     ) -> Vec<egui::epaint::ClippedShape> {
         let point = find_headless_text_point(shapes, text)
             .unwrap_or_else(|| panic!("visible UI text not found: {text}"));
+        *time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            context,
+            app,
+            frame,
+            *time,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            viewport,
+        );
+        *time += 1.0 / 60.0;
+        render_headless_app_frame_at(
+            context,
+            app,
+            frame,
+            *time,
+            vec![egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            viewport,
+        )
+    }
+
+    fn click_headless_point_at(
+        context: &egui::Context,
+        app: &mut super::App,
+        frame: &mut eframe::Frame,
+        time: &mut f64,
+        point: egui::Pos2,
+        viewport: egui::Vec2,
+    ) -> Vec<egui::epaint::ClippedShape> {
         *time += 1.0 / 60.0;
         render_headless_app_frame_at(
             context,
@@ -65745,6 +66446,7 @@ mod tests {
             "a collapsed selected-item history does not scan all relationship records"
         );
         let mut time = 0.0;
+        let expansion_started = std::time::Instant::now();
         click_headless_visible_text_at(
             &context,
             &mut app,
@@ -65753,6 +66455,52 @@ mod tests {
             &initial,
             "LINKED ENTITIES · expand to load",
             viewport,
+        );
+        time += 1.0 / 60.0;
+        let _ = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let expansion_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut expansion_progress_frames = 0usize;
+        let mut expansion_max_frame_ns = 0u128;
+        while app.linked_entity_panel_cache.is_none()
+            || app.selected_item_linked_records_cache.is_none()
+        {
+            assert!(
+                std::time::Instant::now() < expansion_deadline,
+                "batched neighbor scan and worker sorting finish"
+            );
+            time += 1.0 / 60.0;
+            let frame_started = std::time::Instant::now();
+            let _ = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            expansion_progress_frames += 1;
+            expansion_max_frame_ns = expansion_max_frame_ns.max(frame_started.elapsed().as_nanos());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if !cfg!(debug_assertions) {
+            assert!(
+                expansion_max_frame_ns < 16_700_000,
+                "optimized 10k/100k neighbor expansion update took {} ns",
+                expansion_max_frame_ns
+            );
+        }
+        eprintln!(
+            "LINKED_ROWS_10K_100K total_ms={:.3} progress_frames={} max_progress_frame_ms={:.3}",
+            expansion_started.elapsed().as_secs_f64() * 1_000.0,
+            expansion_progress_frames,
+            expansion_max_frame_ns as f64 / 1_000_000.0,
         );
         time += 1.0 / 60.0;
         let expanded = render_headless_app_frame_at(
@@ -65775,14 +66523,49 @@ mod tests {
         );
         assert_eq!(linked_rows.len(), 9_999);
         assert_eq!(linked_rows.iter().map(|row| row.3).sum::<usize>(), 100_000);
-        assert!(app.selected_item_linked_records_cache.is_none());
+        let selected_item_rows = app
+            .selected_item_linked_records_cache
+            .as_ref()
+            .expect("shared expansion prepares the selected-item record cache")
+            .rows
+            .clone();
+        assert_eq!(selected_item_rows.len(), 9_999);
+        assert_eq!(
+            selected_item_rows
+                .iter()
+                .map(|row| row.3.len())
+                .sum::<usize>(),
+            100_000
+        );
         click_headless_visible_text_at(
             &context,
             &mut app,
             &mut frame,
             &mut time,
             &expanded,
-            "LINKED ENTITIES · expand to load",
+            "LINKED ENTITIES · 9999",
+            viewport,
+        );
+        time += 1.0 / 60.0;
+        let chart_panel_collapsed = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let inspector_header_points =
+            find_headless_text_points(&chart_panel_collapsed, "LINKED ENTITIES · 9999");
+        assert!(inspector_header_points.len() >= 2);
+        click_headless_point_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            *inspector_header_points
+                .last()
+                .expect("second linked header exists"),
             viewport,
         );
         time += 1.0 / 60.0;
@@ -65797,19 +66580,42 @@ mod tests {
         assert!(
             find_headless_text_point(&selected_item_expanded, "LINKED ENTITIES · 9999").is_some()
         );
-        let selected_item_rows = app
-            .selected_item_linked_records_cache
-            .as_ref()
-            .expect("selected-item section loads full connection history when expanded")
-            .rows
-            .clone();
-        assert_eq!(selected_item_rows.len(), 9_999);
+        assert!(
+            find_headless_text_point(&selected_item_expanded, "Neighbors 1–25 of 9999").is_some(),
+            "the selected-item inspector paginates dense neighbor lists"
+        );
+        assert_eq!(super::linked_entity_page_range(9_999, 0, 25), 0..25);
+        let next_page_points = find_headless_text_points(&selected_item_expanded, "Next");
+        assert!(!next_page_points.is_empty());
+        click_headless_point_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            *next_page_points
+                .last()
+                .expect("selected inspector Next button"),
+            viewport,
+        );
+        time += 1.0 / 60.0;
+        let selected_item_next_page = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        assert!(
+            find_headless_text_point(&selected_item_next_page, "Neighbors 26–50 of 9999").is_some(),
+            "selected-item neighbor paging reaches the next 25 rows"
+        );
         assert_eq!(
-            selected_item_rows
-                .iter()
-                .map(|row| row.3.len())
-                .sum::<usize>(),
-            100_000
+            context.data(|data| {
+                data.get_temp::<usize>(egui::Id::new(("selected_item_linked_page", hub)))
+            }),
+            Some(1),
+            "the selected-item inspector stores its own neighbor page"
         );
         let mut cached_frame_samples = Vec::new();
         for _ in 0..5 {
@@ -65843,9 +66649,14 @@ mod tests {
         assert!(app.selected_item_linked_records_cache.is_none());
         let rebuilt_rows = app.linked_entity_panel_rows(hub);
         assert_eq!(rebuilt_rows.len(), 9_999);
+        assert_eq!(rebuilt_rows.as_ref(), linked_rows.as_ref());
         assert!(!std::sync::Arc::ptr_eq(&linked_rows, &rebuilt_rows));
         let rebuilt_selected_item_rows = app.selected_item_linked_records(hub);
         assert_eq!(rebuilt_selected_item_rows.len(), 9_999);
+        assert_eq!(
+            rebuilt_selected_item_rows.as_ref(),
+            selected_item_rows.as_ref()
+        );
         assert!(!std::sync::Arc::ptr_eq(
             &selected_item_rows,
             &rebuilt_selected_item_rows

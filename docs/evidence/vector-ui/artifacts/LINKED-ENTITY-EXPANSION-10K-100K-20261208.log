@@ -1,0 +1,11 @@
+    Finished `release` profile [optimized] target(s) in 0.13s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+dense selected-hub frame: 8214425 ns for 10k entities, 100k records, 9,999 unique neighbors
+LINKED_ROWS_10K_100K total_ms=158.274 progress_frames=40 max_progress_frame_ms=5.079
+dense selected-hub cached frame median: 1227715 ns
+test tests::selected_hub_panel_handles_hundred_thousand_records_and_pages_all_neighbors ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 209 filtered out; finished in 0.43s
+

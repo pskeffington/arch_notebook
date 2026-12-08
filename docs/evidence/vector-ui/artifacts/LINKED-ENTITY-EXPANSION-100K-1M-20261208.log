@@ -1,0 +1,10 @@
+    Finished `release` profile [optimized] target(s) in 0.13s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::large_chart_pointer_pan_zoom_and_selection_remain_responsive ... LINKED_ROWS_100K_1M total_ms=132.333 progress_frames=7 max_progress_frame_ms=14.885 neighbors=20
+CHART_POINTER_100K_1M pan_ms=19.742 zoom_ms=10.148 select_press_ms=8.480 select_release_ms=8.812 select_settle_ms=13.178 zoom=1.2645903 pan=(334.21768, 211.167) selected=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 209 filtered out; finished in 2.09s
+
