@@ -1,0 +1,8 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.49s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
+
+running 1 test
+test tests::case_picker_scans_large_folders_off_the_ui_thread_and_bounds_results ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 211 filtered out; finished in 0.12s
+

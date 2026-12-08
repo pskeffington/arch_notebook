@@ -3461,10 +3461,6 @@ fn read_case_open_directory(
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
         if is_directory || is_case_file {
-            if visible.len() == 2_000 {
-                truncated = true;
-                break;
-            }
             visible.push((path, is_directory));
         }
     }
@@ -3484,6 +3480,10 @@ fn read_case_open_directory(
                 )
         })
     });
+    if visible.len() > 2_000 {
+        visible.truncate(2_000);
+        truncated = true;
+    }
     Ok((visible, truncated))
 }
 
@@ -65602,7 +65602,7 @@ mod tests {
             Uuid::new_v4()
         ));
         std::fs::create_dir_all(&directory).expect("create picker stress directory");
-        for index in 0..2_100 {
+        for index in (0..2_100).rev() {
             std::fs::write(directory.join(format!("case-{index:04}.json")), b"{}").unwrap();
         }
         let case: CaseFile =
@@ -65623,6 +65623,16 @@ mod tests {
         assert_eq!(app.case_open_entries.len(), 2_000);
         assert!(app.case_open_entries_truncated);
         assert!(app.case_open_directory_error.is_none());
+        assert_eq!(
+            app.case_open_entries[0].0.file_name().unwrap(),
+            "case-0000.json",
+            "the bounded picker should show the alphabetically earliest cases"
+        );
+        assert_eq!(
+            app.case_open_entries.last().unwrap().0.file_name().unwrap(),
+            "case-1999.json",
+            "the bounded picker should omit later cases consistently"
+        );
         drop(app);
         std::fs::remove_dir_all(&directory).expect("remove picker stress directory");
     }
