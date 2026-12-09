@@ -84,6 +84,7 @@ On 2026-12-09, the opt-in release-profile full-app chart probe used the syntheti
 | Warm frame build after fix | **PASS** | Median 7.06–7.15 ms; P95 7.62–9.40 ms across the two 12-sample runs. CPU tessellation median ~0.64 ms. |
 | Index cache deferral regression | **PASS** | `dense_chart_analysis_reuses_position_worker_index_without_ui_rebuild` verifies pending-worker deferral, no synchronous cache construction, and index availability after the worker is gone. |
 | 100k tail proxy labels after deferred index | **PASS** | Two release runs, each with 20 steady frames, resolved the last entity label after worker completion. Median 7.16 / 7.30 ms, P95 8.63 / 8.78 ms, max 9.47 / 9.70 ms. The acceptance now waits for the actual tail label and checks the full revision-matched index; see [raw run](artifacts/GRAPHIFY-LABS-TOPOLOGY-LABELS-100K-20261209.log). |
+| File → Open at 100k entities / 1m links | **PASS** | Two release runs loaded the 455,593,839-byte case in 1.675 / 1.779 s; maximum loading poll frames were 0.516 / 0.494 ms and first complete chart frames were 10.594 / 9.868 ms. See the [repeated run log](artifacts/GRAPHIFY-LABS-FILE-OPEN-100K-1M-20261209.log). |
 | Full optimized release suite | **PASS** | 203 passed, 0 failed, 12 ignored; [full run log](artifacts/GRAPHIFY-LABS-FULL-RELEASE-20261209.log). |
 | Spatial index for viewport refresh scans | **OPEN** | Not implemented; the scans are performed on geometry/overview refresh paths, often on workers. Profile transform-refresh latency before considering this separate optimization. |
 
