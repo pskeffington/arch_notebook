@@ -56,6 +56,25 @@ On commit `9ae0214`, `CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-tar
 
 The old/current label benchmark comparison used the same fixture and process test implementation. For the old variant, only the cross-group proxy name expression was temporarily changed back to `entities.iter().find(...)`; the source was restored before commit. The reported medians describe headless debug frame construction and vary between runs; they do not demonstrate GPU or compositor presentation performance.
 
+## Graphify-Labs v0.9.128 follow-up review
+
+Reviewed the current upstream release notes on 2026-12-08. v0.9.128 adds same-output watch-path changes that parse the existing graph once per reconcile, skip Markdown reconciliation when no Markdown was re-extracted, and index prior community members when checking saved labels. These optimize Graphify's repository extraction and incremental file graph pipeline; Arch Notebook has no equivalent source-file reconciliation stage, so those changes do not justify a direct port. The earlier v0.9.127 parallel symbol-resolution and path-index changes likewise target code extraction, not relationship analysis.
+
+One new Arch Notebook candidate is visible in the current chart path: `chart_visible_entity_paint_indices_from_entities` and `chart_dense_entity_overview_from_positions` scan the entity list and perform a position-map lookup for every entity each frame. At high zoom with a small visible subset, this remains O(V) work even though route rendering is bounded. A revision-tagged spatial index over normalized entity coordinates could reduce candidate enumeration to nearby tiles, but coordinate edits, viewport edge padding, locked entities, fit/zoom transforms, and hit-test parity make correctness nontrivial. **Recommendation: profile this path first on 100k/1m entity fixtures; only implement a spatial index if matched release measurements show meaningful frame-time reduction and preserve visible markers and pointer selection.** No code change was made in this review.
+
+The 600-route sampling cap keeps `chart_dense_relationship_sample_indices`' vector membership checks bounded, so replacing those checks with a more complex set structure is not currently a justified optimization. Existing cached UUID lookups, route culling, bounded dense sampling, and capacity-aware community scratch reuse already apply the relevant avoid-repeated-work patterns. Native GPU/compositor timing and the real Clinton case remain open acceptance gaps.
+
+### Outcome
+
+| Review item | Result |
+| --- | --- |
+| Current Graphify-Labs release checked | **PASS** — v0.9.128 marked Latest on the upstream releases page. |
+| Directly portable upstream change found | **NONE** — current same-output wins target incremental code extraction/reconciliation. |
+| New in-repository optimization candidate | **PROFILE** — full entity scans for viewport-visible entity/overview candidates; no implementation before matched evidence. |
+| Scope change or dependency | **NONE** — no dependency or source change. |
+
+Source: Graphify-Labs [v0.9.128 release notes](https://github.com/Graphify-Labs/graphify/releases/tag/v0.9.128).
+
 ## Release-mode A/B and current pointer stress
 
 The 100k-tail-proxy frame benchmark was also run with the optimized release profile. The old variant temporarily restored the original linear lookup for the first visible cross-group proxy row; the checked-in source was restored and verified byte-identical before final validation.
