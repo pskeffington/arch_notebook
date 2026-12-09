@@ -27,10 +27,15 @@ The topology algorithms, counts, and stored results are unchanged.
 | Dense index deferral fallback regression | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline dense_chart_analysis_reuses_position_worker_index_without_ui_rebuild -- --nocapture` — 1 passed. Confirms pending and ready fallbacks. |
 | Deep geodesic panel under delayed index completion | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline geodesic_layer_rows_virtualize_deep_ten_thousand_entity_chain -- --nocapture` — 1 passed. Confirms reachability totals and virtualized rows remain rendered. |
 | Full optimized Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline` — 203 passed, 0 failed, 12 ignored. |
+| Current-head 100k topology label repeat | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline topology_analysis_panel_resolves_tail_proxy_labels_at_scale -- --ignored --nocapture --test-threads=1` ran twice on source `788b038`: both resolved all eight tail proxy labels. Median frame build was 7.080/7.268 ms; maximum was 8.818/8.723 ms (20 measured frames per run). |
 | Formatting | **PASS** | `cargo fmt --all` — exit 0. |
 | Whitespace validation | **PASS** | `git diff --check` — exit 0. |
 
 The first full-suite run before the geodesic rendering fix failed `geodesic_layer_rows_virtualize_deep_ten_thousand_entity_chain` because its initial frame omitted the reachable-count label while the index was pending. The focused test passed in isolation before the fix, confirming the timing-sensitive behavior. After the fix, the focused test and repeated full suite passed.
+
+## Current-head 100k validation
+
+The opt-in `topology_analysis_panel_resolves_tail_proxy_labels_at_scale` test was repeated twice against source `788b038dcdc53cdfb88fcae5ac5057cb89eebfc5` after the pending-state changes. Both runs resolved the final eight proxy labels in the 100,000-entity chart and retained 20 steady frame samples. Run 1: median 7.080 ms, P95 8.392 ms, maximum 8.818 ms. Run 2: median 7.268 ms, P95 8.633 ms, maximum 8.723 ms. This validates the ready-state high-scale path; the delayed-index geodesic behavior is covered by the focused 10k UI regression and the full-suite run.
 
 ## Limits and next checks
 
