@@ -66954,8 +66954,15 @@ mod tests {
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let viewport = egui::vec2(1_440.0, 1_600.0);
-        let initial =
-            render_headless_app_frame_at(&context, &mut app, &mut frame, 0.0, Vec::new(), viewport);
+        let mut time = 0.0;
+        let initial = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
         assert!(
             collect_headless_texts(&initial)
                 .iter()
@@ -66970,16 +66977,150 @@ mod tests {
             "only visible hop rows should be built; got {visible_actions}"
         );
 
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app
+            .chart_entity_position_cache
+            .as_ref()
+            .is_some_and(|cache| {
+                cache.chart_id == app.case.active_chart_id
+                    && cache.graph_revision == app.most_connected_graph_revision
+                    && cache.zoom == app.chart_zoom
+                    && cache.pan == app.chart_pan
+            })
+            || app.chart_entity_position_worker.is_some()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "chart geometry becomes ready before the deterministic pending-index probe"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            time += 1.0 / 60.0;
+            render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+        }
+
+        let pending_key = {
+            let cache = app
+                .chart_entity_position_cache
+                .as_ref()
+                .expect("current chart geometry is cached");
+            super::ChartEntityPositionWorkerKey {
+                chart_id: cache.chart_id,
+                graph_revision: cache.graph_revision,
+                viewport: cache.viewport,
+                zoom: cache.zoom,
+                pan: cache.pan,
+                coordinates: cache.coordinates,
+                included_link_indices: cache.included_link_indices.clone(),
+            }
+        };
+        let (_worker_sender, worker_receiver) = mpsc::channel();
+        app.chart_entity_position_cache = None;
+        app.chart_entity_index_cache = None;
+        app.chart_entity_position_worker = Some(super::ChartEntityPositionWorker {
+            key: pending_key,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            receiver: worker_receiver,
+        });
+        assert!(
+            app.chart_entity_indices_for_analysis().1,
+            "matching stalled position worker makes the analysis index pending"
+        );
+        time += 1.0 / 60.0;
+        let pending_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        assert!(
+            app.chart_entity_position_cache.is_none(),
+            "the delayed position worker has not published geometry"
+        );
+        assert!(
+            app.chart_entity_index_cache.is_none(),
+            "the delayed position worker has not published its paired entity index"
+        );
+        let pending_text = collect_headless_texts(&pending_shapes);
+        assert!(
+            pending_text
+                .iter()
+                .any(|text| text.contains("Preparing large-chart entity index…")),
+            "pending dense index should be disclosed; visible texts: {pending_text:?}"
+        );
+        assert!(
+            pending_text.iter().any(|text| {
+                text.contains(
+                    "(preparing entity index…) · 9999 reachable entities across 9999 hop layers",
+                )
+            }),
+            "geodesic summary and reachable counts stay visible while names resolve: {pending_text:?}"
+        );
+        let pending_actions = pending_text
+            .iter()
+            .filter(|text| text.as_str() == "Show layer")
+            .count();
+        assert!(pending_actions > 0 && pending_actions < 100);
+        let prior_fit_entities = app.chart_fit_entities.clone();
+        let _ = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &pending_shapes,
+            "Show layer",
+            viewport,
+        );
+        assert_eq!(
+            app.chart_fit_entities, prior_fit_entities,
+            "disabled layer navigation must not change the chart while the index is pending"
+        );
+
+        app.chart_entity_position_worker = None;
+        let resolved_indices = app.cached_chart_entity_indices();
+        assert_eq!(resolved_indices.len(), app.case.entities.len());
+        time += 1.0 / 60.0;
+        let resolved_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let resolved_text = collect_headless_texts(&resolved_shapes);
+        assert!(
+            resolved_text
+                .iter()
+                .any(|text| text
+                    .contains("Computed from Deep Entity 00000 · 9999 reachable entities")),
+            "origin and topology labels resolve after the worker becomes available"
+        );
+        assert!(
+            !resolved_text
+                .iter()
+                .any(|text| text.contains("preparing entity index"))
+        );
+
         let first_layer = find_headless_text_rect(&initial, "1 hop · 1 entity")
             .expect("first geodesic layer is visible");
         let scroll_point = egui::pos2(first_layer.center().x, first_layer.center().y + 20.0);
-        let mut tail = initial;
-        for step in 0..32 {
+        let mut tail = resolved_shapes;
+        for _step in 0..32 {
+            time += 1.0 / 60.0;
             tail = render_headless_app_frame_at(
                 &context,
                 &mut app,
                 &mut frame,
-                (step + 1) as f64 / 60.0,
+                time,
                 vec![
                     egui::Event::PointerMoved(scroll_point),
                     egui::Event::MouseWheel {

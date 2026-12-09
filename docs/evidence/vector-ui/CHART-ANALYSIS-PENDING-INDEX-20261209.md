@@ -25,23 +25,23 @@ The topology algorithms, counts, and stored results are unchanged.
 | Check | Result | Evidence |
 |---|---|---|
 | Dense index deferral fallback regression | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline dense_chart_analysis_reuses_position_worker_index_without_ui_rebuild -- --nocapture` — 1 passed. Confirms pending and ready fallbacks. |
-| Deep geodesic panel under delayed index completion | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline geodesic_layer_rows_virtualize_deep_ten_thousand_entity_chain -- --nocapture` — 1 passed. Confirms reachability totals and virtualized rows remain rendered. |
-| Full optimized Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline` — 203 passed, 0 failed, 12 ignored. |
-| Current-head 100k topology label repeat | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline topology_analysis_panel_resolves_tail_proxy_labels_at_scale -- --ignored --nocapture --test-threads=1` ran twice on source `788b038`: both resolved all eight tail proxy labels. Median frame build was 7.080/7.268 ms; maximum was 8.818/8.723 ms (20 measured frames per run). |
+| Deterministic pending-index geodesic UI state | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline geodesic_layer_rows_virtualize_deep_ten_thousand_entity_chain -- --nocapture` — 1 passed. The test waits for geometry, installs a matching stalled position worker before its geometry/index pair is published, confirms the preparation banner and reachable totals/rows, clicks a disabled “Show layer” action and verifies chart focus does not change, then resolves the entity index and confirms the center label. [Raw log](artifacts/CHART-ANALYSIS-PENDING-INDEX-FOCUSED-20261209.log), SHA-256 `855718281741dd0a977b5e6f55325a58339ac530f67b44bba65943fd3cc151b3`. |
+| Full optimized Rust suite | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline` — 203 passed, 0 failed, 12 ignored. [Raw log](artifacts/CHART-ANALYSIS-PENDING-INDEX-FULL-20261209.log), SHA-256 `af052f6c49da9527a6ffe4b0b4fac2f0c1dc451230e7d069f8640efdfc3baca1`. |
+| Current-head 100k topology label repeat | **PASS** | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline topology_analysis_panel_resolves_tail_proxy_labels_at_scale -- --ignored --nocapture --test-threads=1` ran twice with the pending-state UI fix and deterministic regression in the worktree: both resolved all eight tail proxy labels. Median frame build was 7.285/7.380 ms; maximum was 9.044/9.343 ms (20 measured frames per run). [Run 1](artifacts/CHART-ANALYSIS-PENDING-INDEX-100K-01-20261209.log), SHA-256 `04d33d869e97de7e7f0a68c7b6828002caad90bd16d084bddb9c8ef44979649e`; [run 2](artifacts/CHART-ANALYSIS-PENDING-INDEX-100K-02-20261209.log), SHA-256 `8951cf212a4f410691fd644926daf41b0ca33a736edd1e1e141291569f7cc453`. |
 | Formatting | **PASS** | `cargo fmt --all` — exit 0. |
 | Whitespace validation | **PASS** | `git diff --check` — exit 0. |
 
-The first full-suite run before the geodesic rendering fix failed `geodesic_layer_rows_virtualize_deep_ten_thousand_entity_chain` because its initial frame omitted the reachable-count label while the index was pending. The focused test passed in isolation before the fix, confirming the timing-sensitive behavior. After the fix, the focused test and repeated full suite passed.
+The first full-suite run before the geodesic rendering fix failed `geodesic_layer_rows_virtualize_deep_ten_thousand_entity_chain` because its initial frame omitted the reachable-count label while the index was pending. The failure led to a deterministic stalled-worker probe in the same test, so pending and ready UI states are now directly asserted instead of relying on scheduling timing. After the fix, the focused test and repeated full suite passed.
 
 ## Current-head 100k validation
 
-The opt-in `topology_analysis_panel_resolves_tail_proxy_labels_at_scale` test was repeated twice against source `788b038dcdc53cdfb88fcae5ac5057cb89eebfc5` after the pending-state changes. Both runs resolved the final eight proxy labels in the 100,000-entity chart and retained 20 steady frame samples. Run 1: median 7.080 ms, P95 8.392 ms, maximum 8.818 ms. Run 2: median 7.268 ms, P95 8.633 ms, maximum 8.723 ms. This validates the ready-state high-scale path; the delayed-index geodesic behavior is covered by the focused 10k UI regression and the full-suite run.
+The opt-in `topology_analysis_panel_resolves_tail_proxy_labels_at_scale` test was repeated twice with the pending-state fix and deterministic regression present in the working tree. Both runs resolved the final eight proxy labels in the 100,000-entity chart and retained 20 steady frame samples. Run 1: median 7.285 ms, P95 8.501 ms, maximum 9.044 ms. Run 2: median 7.380 ms, P95 8.614 ms, maximum 9.343 ms. Raw outputs and digests are linked in the validation table. This validates the ready-state high-scale path; the delayed-index geodesic behavior is covered by the focused 10k UI regression and the full-suite run.
 
 ## Limits and next checks
 
 - Results are headless egui/UI update checks; native display presentation, compositor behavior, and GPU frame pacing remain unmeasured.
 - The fixture is synthetic, not the Clinton corpus.
-- The opt-in 100k topology label benchmark waits for index readiness; a separate deterministic large-chart pending-state frame benchmark remains useful future coverage.
+- The opt-in 100k topology label benchmark waits for index readiness; the pending state is directly tested on a 10k-entity chart with a deliberately stalled worker.
 
 ## Source state
 
