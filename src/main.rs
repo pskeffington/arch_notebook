@@ -59539,9 +59539,9 @@ mod tests {
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
                 .expect("checked-in chart fixture is valid");
         let mut app = App::automation_context(case, "/tmp/chart-position-worker.case.json");
-        while app.case.entities.len() <= super::DENSE_CHART_ENTITY_LIMIT {
+        while app.case.entities.len() < 100_000 {
             let mut entity = app.case.entities[0].clone();
-            entity.id = Uuid::new_v4();
+            entity.id = Uuid::from_u128(app.case.entities.len() as u128 + 1_000_000);
             entity.x = (app.case.entities.len() % 97) as f32 / 97.0;
             entity.y = (app.case.entities.len() % 89) as f32 / 89.0;
             app.case.entities.push(entity);
@@ -59564,26 +59564,51 @@ mod tests {
         );
         assert!(app.chart_entity_position_worker.is_some());
 
-        let changed_zoom = 1.4;
+        let mut superseded_workers = Vec::new();
+        let mut changed_zoom = 1.0;
+        let mut changed_pan = egui::Vec2::ZERO;
+        for step in 1..=24 {
+            let superseded_cancel = std::sync::Arc::clone(
+                &app.chart_entity_position_worker
+                    .as_ref()
+                    .expect("the previous transform worker remains active")
+                    .cancel,
+            );
+            superseded_workers.push(superseded_cancel);
+            changed_zoom = 1.0 + step as f32 * 0.03;
+            changed_pan = egui::vec2(step as f32 * 7.0, -(step as f32) * 3.0);
+            assert!(
+                app.cached_or_request_dense_chart_entity_positions(
+                    &context,
+                    rect,
+                    changed_zoom,
+                    changed_pan,
+                    coordinates,
+                    &included_links,
+                )
+                .is_none(),
+                "each rapid pan/zoom change schedules the matching worker"
+            );
+            assert!(
+                superseded_workers
+                    .last()
+                    .is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::Acquire)),
+                "superseded position workers are cancelled immediately"
+            );
+        }
         assert!(
-            app.cached_or_request_dense_chart_entity_positions(
-                &context,
-                rect,
-                changed_zoom,
-                egui::Vec2::ZERO,
-                coordinates,
-                &included_links,
-            )
-            .is_none()
+            superseded_workers
+                .iter()
+                .all(|cancel| { cancel.load(std::sync::atomic::Ordering::Acquire) })
         );
-        assert_eq!(
-            app.chart_entity_position_worker
-                .as_ref()
-                .expect("replacement worker is scheduled")
-                .key
-                .zoom,
-            changed_zoom
-        );
+        let final_key = app
+            .chart_entity_position_worker
+            .as_ref()
+            .expect("the final transform worker is scheduled")
+            .key
+            .clone();
+        assert_eq!(final_key.zoom, changed_zoom);
+        assert_eq!(final_key.pan, changed_pan);
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let geometry = loop {
@@ -59591,7 +59616,7 @@ mod tests {
                 &context,
                 rect,
                 changed_zoom,
-                egui::Vec2::ZERO,
+                changed_pan,
                 coordinates,
                 &included_links,
             ) {
@@ -59605,13 +59630,9 @@ mod tests {
         };
         assert_eq!(geometry.0.len(), app.case.entities.len());
         let entity = &app.case.entities[0];
-        let expected = super::ChartTransform::with_coordinates(
-            rect,
-            changed_zoom,
-            egui::Vec2::ZERO,
-            coordinates,
-        )
-        .normalized_to_screen(entity.x, entity.y);
+        let expected =
+            super::ChartTransform::with_coordinates(rect, changed_zoom, changed_pan, coordinates)
+                .normalized_to_screen(entity.x, entity.y);
         assert_eq!(geometry.0[&entity.id], expected);
         let entity_indices = app
             .chart_entity_index_cache
