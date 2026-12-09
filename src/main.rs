@@ -5846,6 +5846,14 @@ impl App {
         (self.cached_chart_entity_indices(), false)
     }
 
+    fn chart_analysis_entity_fallback(index_pending: bool) -> &'static str {
+        if index_pending {
+            "(preparing entity index…)"
+        } else {
+            "(missing entity)"
+        }
+    }
+
     fn sorted_chart_entity_indices(&mut self) -> Arc<Vec<usize>> {
         let graph_revision = self.most_connected_graph_revision;
         if let Some((chart_id, sort, cached_revision, indices)) = &self.chart_entity_order_cache
@@ -33330,6 +33338,8 @@ impl eframe::App for App {
                     // Reuse the chart index across topology labels; dense builds stay off the UI thread.
                     let (analysis_entity_indices, analysis_entity_index_pending) =
                         self.chart_entity_indices_for_analysis();
+                    let unresolved_analysis_entity_label =
+                        Self::chart_analysis_entity_fallback(analysis_entity_index_pending);
                     ui.allocate_ui_with_layout(egui::vec2(right,avail.y),egui::Layout::top_down(egui::Align::Min),|ui|{
                     egui::ScrollArea::vertical()
                         .id_salt("chart_analysis_content")
@@ -34354,7 +34364,7 @@ impl eframe::App for App {
                                 .get(&origin)
                                 .and_then(|index| self.case.entities.get(*index))
                                 .map(|entity| entity.name.as_str())
-                                .unwrap_or("(missing entity)");
+                                .unwrap_or(unresolved_analysis_entity_label);
                             ui.label(egui::RichText::new(format!("Current chart selection · {origin_name}")).small().color(muted));
                             if ui
                                 .add_enabled(
@@ -34376,65 +34386,65 @@ impl eframe::App for App {
                             let origin = *origin;
                             let layers = &analysis.layers;
                             let entity_names = self.proximity_entity_names();
-                            if let Some(center) = analysis_entity_indices
+                            let center_name = analysis_entity_indices
                                 .get(&origin)
                                 .and_then(|index| self.case.entities.get(*index))
-                            {
-                                let reached_count: usize = layers.iter().map(Vec::len).sum();
-                                ui.label(egui::RichText::new(format!(
-                                    "Computed from {} · {} reachable entities across {}",
-                                    center.name,
-                                    reached_count,
-                                    count_with_noun(layers.len(), "hop layer", "hop layers"),
-                                )).small().color(muted));
-                                let mut requested_layer = None;
-                                egui::ScrollArea::vertical()
-                                    .id_salt(("geodesic_layer_rows", origin))
-                                    .max_height(220.0)
-                                    .show_rows(ui, 42.0, layers.len(), |ui, visible_layers| {
-                                        for index in visible_layers {
-                                            let Some(layer) = layers.get(index) else {
-                                                continue;
-                                            };
-                                            let names = layer
-                                                .iter()
-                                                .take(3)
-                                                .filter_map(|id| entity_names.get(id).map(|(name, _)| name.as_str()))
-                                                .collect::<Vec<_>>()
-                                                .join(" · ");
-                                            ui.horizontal(|ui| {
-                                                ui.label(format!(
-                                                    "{} · {}",
-                                                    count_with_noun(index + 1, "hop", "hops"),
-                                                    count_with_noun(layer.len(), "entity", "entities"),
-                                                ));
-                                                if ui.small_button("Show layer").clicked() {
-                                                    requested_layer = Some(layer.clone());
-                                                }
-                                            });
-                                            ui.label(egui::RichText::new(if layer.len() > 3 {
-                                                format!("{names} · +{}", layer.len() - 3)
-                                            } else {
-                                                names
-                                            }).small().color(muted));
-                                        }
-                                    });
-                                if let Some(layer) = requested_layer {
-                                    let mut fit_entities = Vec::with_capacity(layer.len() + 1);
-                                    fit_entities.push(origin);
-                                    fit_entities.extend(layer.iter().copied());
-                                    self.chart_fit_entities = Some(fit_entities);
-                                    self.chart_fit_path = None;
-                                    self.set_chart_focus_group(Some(layer.iter().copied().collect()));
-                                    self.chart_focus = None;
-                                    self.chart_focus_link = None;
-                                    self.clear_path_result();
-                                    self.sql_source_focus = None;
-                                    self.selected = chart_focus_group_representative(&layer);
-                                    self.selected_link = None;
-                                    self.page = WorkspacePage::Chart;
-                                    self.show_timeline = false;
-                                }
+                                .map(|entity| entity.name.as_str())
+                                .unwrap_or(unresolved_analysis_entity_label);
+                            let reached_count: usize = layers.iter().map(Vec::len).sum();
+                            ui.label(egui::RichText::new(format!(
+                                "Computed from {} · {} reachable entities across {}",
+                                center_name,
+                                reached_count,
+                                count_with_noun(layers.len(), "hop layer", "hop layers"),
+                            )).small().color(muted));
+                            let mut requested_layer = None;
+                            egui::ScrollArea::vertical()
+                                .id_salt(("geodesic_layer_rows", origin))
+                                .max_height(220.0)
+                                .show_rows(ui, 42.0, layers.len(), |ui, visible_layers| {
+                                    for index in visible_layers {
+                                        let Some(layer) = layers.get(index) else {
+                                            continue;
+                                        };
+                                        let names = layer
+                                            .iter()
+                                            .take(3)
+                                            .filter_map(|id| entity_names.get(id).map(|(name, _)| name.as_str()))
+                                            .collect::<Vec<_>>()
+                                            .join(" · ");
+                                        ui.horizontal(|ui| {
+                                            ui.label(format!(
+                                                "{} · {}",
+                                                count_with_noun(index + 1, "hop", "hops"),
+                                                count_with_noun(layer.len(), "entity", "entities"),
+                                            ));
+                                            if ui.add_enabled(!analysis_entity_index_pending, egui::Button::new("Show layer").small()).clicked() {
+                                                requested_layer = Some(layer.clone());
+                                            }
+                                        });
+                                        ui.label(egui::RichText::new(if layer.len() > 3 {
+                                            format!("{names} · +{}", layer.len() - 3)
+                                        } else {
+                                            names
+                                        }).small().color(muted));
+                                    }
+                                });
+                            if let Some(layer) = requested_layer {
+                                let mut fit_entities = Vec::with_capacity(layer.len() + 1);
+                                fit_entities.push(origin);
+                                fit_entities.extend(layer.iter().copied());
+                                self.chart_fit_entities = Some(fit_entities);
+                                self.chart_fit_path = None;
+                                self.set_chart_focus_group(Some(layer.iter().copied().collect()));
+                                self.chart_focus = None;
+                                self.chart_focus_link = None;
+                                self.clear_path_result();
+                                self.sql_source_focus = None;
+                                self.selected = chart_focus_group_representative(&layer);
+                                self.selected_link = None;
+                                self.page = WorkspacePage::Chart;
+                                self.show_timeline = false;
                             }
                         }
                         if let Some((analysis_origin, analysis)) = &network_proximity_analysis
@@ -35038,9 +35048,13 @@ impl eframe::App for App {
                                 ui.label(egui::RichText::new("No entity directly contacts multiple proximity groups from this center.").small().color(muted));
                             }
                             for proxy in analysis.proxies.iter().take(6) {
-                                let Some(entity_name) = analysis_entity_indices.get(&proxy.entity_id).and_then(|index| self.case.entities.get(*index)).map(|entity| entity.name.clone()) else { continue };
+                                let entity_name = analysis_entity_indices
+                                    .get(&proxy.entity_id)
+                                    .and_then(|index| self.case.entities.get(*index))
+                                    .map(|entity| entity.name.clone())
+                                    .unwrap_or_else(|| unresolved_analysis_entity_label.into());
                                 ui.horizontal(|ui| {
-                                    if ui.small_button(format!("{} · {} groups", entity_name, proxy.distinct_group_contacts)).clicked() {
+                                    if ui.add_enabled(!analysis_entity_index_pending, egui::Button::new(format!("{} · {} groups", entity_name, proxy.distinct_group_contacts)).small()).clicked() {
                                         self.focus_entity_from_chart_search(proxy.entity_id);
                                         self.page = WorkspacePage::Chart;
                                         self.show_timeline = false;
@@ -35234,8 +35248,8 @@ impl eframe::App for App {
                                                 let Some(link_index) = interaction.link_indices.get(row).copied() else { continue };
                                                 let Some((from, to, label, directed)) = self.case.links.get(link_index)
                                                     .map(|link| (link.from, link.to, link.label.clone(), link.directed)) else { continue };
-                                                let from_name = analysis_entity_indices.get(&from).and_then(|index| self.case.entities.get(*index)).map(|entity| entity.name.as_str()).unwrap_or("(missing entity)");
-                                                let to_name = analysis_entity_indices.get(&to).and_then(|index| self.case.entities.get(*index)).map(|entity| entity.name.as_str()).unwrap_or("(missing entity)");
+                                                let from_name = analysis_entity_indices.get(&from).and_then(|index| self.case.entities.get(*index)).map(|entity| entity.name.as_str()).unwrap_or(unresolved_analysis_entity_label);
+                                                let to_name = analysis_entity_indices.get(&to).and_then(|index| self.case.entities.get(*index)).map(|entity| entity.name.as_str()).unwrap_or(unresolved_analysis_entity_label);
                                                 let endpoint_summary = format!(
                                                     "{from_name} {} {to_name} · {label}",
                                                     if directed { "→" } else { "↔" },
@@ -35285,9 +35299,13 @@ impl eframe::App for App {
                                     .show_rows(ui, 42.0, analysis.proxies.len(), |ui, rows| {
                                         for row in rows {
                                             let proxy = &analysis.proxies[row];
-                                            let Some(entity_name) = analysis_entity_indices.get(&proxy.entity_id).and_then(|index| self.case.entities.get(*index)).map(|entity| entity.name.clone()) else { continue };
+                                            let entity_name = analysis_entity_indices
+                                                .get(&proxy.entity_id)
+                                                .and_then(|index| self.case.entities.get(*index))
+                                                .map(|entity| entity.name.clone())
+                                                .unwrap_or_else(|| unresolved_analysis_entity_label.into());
                                             ui.horizontal(|ui| {
-                                                if ui.small_button(format!("Focus · {entity_name}")).on_hover_text("Focus this bridge entity on the chart").clicked() {
+                                                if ui.add_enabled(!analysis_entity_index_pending, egui::Button::new(format!("Focus · {entity_name}")).small()).on_hover_text("Focus this bridge entity on the chart").clicked() {
                                                     self.focus_entity_from_chart_search(proxy.entity_id);
                                                 }
                                                 ui.label(egui::RichText::new(format!(
@@ -35331,7 +35349,7 @@ impl eframe::App for App {
                                     .get(entity_id)
                                     .and_then(|index| self.case.entities.get(*index))
                                     .map(|entity| format!("{} · {}", entity.name, entity.kind))
-                                    .unwrap_or_else(|| "(missing entity)".into());
+                                    .unwrap_or_else(|| unresolved_analysis_entity_label.into());
                                 ui.horizontal(|ui| {
                                     ui.label(entity_name);
                                     ui.label(format!("{fragment_count} fragments if removed"));
@@ -59183,11 +59201,21 @@ mod tests {
         let (pending_indices, pending) = app.chart_entity_indices_for_analysis();
         assert!(pending);
         assert!(pending_indices.is_empty());
+        assert_eq!(
+            App::chart_analysis_entity_fallback(pending),
+            "(preparing entity index…)",
+            "pending index lookups must not claim entities are missing"
+        );
         assert!(app.chart_entity_index_cache.is_none());
 
         app.chart_entity_position_worker = None;
         let (ready_indices, pending) = app.chart_entity_indices_for_analysis();
         assert!(!pending);
+        assert_eq!(
+            App::chart_analysis_entity_fallback(pending),
+            "(missing entity)",
+            "genuine unresolved IDs retain the missing-entity fallback"
+        );
         assert_eq!(ready_indices.len(), app.case.entities.len());
     }
 
