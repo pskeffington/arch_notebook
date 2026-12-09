@@ -83,6 +83,7 @@ On 2026-12-09, the opt-in release-profile full-app chart probe used the syntheti
 | 100k / 1m, 3× zoom, cold first frame after fix | **PASS** | 9.953 ms / 10.930 ms in first run; 9.286 ms / 9.713 ms in repeat. Both culling variants stayed below 16.7 ms. See [run 1](artifacts/GRAPHIFY-LABS-ZOOM3-100K-1M-AFTER-01-20261209.log) and [run 2](artifacts/GRAPHIFY-LABS-ZOOM3-100K-1M-AFTER-02-20261209.log). |
 | Warm frame build after fix | **PASS** | Median 7.06–7.15 ms; P95 7.62–9.40 ms across the two 12-sample runs. CPU tessellation median ~0.64 ms. |
 | Index cache deferral regression | **PASS** | `dense_chart_analysis_reuses_position_worker_index_without_ui_rebuild` verifies pending-worker deferral, no synchronous cache construction, and index availability after the worker is gone. |
+| 100k tail proxy labels after deferred index | **PASS** | Two release runs, each with 20 steady frames, resolved the last entity label after worker completion. Median 7.16 / 7.30 ms, P95 8.63 / 8.78 ms, max 9.47 / 9.70 ms. The acceptance now waits for the actual tail label and checks the full revision-matched index; see [raw run](artifacts/GRAPHIFY-LABS-TOPOLOGY-LABELS-100K-20261209.log). |
 | Full optimized release suite | **PASS** | 203 passed, 0 failed, 12 ignored; [full run log](artifacts/GRAPHIFY-LABS-FULL-RELEASE-20261209.log). |
 | Spatial index for viewport refresh scans | **OPEN** | Not implemented; the scans are performed on geometry/overview refresh paths, often on workers. Profile transform-refresh latency before considering this separate optimization. |
 
@@ -94,7 +95,7 @@ CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target ARCH_NOTEBOOK_CHAR
 
 The before measurements use baseline `d496e26`; the after measurements use the source patch recorded with this evidence. Results cover synthetic aggregate-only data and headless CPU frame construction, not GPU/compositor presentation or real Clinton content. The lower-iteration run with one warmup was discarded because asynchronous shape counts changed before steady state. Diagnostic records are preserved in the [before](artifacts/GRAPHIFY-LABS-ZOOM3-100K-1M-BEFORE-DIAGNOSTICS-20261209.jsonl) and [after](artifacts/GRAPHIFY-LABS-ZOOM3-100K-1M-AFTER-DIAGNOSTICS-20261209.jsonl) files.
 
-The before runs exited 101 on the cold-frame assertion; after runs, the focused regression, the full release suite, formatting, and whitespace checks exited 0. The fixture SHA-256 is `e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97`. Raw artifact digests are recorded in [the SHA-256 manifest](artifacts/GRAPHIFY-LABS-OPTIMIZATION-20261209-SHA256SUMS).
+The before runs exited 101 on the cold-frame assertion; after runs, the focused regressions, the full release suite, formatting, and whitespace checks exited 0. The fixture SHA-256 is `e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97`. Raw artifact digests are recorded in [the SHA-256 manifest](artifacts/GRAPHIFY-LABS-OPTIMIZATION-20261209-SHA256SUMS).
 
 Source: Graphify-Labs [v0.9.128 release notes](https://github.com/Graphify-Labs/graphify/releases/tag/v0.9.128).
 

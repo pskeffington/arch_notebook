@@ -58180,6 +58180,15 @@ mod tests {
             viewport,
         );
         assert!(find_headless_text_rect(&visible, "CROSS-GROUP PROXIES").is_some());
+        let visible = scroll_headless_until_text_at_viewport(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            "Scale entity 99999",
+            egui::pos2(1_370.0, 780.0),
+            viewport,
+        );
         let initial_text = collect_headless_texts(&visible);
         assert!(
             initial_text
@@ -58187,6 +58196,14 @@ mod tests {
                 .any(|text| text.contains("Scale entity 99999")),
             "tail proxy label missing; visible: {initial_text:?}"
         );
+        assert!(app.chart_entity_position_worker.is_none());
+        assert!(app.chart_entity_index_cache.as_ref().is_some_and(
+            |(chart_id, revision, indices)| {
+                *chart_id == app.case.active_chart_id
+                    && *revision == app.most_connected_graph_revision
+                    && indices.len() == ENTITY_COUNT
+            }
+        ));
 
         let mut samples_ns = Vec::with_capacity(25);
         for sample in 0..25 {
