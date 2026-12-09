@@ -1,0 +1,9 @@
+    Finished `release` profile [optimized] target(s) in 0.12s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::graphml_import_worker_processes_100k_items_without_ui_thread_work ... GRAPHML_100K_SCALE input_bytes=5066856 csv_bytes=25048288 items=100000 worker_elapsed_ms=3944
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 214 filtered out; finished in 3.99s
+
