@@ -59646,6 +59646,129 @@ mod tests {
     }
 
     #[test]
+    fn dense_entity_overview_worker_discards_stale_selection_and_focus() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/chart-overview-worker-churn.case.json");
+        while app.case.entities.len() < 100_000 {
+            let mut entity = app.case.entities[0].clone();
+            entity.id = Uuid::from_u128(app.case.entities.len() as u128 + 2_000_000);
+            entity.x = (app.case.entities.len() % 97) as f32 / 97.0;
+            entity.y = (app.case.entities.len() % 89) as f32 / 89.0;
+            app.case.entities.push(entity);
+        }
+        app.selected = Some(app.case.entities[0].id);
+
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let coordinates = super::ChartCoordinateMap::for_case(&app.case);
+        let included_links = (0..app.case.links.len()).collect::<Vec<_>>();
+        let context = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app
+            .cached_or_request_dense_chart_entity_positions(
+                &context,
+                rect,
+                1.0,
+                egui::Vec2::ZERO,
+                coordinates,
+                &included_links,
+            )
+            .is_none()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "100k geometry and initial overview are ready before selection churn"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            app.chart_entity_position_cache
+                .as_ref()
+                .is_some_and(|cache| {
+                    cache.dense_overview.as_ref().is_some_and(|overview| {
+                        overview.selected_entity == app.selected
+                            && overview.focus_group_revision == app.chart_focus_group_revision
+                    })
+                })
+        );
+
+        let mut superseded_workers = Vec::new();
+        for step in 1..=24 {
+            app.selected = Some(app.case.entities[step].id);
+            let focused_entities = (step..step + 3)
+                .map(|index| app.case.entities[index].id)
+                .collect();
+            app.set_chart_focus_group(Some(focused_entities));
+            let previous_cancel = app
+                .dense_entity_overview_worker
+                .as_ref()
+                .map(|worker| std::sync::Arc::clone(&worker.cancel));
+            let _ = app.cached_dense_entity_overview(&context, app.selected);
+            if let Some(cancel) = previous_cancel {
+                assert!(
+                    cancel.load(std::sync::atomic::Ordering::Acquire),
+                    "stale selection/focus overview worker is cancelled before replacement"
+                );
+                superseded_workers.push(cancel);
+            }
+            let worker = app
+                .dense_entity_overview_worker
+                .as_ref()
+                .expect("latest selection/focus request has an overview worker");
+            assert_eq!(worker.selected_entity, app.selected);
+            assert_eq!(worker.focus_group_revision, app.chart_focus_group_revision);
+        }
+        assert_eq!(superseded_workers.len(), 23);
+
+        let final_selection = app.selected.expect("final test selection is set");
+        let final_focus_revision = app.chart_focus_group_revision;
+        let final_index = app
+            .case
+            .entities
+            .iter()
+            .position(|entity| entity.id == final_selection)
+            .expect("final selected entity is present");
+        while !app
+            .chart_entity_position_cache
+            .as_ref()
+            .is_some_and(|cache| {
+                cache.dense_overview.as_ref().is_some_and(|overview| {
+                    overview.selected_entity == Some(final_selection)
+                        && overview.focus_group_revision == final_focus_revision
+                })
+            })
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "latest dense overview worker completes"
+            );
+            let _ = app.cached_dense_entity_overview(&context, app.selected);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let overview = &app
+            .chart_entity_position_cache
+            .as_ref()
+            .expect("current chart geometry remains cached")
+            .dense_overview
+            .as_ref()
+            .expect("latest overview is cached")
+            .overview;
+        assert!(overview.visible_entity_count > 0);
+        assert!(overview.markers.get(&final_index).is_some_and(|marker| {
+            marker.entity_count == 1 && marker.focused_entity_count == 1
+        }));
+        assert!(app.dense_entity_overview_worker.is_none());
+        println!(
+            "DENSE_OVERVIEW_CHURN entities={} selection_focus_changes=24 superseded_workers={} visible_entities={} markers={}",
+            app.case.entities.len(),
+            superseded_workers.len(),
+            overview.visible_entity_count,
+            overview.markers.len(),
+        );
+    }
+
+    #[test]
     fn analysis_filter_label_truncation_is_unicode_safe_and_stable() {
         assert_eq!(analysis_filter_visible_chars(240.0), 10);
         assert_eq!(analysis_filter_visible_chars(320.0), 16);
