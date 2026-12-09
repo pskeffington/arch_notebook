@@ -57623,11 +57623,15 @@ mod tests {
             Entity {
                 id: hub,
                 name: "Hub".into(),
+                x: 0.1,
+                y: 0.5,
                 ..entity_template.clone()
             },
             Entity {
                 id: neighbor,
                 name: "Only Neighbor".into(),
+                x: 0.9,
+                y: 0.5,
                 ..entity_template
             },
         ];
@@ -57637,6 +57641,8 @@ mod tests {
                 to: neighbor,
                 connection_id: format!("PARALLEL-{index:07}"),
                 label: "CONTACTS".into(),
+                confidence: 3,
+                directed: false,
                 ..link_template.clone()
             })
             .collect();
@@ -57647,7 +57653,110 @@ mod tests {
         let mut frame = eframe::Frame::_new_kittest();
         let viewport = egui::vec2(1_440.0, 900.0);
         let mut time = 0.0;
-        let shapes = render_headless_app_frame_at(
+        let initial_frame_started = Instant::now();
+        let initial_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let initial_frame_ns = initial_frame_started.elapsed().as_nanos();
+        let pending_chart_disclosed =
+            find_headless_text_point(&initial_shapes, "PREPARING DENSE CHART VIEW…").is_some();
+        assert!(
+            pending_chart_disclosed,
+            "the first million-record chart frame discloses that its route sample is preparing"
+        );
+        let chart_shapes =
+            render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
+        let chart_cache = app
+            .chart_entity_position_cache
+            .as_ref()
+            .expect("million-record chart publishes its sampled route cache");
+        let sampled_routes = super::chart_dense_relationship_view_indices(
+            app.case.links.len(),
+            app.chart_zoom,
+            &[],
+            app.selected_link,
+        );
+        assert_eq!(
+            sampled_routes.len(),
+            super::chart_dense_relationship_sample_indices(app.case.links.len(), app.chart_zoom)
+                .len(),
+            "the production chart respects its zoom-adjusted dense-route budget"
+        );
+        assert!(sampled_routes.len() <= super::DENSE_CHART_ROUTE_SAMPLE_MAX);
+        assert_eq!(chart_cache.included_link_indices, sampled_routes);
+        assert_eq!(chart_cache.route_lanes.len(), 1_000_000);
+        assert!(
+            collect_headless_texts(&chart_shapes)
+                .iter()
+                .any(|text| text.contains("DENSE CHART")
+                    && text.contains("all records remain in Connections")),
+            "dense chart mode discloses that the graph is sampled and all records remain inspectable"
+        );
+
+        time += 1.0 / 60.0;
+        let settled_frame_started = Instant::now();
+        let _settled_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let settled_frame_ns = settled_frame_started.elapsed().as_nanos();
+        let chart_cache = app
+            .chart_entity_position_cache
+            .as_ref()
+            .expect("steady frame retains the million-record route cache");
+        let positions = &chart_cache.positions;
+        let entity_indices = super::chart_entity_indices(&app.case);
+        let target_link_index = sampled_routes[sampled_routes.len() / 2];
+        let target_link = &app.case.links[target_link_index];
+        let target_connection_id = target_link.connection_id.clone();
+        let route_points = super::connection_curve_points(
+            positions[&target_link.from],
+            positions[&target_link.to],
+            chart_cache.route_lanes[target_link_index] * app.chart_zoom,
+            false,
+        );
+        let click_point = route_points[8];
+        assert!(chart_cache.viewport.contains(click_point));
+        let expected_cycle_candidates = super::chart_link_cycle_candidates_from_indices(
+            &app.case,
+            positions,
+            &entity_indices,
+            &chart_cache.route_lanes,
+            &sampled_routes,
+            click_point,
+            app.chart_zoom,
+        );
+        assert_eq!(expected_cycle_candidates.first(), Some(&target_link_index));
+        click_headless_point(&context, &mut app, &mut frame, &mut time, click_point);
+        let selected_link_index = app
+            .selected_link
+            .expect("clicking a sampled route selects its relationship record");
+        assert_eq!(selected_link_index, target_link_index);
+        assert_eq!(
+            app.case.links[selected_link_index].connection_id, target_connection_id,
+            "route picking retains exact record identity among one million parallel links"
+        );
+        if !cfg!(debug_assertions) {
+            assert!(
+                initial_frame_ns < 16_700_000,
+                "million-record chart first frame took {initial_frame_ns} ns"
+            );
+            assert!(
+                settled_frame_ns < 16_700_000,
+                "million-record settled chart frame took {settled_frame_ns} ns"
+            );
+        }
+        app.select_chart_entity(hub, false);
+        let inspector_shapes = render_headless_app_frame_at(
             &context,
             &mut app,
             &mut frame,
@@ -57661,7 +57770,7 @@ mod tests {
             &mut app,
             &mut frame,
             &mut time,
-            &shapes,
+            &inspector_shapes,
             "LINKED ENTITIES · expand to load",
             viewport,
         );
@@ -57703,7 +57812,12 @@ mod tests {
             );
         }
         println!(
-            "LINKED_ROWS_1M_PARALLEL total_ms={:.3} progress_frames={} max_progress_frame_ms={:.3} neighbors=1 records=1000000",
+            "CHART_AND_LINKED_ROWS_1M_PARALLEL initial_frame_ms={:.3} pending_chart_disclosed={} settled_frame_ms={:.3} sampled_routes={} selected_record={} expansion_ms={:.3} progress_frames={} max_progress_frame_ms={:.3} neighbors=1 records=1000000",
+            initial_frame_ns as f64 / 1_000_000.0,
+            pending_chart_disclosed,
+            settled_frame_ns as f64 / 1_000_000.0,
+            sampled_routes.len(),
+            app.case.links[selected_link_index].connection_id,
             started.elapsed().as_secs_f64() * 1_000.0,
             progress_frames,
             max_frame_ns as f64 / 1_000_000.0,
