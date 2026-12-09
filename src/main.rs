@@ -59769,6 +59769,113 @@ mod tests {
     }
 
     #[test]
+    fn switching_charts_cancels_pending_dense_chart_workers() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let original_chart_id = case.active_chart_id;
+        let alternate_chart_id = Uuid::from_u128(9_000_000);
+        while case.entities.len() < 100_000 {
+            let mut entity = case.entities[0].clone();
+            entity.id = Uuid::from_u128(case.entities.len() as u128 + 3_000_000);
+            entity.x = (case.entities.len() % 97) as f32 / 97.0;
+            entity.y = (case.entities.len() % 89) as f32 / 89.0;
+            case.entities.push(entity);
+        }
+        case.chart_tabs.push(ChartDocument {
+            id: alternate_chart_id,
+            title: "Small alternate chart".into(),
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            coordinate_bounds: None,
+            entities: vec![layout_entity("Alternate chart entity", "PERSON", false)],
+            links: Vec::new(),
+            labels: Vec::new(),
+            template_id: None,
+        });
+
+        let mut app = App::automation_context(case, "/tmp/chart-worker-switch.case.json");
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let coordinates = super::ChartCoordinateMap::for_case(&app.case);
+        let included_links = (0..app.case.links.len()).collect::<Vec<_>>();
+        let context = egui::Context::default();
+
+        assert!(
+            app.cached_or_request_dense_chart_entity_positions(
+                &context,
+                rect,
+                1.0,
+                egui::Vec2::ZERO,
+                coordinates,
+                &included_links,
+            )
+            .is_none()
+        );
+        let geometry_cancel = std::sync::Arc::clone(
+            &app.chart_entity_position_worker
+                .as_ref()
+                .expect("large-chart geometry worker starts")
+                .cancel,
+        );
+        app.switch_chart(alternate_chart_id);
+        assert!(geometry_cancel.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(app.case.active_chart_id, alternate_chart_id);
+        assert!(app.chart_entity_position_worker.is_none());
+        assert!(app.chart_entity_position_cache.is_none());
+        assert!(app.chart_entity_index_cache.is_none());
+
+        app.switch_chart(original_chart_id);
+        let geometry_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if app
+                .cached_or_request_dense_chart_entity_positions(
+                    &context,
+                    rect,
+                    1.0,
+                    egui::Vec2::ZERO,
+                    coordinates,
+                    &included_links,
+                )
+                .is_some()
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < geometry_deadline,
+                "large-chart geometry completes after returning to its chart"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(app.case.entities.len(), 100_000);
+        assert!(app.chart_entity_position_cache.is_some());
+
+        app.selected = Some(app.case.entities[1].id);
+        let _ = app.cached_dense_entity_overview(&context, app.selected);
+        let overview_cancel = std::sync::Arc::clone(
+            &app.dense_entity_overview_worker
+                .as_ref()
+                .expect("selection change starts a dense overview worker")
+                .cancel,
+        );
+        app.switch_chart(alternate_chart_id);
+        assert!(overview_cancel.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(app.case.active_chart_id, alternate_chart_id);
+        assert!(app.dense_entity_overview_worker.is_none());
+        assert!(app.chart_entity_position_cache.is_none());
+        assert!(app.chart_entity_index_cache.is_none());
+
+        app.switch_chart(original_chart_id);
+        assert_eq!(app.case.entities.len(), 100_000);
+        assert!(app.chart_entity_position_cache.is_none());
+        assert!(app.chart_entity_index_cache.is_none());
+        assert!(app.dense_entity_overview_worker.is_none());
+        println!(
+            "DENSE_CHART_SWITCH entities={} geometry_cancelled=true overview_cancelled=true stale_cache_after_return=false",
+            app.case.entities.len(),
+        );
+    }
+
+    #[test]
     fn analysis_filter_label_truncation_is_unicode_safe_and_stable() {
         assert_eq!(analysis_filter_visible_chars(240.0), 10);
         assert_eq!(analysis_filter_visible_chars(320.0), 16);
