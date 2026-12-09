@@ -21,3 +21,7 @@ The expected `/home/sysadmin/Research.Databases/TRANSCRIBE` directory is empty a
 - Current-head synthetic large imports and chart responsiveness: see [current-head large import QA log](artifacts/large-import-current-head-20261208.log).
 - Existing Clinton technical summary: **PASS, historical/local evidence only**.
 - Fresh Clinton SQL, topology, extraction-completeness, Qwen, and analyst content review: **OPEN** until the case, database, PDF, and required local model are available.
+
+## Current-head topology UI stress
+
+At source commit `98e1347`, the release test `tests::clinton_scale_silo_mesh_renders_in_production_analysis_pane` passed (1/1). It creates a synthetic 2,813-entity, 6,173-record silo mesh, invokes the production “Measure hop layers” action, and verifies 17 hop groups, 2,809 reachable entities, 4 isolates, and the broker's 9 expanded map contacts in the production chart pane. Raw test evidence: [synthetic topology log](artifacts/clinton-scale-silo-current-head-20261208.log). This validates the real UI path at corpus-sized counts but does not replace analysis of the retained source corpus.
