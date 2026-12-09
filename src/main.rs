@@ -5820,6 +5820,32 @@ impl App {
         indices
     }
 
+    fn chart_entity_indices_for_analysis(&mut self) -> (Arc<HashMap<Uuid, usize>>, bool) {
+        let key = (
+            self.case.active_chart_id,
+            self.most_connected_graph_revision,
+        );
+        if let Some((chart_id, revision, indices)) = &self.chart_entity_index_cache
+            && (*chart_id, *revision) == key
+        {
+            return (Arc::clone(indices), false);
+        }
+
+        let current_dense_position_worker =
+            self.chart_entity_position_worker
+                .as_ref()
+                .is_some_and(|worker| {
+                    worker.key.chart_id == key.0 && worker.key.graph_revision == key.1
+                });
+        if self.case.entities.len() > DENSE_CHART_ENTITY_LIMIT && current_dense_position_worker {
+            // The dense position worker already builds this index. Let it finish rather than
+            // rebuilding the same 100k-entry map on the UI thread for the analysis pane.
+            return (Arc::new(HashMap::new()), true);
+        }
+
+        (self.cached_chart_entity_indices(), false)
+    }
+
     fn sorted_chart_entity_indices(&mut self) -> Arc<Vec<usize>> {
         let graph_revision = self.most_connected_graph_revision;
         if let Some((chart_id, sort, cached_revision, indices)) = &self.chart_entity_order_cache
@@ -33301,8 +33327,9 @@ impl eframe::App for App {
                         self.case.labels.len(),
                     );
                     let chart_analysis_panel_started = Instant::now();
-                    // Share the warm chart index across topology name lookups in this pane.
-                    let analysis_entity_indices = self.cached_chart_entity_indices();
+                    // Reuse the chart index across topology labels; dense builds stay off the UI thread.
+                    let (analysis_entity_indices, analysis_entity_index_pending) =
+                        self.chart_entity_indices_for_analysis();
                     ui.allocate_ui_with_layout(egui::vec2(right,avail.y),egui::Layout::top_down(egui::Align::Min),|ui|{
                     egui::ScrollArea::vertical()
                         .id_salt("chart_analysis_content")
@@ -33328,6 +33355,11 @@ impl eframe::App for App {
                                 }
                             }
                         });
+                        if analysis_entity_index_pending {
+                            ui.label(egui::RichText::new("Preparing large-chart entity index…")
+                                .small()
+                                .color(muted));
+                        }
                         ui.add_space(10.0);
                         if let Some(label_id) = self.selected_chart_label {
                             let mut repopulate_legend = false;
@@ -59100,6 +59132,46 @@ mod tests {
             updated.get(&Uuid::from_u128(7_777_777)),
             Some(&(updated.len() - 1))
         );
+    }
+
+    #[test]
+    fn dense_chart_analysis_reuses_position_worker_index_without_ui_rebuild() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let template = case.entities[0].clone();
+        case.entities = (0..=super::DENSE_CHART_ENTITY_LIMIT)
+            .map(|index| Entity {
+                id: Uuid::from_u128(20_000_000 + index as u128),
+                ..template.clone()
+            })
+            .collect();
+        let mut app = App::automation_context(case, "/tmp/dense-chart-analysis-index.case.json");
+        let (sender, receiver) = mpsc::channel();
+        drop(sender);
+        app.chart_entity_position_worker = Some(super::ChartEntityPositionWorker {
+            key: super::ChartEntityPositionWorkerKey {
+                chart_id: app.case.active_chart_id,
+                graph_revision: app.most_connected_graph_revision,
+                viewport: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 650.0)),
+                zoom: 1.0,
+                pan: egui::Vec2::ZERO,
+                coordinates: super::ChartCoordinateMap::for_case(&app.case),
+                included_link_indices: Vec::new(),
+            },
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            receiver,
+        });
+
+        let (pending_indices, pending) = app.chart_entity_indices_for_analysis();
+        assert!(pending);
+        assert!(pending_indices.is_empty());
+        assert!(app.chart_entity_index_cache.is_none());
+
+        app.chart_entity_position_worker = None;
+        let (ready_indices, pending) = app.chart_entity_indices_for_analysis();
+        assert!(!pending);
+        assert_eq!(ready_indices.len(), app.case.entities.len());
     }
 
     #[test]

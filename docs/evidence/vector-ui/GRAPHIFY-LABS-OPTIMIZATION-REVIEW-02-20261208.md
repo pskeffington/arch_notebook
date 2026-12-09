@@ -60,7 +60,7 @@ The old/current label benchmark comparison used the same fixture and process tes
 
 Reviewed the current upstream release notes on 2026-12-08. v0.9.128 adds same-output watch-path changes that parse the existing graph once per reconcile, skip Markdown reconciliation when no Markdown was re-extracted, and index prior community members when checking saved labels. These optimize Graphify's repository extraction and incremental file graph pipeline; Arch Notebook has no equivalent source-file reconciliation stage, so those changes do not justify a direct port. The earlier v0.9.127 parallel symbol-resolution and path-index changes likewise target code extraction, not relationship analysis.
 
-One new Arch Notebook candidate is visible in the current chart path: `chart_visible_entity_paint_indices_from_entities` and `chart_dense_entity_overview_from_positions` scan the entity list and perform a position-map lookup for every entity each frame. At high zoom with a small visible subset, this remains O(V) work even though route rendering is bounded. A revision-tagged spatial index over normalized entity coordinates could reduce candidate enumeration to nearby tiles, but coordinate edits, viewport edge padding, locked entities, fit/zoom transforms, and hit-test parity make correctness nontrivial. **Recommendation: profile this path first on 100k/1m entity fixtures; only implement a spatial index if matched release measurements show meaningful frame-time reduction and preserve visible markers and pointer selection.** No code change was made in this review.
+One new Arch Notebook candidate is visible in the current chart path: `chart_visible_entity_paint_indices_from_entities` and `chart_dense_entity_overview_from_positions` scan the entity list and perform a position-map lookup for every entity when dense chart geometry/overview caches are rebuilt. The chart position worker performs these scans asynchronously, and the dense overview is cached for the current chart/transform, so this is not repeated on every paint frame. At high zoom with a small visible subset, the refresh still does O(V) work and can delay updated geometry after a pan/zoom. A revision-tagged spatial index over normalized entity coordinates could reduce candidate enumeration to nearby tiles, but coordinate edits, viewport edge padding, locked entities, fit/zoom transforms, and hit-test parity make correctness nontrivial. **Recommendation: profile this path first on 100k/1m entity fixtures; only implement a spatial index if matched release measurements show meaningful transform-refresh improvement and preserve visible markers and pointer selection.** No code change was made in this review.
 
 The 600-route sampling cap keeps `chart_dense_relationship_sample_indices`' vector membership checks bounded, so replacing those checks with a more complex set structure is not currently a justified optimization. Existing cached UUID lookups, route culling, bounded dense sampling, and capacity-aware community scratch reuse already apply the relevant avoid-repeated-work patterns. Native GPU/compositor timing and the real Clinton case remain open acceptance gaps.
 
@@ -70,8 +70,31 @@ The 600-route sampling cap keeps `chart_dense_relationship_sample_indices`' vect
 | --- | --- |
 | Current Graphify-Labs release checked | **PASS** — v0.9.128 marked Latest on the upstream releases page. |
 | Directly portable upstream change found | **NONE** — current same-output wins target incremental code extraction/reconciliation. |
-| New in-repository optimization candidate | **PROFILE** — full entity scans for viewport-visible entity/overview candidates; no implementation before matched evidence. |
-| Scope change or dependency | **NONE** — no dependency or source change. |
+| New in-repository optimization candidate | **IMPLEMENTED** — defer synchronous duplicate UUID-index construction to the existing dense chart position worker; retain a benchmark-first spatial-index investigation for cache refresh scans. |
+| Scope change or dependency | **NONE** — no dependency or analysis-output change; the follow-up stays within chart UI cache reuse. |
+
+### High-zoom scale probe
+
+On 2026-12-09, the opt-in release-profile full-app chart probe used the synthetic 100k-entity / 1m-link fixture at 3× zoom. Before the change, two 12-sample / 3-warmup runs **FAILED** the 16.7 ms cold-frame target at 17.292 ms and 20.175 ms. Diagnostics showed the topology analysis pane synchronously building a UUID-to-index map while the dense chart position worker was already building the same index; the UI-thread map build took 6.715 ms in the diagnostic repeat. The analysis pane now reuses the revision-valid cache when ready and defers to the active dense position worker while it is being built, showing a brief preparation message meanwhile. This removes duplicate UI-thread work without changing the cached index or topology results.
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| 100k / 1m, 3× zoom, cold first frame before fix | **FAIL** | 17.292 ms and 20.175 ms; [run 1](artifacts/GRAPHIFY-LABS-ZOOM3-100K-1M-BEFORE-01-20261209.log), [run 2](artifacts/GRAPHIFY-LABS-ZOOM3-100K-1M-BEFORE-02-20261209.log). |
+| 100k / 1m, 3× zoom, cold first frame after fix | **PASS** | 9.953 ms / 10.930 ms in first run; 9.286 ms / 9.713 ms in repeat. Both culling variants stayed below 16.7 ms. See [run 1](artifacts/GRAPHIFY-LABS-ZOOM3-100K-1M-AFTER-01-20261209.log) and [run 2](artifacts/GRAPHIFY-LABS-ZOOM3-100K-1M-AFTER-02-20261209.log). |
+| Warm frame build after fix | **PASS** | Median 7.06–7.15 ms; P95 7.62–9.40 ms across the two 12-sample runs. CPU tessellation median ~0.64 ms. |
+| Index cache deferral regression | **PASS** | `dense_chart_analysis_reuses_position_worker_index_without_ui_rebuild` verifies pending-worker deferral, no synchronous cache construction, and index availability after the worker is gone. |
+| Full optimized release suite | **PASS** | 203 passed, 0 failed, 12 ignored; [full run log](artifacts/GRAPHIFY-LABS-FULL-RELEASE-20261209.log). |
+| Spatial index for viewport refresh scans | **OPEN** | Not implemented; the scans are performed on geometry/overview refresh paths, often on workers. Profile transform-refresh latency before considering this separate optimization. |
+
+Exact benchmark command for each scale run:
+
+```sh
+CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS=12 ARCH_NOTEBOOK_CHART_RENDER_BENCH_WARMUPS=3 ARCH_NOTEBOOK_CHART_RENDER_BENCH_ZOOM=3 cargo test --release --locked --offline benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture --test-threads=1
+```
+
+The before measurements use baseline `d496e26`; the after measurements use the source patch recorded with this evidence. Results cover synthetic aggregate-only data and headless CPU frame construction, not GPU/compositor presentation or real Clinton content. The lower-iteration run with one warmup was discarded because asynchronous shape counts changed before steady state. Diagnostic records are preserved in the [before](artifacts/GRAPHIFY-LABS-ZOOM3-100K-1M-BEFORE-DIAGNOSTICS-20261209.jsonl) and [after](artifacts/GRAPHIFY-LABS-ZOOM3-100K-1M-AFTER-DIAGNOSTICS-20261209.jsonl) files.
+
+The before runs exited 101 on the cold-frame assertion; after runs, the focused regression, the full release suite, formatting, and whitespace checks exited 0. The fixture SHA-256 is `e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97`. Raw artifact digests are recorded in [the SHA-256 manifest](artifacts/GRAPHIFY-LABS-OPTIMIZATION-20261209-SHA256SUMS).
 
 Source: Graphify-Labs [v0.9.128 release notes](https://github.com/Graphify-Labs/graphify/releases/tag/v0.9.128).
 

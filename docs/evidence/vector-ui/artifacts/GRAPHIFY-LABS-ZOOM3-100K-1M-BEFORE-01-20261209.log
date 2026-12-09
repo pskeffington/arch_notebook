@@ -1,0 +1,18 @@
+    Finished `release` profile [optimized] target(s) in 0.13s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::benchmark_headless_chart_ui_and_tessellation_cpu ... 
+thread 'tests::benchmark_headless_chart_ui_and_tessellation_cpu' (15) panicked at src/main.rs:57015:17:
+first 100k/1m Chart-page frame took 17292469 ns (target: < 16.7 ms)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    tests::benchmark_headless_chart_ui_and_tessellation_cpu
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 213 filtered out; finished in 9.58s
+
+error: test failed, to rerun pass `--bin arch-notebook`
