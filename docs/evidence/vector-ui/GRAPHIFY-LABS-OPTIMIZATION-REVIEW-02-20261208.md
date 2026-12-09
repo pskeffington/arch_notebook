@@ -55,3 +55,16 @@ The project target was cleaned with `CARGO_TARGET_DIR=/tmp/arch-notebook-target 
 On commit `9ae0214`, `CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- --test-threads=1` exited 0: **202 passed, 0 failed, 12 ignored**, 189.47 s. This includes the 10k-entity/100k-record community-analysis worker stress test, the 50k/500k file-open case, and existing 100k entity/100k-record chart topology tests. The new 100k label-frame benchmark is ignored by default and was run separately.
 
 The old/current label benchmark comparison used the same fixture and process test implementation. For the old variant, only the cross-group proxy name expression was temporarily changed back to `entities.iter().find(...)`; the source was restored before commit. The reported medians describe headless debug frame construction and vary between runs; they do not demonstrate GPU or compositor presentation performance.
+
+## Release-mode A/B and current pointer stress
+
+The 100k-tail-proxy frame benchmark was also run with the optimized release profile. The old variant temporarily restored the original linear lookup for the first visible cross-group proxy row; the checked-in source was restored and verified byte-identical before final validation.
+
+| Release variant | Median frame build | P95 | Max | Result |
+| --- | ---: | ---: | ---: | --- |
+| Old linear lookup | 12.117 ms | 14.076 ms | 14.206 ms | **PASS**, 20 samples |
+| Cached UUID index | 8.014 ms | 9.315 ms | 9.315 ms | **PASS**, 20 samples |
+
+The release median decreased 33.9% and P95 decreased 33.7% for this fixture. The candidate result is below the 16.7 ms CPU frame budget for all 20 measured frames. This is a headless CPU frame-build benchmark, not GPU/compositor acceptance.
+
+The current release pointer stress test passed with 100,000 entities and 1,000,000 records: drag update 7.824 ms, maximum linked-row progress frame 10.735 ms (8 progress frames), navigator click pan 20.055 ms, zoom 9.459 ms, selection press/release 10.214/9.605 ms. The pan measurement includes both click press and release frames; per-frame average is about 10.03 ms. Existing opt-in diagnostics measured navigator CPU submission at 0.192 ms maximum. A repeat pointer run measured drag 8.584 ms and linked-row max frame 12.361 ms. Pan remains within frame budget per input frame, and no navigator bottleneck was found.
