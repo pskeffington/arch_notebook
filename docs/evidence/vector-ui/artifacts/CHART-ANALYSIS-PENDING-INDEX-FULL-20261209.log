@@ -219,4 +219,3 @@ test tests::open_case_loads_and_renders_50k_entity_500k_relationship_case ... ok
 test tests::connections_overview_virtualizes_pairs_and_opens_pair_records ... ok
 
 test result: ok. 203 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 12.18s
-
