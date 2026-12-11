@@ -6606,6 +6606,7 @@ impl App {
 
     fn poll_proximity_analysis_worker(&mut self, ctx: &egui::Context) {
         if let Some(progress) = self.proximity_analysis_apply_progress.as_mut() {
+            let apply_started = Instant::now();
             let start = progress.next_name;
             let end = (start + TOPOLOGY_SNAPSHOT_BATCH_SIZE).min(progress.names.len());
             for (index, name) in progress.names.iter().take(end).skip(start) {
@@ -6618,7 +6619,7 @@ impl App {
             progress.next_name = end;
             record_chart_diagnostic(
                 "topology_worker_apply_name_batch",
-                Duration::ZERO,
+                apply_started.elapsed(),
                 progress.next_name,
                 progress.names.len(),
                 0,
@@ -6752,8 +6753,7 @@ impl App {
                             .into();
                     return;
                 }
-                let mut names = HashMap::with_capacity(result.entity_names.len());
-                names.extend(result.entity_names);
+                let names = result.entity_names;
                 let apply_progress = ProximityAnalysisApplyProgress {
                     origin: result.origin,
                     analysis: Some(result.analysis),
