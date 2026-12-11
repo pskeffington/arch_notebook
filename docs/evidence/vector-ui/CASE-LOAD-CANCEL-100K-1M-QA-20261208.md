@@ -43,3 +43,16 @@ Canceling File → Open previously discarded the result receiver but left the wo
 ## Limits
 
 Headless UI input and CPU timing do not establish native window input, GPU rendering, compositor presentation, or real-corpus behavior. The [exact-head File → Open record](FILE-OPEN-MILLION-EXACT-HEAD-01-20261207.md) tracks those remaining gates.
+
+## Current-head replacement-load recheck — 2026-12-11
+
+- **Source baseline:** `17484892710d74247b6b977bad4b6b9faa378993`.
+- **Finding exercised:** the earlier stress canceled the million-record worker and verified that the current case stayed intact, but did not start a new load until the canceled worker had exited. This recheck starts a valid replacement load immediately after cancellation, before waiting for the old worker's cancellation checkpoint.
+- **Result:** PASS, two optimized repetitions. The generated 455,593,839-byte, 100k-entity/1m-link case reached cancellation stage 3; the replacement load ran concurrently with worker wind-down and loaded eight entities plus eight links. The active case and path remained unchanged at cancellation, then changed to the replacement case after its load completed.
+- **Focused command:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline file_menu_cancels_100k_entity_1m_link_case_load -- --ignored --nocapture --test-threads=1`, exit 0 on each run.
+- **Full optimized suite:** PASS, 205 passed, 0 failed, 12 ignored, exit 0. See [full-suite raw log](artifacts/FILE-OPEN-CANCEL-REPLACEMENT-FULL-RELEASE-20261211.log).
+- **Formatting and whitespace:** PASS, `cargo fmt --all -- --check` and `git diff --check` exit 0.
+- **Focused logs:** [run 1](artifacts/FILE-OPEN-CANCEL-REPLACEMENT-100K-1M-20261211.log), [run 2](artifacts/FILE-OPEN-CANCEL-REPLACEMENT-100K-1M-20261211-REPEAT.log).
+- **SHA-256:** run 1 `926d25a41553de01f7810f6d32ae24824149a20515b35a1be8b632fa709d419d`; run 2 `96cca04645afac519dcd970b9f859b37deddf0609300c246227606e856a4d867`; full suite `3ce9c679834b324ecca5078a3f2a358c3f4e8d89d972a20048f29095afc5ac55`.
+
+This is synthetic headless behavior. It does not establish native window interaction, GPU/compositor presentation, or real-corpus behavior.

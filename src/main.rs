@@ -66822,7 +66822,14 @@ mod tests {
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
                 .expect("correctness fixture is a valid case");
         let active_title = initial_case.title.clone();
+        let replacement_title = initial_case.title.clone();
         let active_path = "/tmp/file-open-cancel-million-start.case.json";
+        let replacement_path = case_directory.join("replacement.case.json");
+        std::fs::write(
+            &replacement_path,
+            serde_json::to_vec(&initial_case).expect("replacement case serializes"),
+        )
+        .expect("write replacement case");
         let mut app = App::automation_context(initial_case, active_path);
         app.case_path_input = case_path.to_string_lossy().into_owned();
 
@@ -66920,6 +66927,12 @@ mod tests {
         assert_eq!(app.case_path_input, active_path);
         assert_eq!(app.status, "CASE OPEN CANCELED · CURRENT CASE KEPT");
         assert!(worker_cancellation.load(super::Ordering::Acquire));
+        app.case_path_input = replacement_path.to_string_lossy().into_owned();
+        app.load();
+        assert!(
+            app.case_load_worker.is_some(),
+            "a replacement load starts while the cancelled million-record worker is winding down"
+        );
         let cancellation_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while worker_progress.load(super::Ordering::Acquire) != 3
             && std::time::Instant::now() < cancellation_deadline
@@ -66936,9 +66949,17 @@ mod tests {
         assert_eq!(app.case.entities.len(), 8);
         assert_eq!(app.case.links.len(), 8);
         assert_eq!(app.case_path, active_path);
+        wait_for_case_load(&mut app, &context);
+        assert_eq!(app.status, "CASE LOADED");
+        assert_eq!(app.case.title, replacement_title);
+        assert_eq!(app.case.entities.len(), 8);
+        assert_eq!(app.case.links.len(), 8);
+        assert_eq!(app.case_path, replacement_path.to_string_lossy());
         println!(
-            "FILE_OPEN_CANCEL_MILLION bytes={fixture_bytes} entities=100000 links=1000000 cancellation_ms={cancellation_ms} worker_stage={}",
+            "FILE_OPEN_CANCEL_MILLION bytes={fixture_bytes} entities=100000 links=1000000 cancellation_ms={cancellation_ms} worker_stage={} replacement_load=success replacement_entities={} replacement_links={}",
             worker_progress.load(super::Ordering::Acquire),
+            app.case.entities.len(),
+            app.case.links.len(),
         );
         drop(app);
     }
