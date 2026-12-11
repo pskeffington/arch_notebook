@@ -57796,6 +57796,45 @@ mod tests {
                     && text.contains("all records remain in Connections")),
             "maximum-zoom mode retains the dense-data disclosure"
         );
+        app.show_all_relationship_labels = true;
+        time += 1.0 / 60.0;
+        let all_labels_initial_started = Instant::now();
+        let all_labels_initial_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let all_labels_initial_ns = all_labels_initial_started.elapsed().as_nanos();
+        assert!(
+            collect_headless_texts(&all_labels_initial_shapes)
+                .iter()
+                .any(|text| text.contains("label override applies to the visible route sample")),
+            "all-labels override discloses that the million-record chart still shows a bounded route sample"
+        );
+        time += 1.0 / 60.0;
+        let all_labels_settled_started = Instant::now();
+        let _all_labels_settled_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let all_labels_settled_ns = all_labels_settled_started.elapsed().as_nanos();
+        if !cfg!(debug_assertions) {
+            assert!(
+                all_labels_initial_ns < 16_700_000,
+                "million-record all-labels first frame took {all_labels_initial_ns} ns"
+            );
+            assert!(
+                all_labels_settled_ns < 16_700_000,
+                "million-record all-labels settled frame took {all_labels_settled_ns} ns"
+            );
+        }
         time += 1.0 / 60.0;
         let max_zoom_settled_started = Instant::now();
         let _max_zoom_settled_shapes = render_headless_app_frame_at(
@@ -57873,7 +57912,7 @@ mod tests {
             );
         }
         println!(
-            "CHART_AND_LINKED_ROWS_1M_PARALLEL initial_frame_ms={:.3} pending_chart_disclosed={} settled_frame_ms={:.3} sampled_routes={} selected_record={} max_zoom_initial_ms={:.3} max_zoom_settled_ms={:.3} max_zoom_routes={} expansion_ms={:.3} progress_frames={} max_progress_frame_ms={:.3} neighbors=1 records=1000000",
+            "CHART_AND_LINKED_ROWS_1M_PARALLEL initial_frame_ms={:.3} pending_chart_disclosed={} settled_frame_ms={:.3} sampled_routes={} selected_record={} max_zoom_initial_ms={:.3} max_zoom_settled_ms={:.3} max_zoom_routes={} all_labels_initial_ms={:.3} all_labels_settled_ms={:.3} expansion_ms={:.3} progress_frames={} max_progress_frame_ms={:.3} neighbors=1 records=1000000",
             initial_frame_ns as f64 / 1_000_000.0,
             pending_chart_disclosed,
             settled_frame_ns as f64 / 1_000_000.0,
@@ -57882,6 +57921,8 @@ mod tests {
             max_zoom_initial_ns as f64 / 1_000_000.0,
             max_zoom_settled_ns as f64 / 1_000_000.0,
             max_zoom_routes.len(),
+            all_labels_initial_ns as f64 / 1_000_000.0,
+            all_labels_settled_ns as f64 / 1_000_000.0,
             started.elapsed().as_secs_f64() * 1_000.0,
             progress_frames,
             max_frame_ns as f64 / 1_000_000.0,
