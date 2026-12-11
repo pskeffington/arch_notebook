@@ -1,0 +1,12 @@
+Source: 5dde9b625278de580df372b545b06751e3c234c1
+Command: CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline one_million_parallel_records_expand_without_blocking_ui -- --ignored --nocapture --test-threads=1
+Exit: 0
+
+CHART_AND_LINKED_ROWS_1M_PARALLEL initial_frame_ms=3.590 pending_chart_disclosed=true settled_frame_ms=0.632 sampled_routes=96 selected_record=PARALLEL-0500000 max_zoom_initial_ms=0.779 max_zoom_settled_ms=1.859 max_zoom_routes=600 all_labels_initial_ms=1.635 all_labels_settled_ms=1.777 expansion_ms=2675.832 progress_frames=360 max_progress_frame_ms=11.611 neighbors=1 records=1000000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 217 filtered out; finished in 4.08s
+
+Command: CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline clinton_scale_silo_mesh_renders_in_production_analysis_pane -- --nocapture --test-threads=1
+Exit: 0
+
+test tests::clinton_scale_silo_mesh_renders_in_production_analysis_pane ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 217 filtered out; finished in 0.04s
