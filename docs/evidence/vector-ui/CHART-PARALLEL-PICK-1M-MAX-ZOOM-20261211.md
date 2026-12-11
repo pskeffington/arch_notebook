@@ -21,7 +21,7 @@
 | Format and whitespace | PASS | `cargo fmt --all -- --check` and `git diff --check`, exit 0 |
 | Native GPU/compositor presentation | BLOCKED | The sandbox has no accessible Wayland/X11 session; see [native launch check](NATIVE-CHART-LAUNCH-CHECK-20261211.md). These results are headless CPU UI evidence. |
 
-The one-million-record case switches from its saved zoom 2 to zoom 5, confirms the production route sample reaches the 600-route ceiling, then enables the show-all-labels override. The production disclosure accurately states that the override applies to the visible route sample. Three focused release runs passed. Maximum-zoom chart and label-override frames stayed below 1.7 ms. Across all three runs, expansion progress frames peaked at 16.110 ms, under the 16.7 ms target but close enough to warrant continued monitoring. These measurements are synthetic and host-specific.
+The one-million-record case switches from its saved zoom 2 to zoom 5, confirms the production route sample reaches the 600-route ceiling, then enables the show-all-labels override. The production disclosure accurately states that the override applies to the visible route sample. Eight focused release runs passed. Maximum-zoom chart frames stayed below 1.7 ms, and all-labels frames stayed below 2.4 ms. Across all eight runs, expansion progress frames peaked at 16.110 ms, under the 16.7 ms target. Five stability repeats peaked at 13.040, 11.661, 11.846, 4.339, and 11.691 ms. These measurements are synthetic and host-specific.
 
 ## Reproduction
 
@@ -38,3 +38,4 @@ git diff --check
 - `artifacts/CHART-PARALLEL-PICK-1M-MAX-ZOOM-REPEAT-20261211.log`: `b06f2ed86dc23f4b4fc40cbd7a2d39d5a3eca465efc43322933d659662e6f034`
 - `artifacts/CHART-PARALLEL-PICK-1M-MAX-ZOOM-ALL-LABELS-20261211.log`: `710e2654cb5ba0c4949c1cf9b5f8ce8e7585dd0df36ad7051e34ceffd64bb29a`
 - `artifacts/CHART-PARALLEL-PICK-1M-MAX-ZOOM-ALL-LABELS-REPEAT-20261211.log`: `31910d52fcf6b03559f3f27e4258a8b4565fde4d4466ad011c752f59543d8c1e`
+- Five repeat stability logs are stored as `artifacts/CHART-PARALLEL-PICK-1M-MAX-ZOOM-STABILITY-01-20261211.log` through `...-05-20261211.log`. Their SHA-256 values are `1248b7ddeef4dc6e18753eecf4844cc9b9ea20fd13c0ed5c9328cc6abb6a141f`, `2ac444adf7f57a98a6df3fbc832b2f92fbe50b463bba33ffdd8cb31ae2fc02cd`, `ccd8e92b7a5c1c52f76891e9b49a35ba17edbe44af0b2ab50ec42d5c103f689f`, `2b7dd9f6195e92558f63828355817e5d3f87050f329716ccf1592566d9b6ce92`, and `3c7c528ccc072d1213f28d6c45fd36f735ea2579d2d5e35582febe05252e2dda` in order.
