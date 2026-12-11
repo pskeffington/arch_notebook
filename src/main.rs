@@ -1198,9 +1198,9 @@ struct CommunityLayoutRestoreSnapshot {
 
 struct ProximityAnalysisWorkerResult {
     chart_id: Uuid,
+    graph_revision: u64,
     origin: Uuid,
-    entity_snapshot: Vec<(Uuid, String)>,
-    link_snapshot: Vec<(Uuid, Uuid, bool)>,
+    entity_names: HashMap<Uuid, (String, String)>,
     analysis: proximity::Analysis,
 }
 
@@ -1240,24 +1240,15 @@ struct PathAnalysisWorker {
     cancellation: Arc<AtomicBool>,
 }
 
-fn proximity_analysis_snapshot_matches(
-    chart_id: Uuid,
+fn proximity_analysis_result_matches(
     active_chart_id: Uuid,
-    entities: &[Entity],
-    links: &[Link],
+    active_graph_revision: u64,
+    selected: Option<Uuid>,
     result: &ProximityAnalysisWorkerResult,
 ) -> bool {
-    chart_id == active_chart_id
-        && entities.len() == result.entity_snapshot.len()
-        && entities
-            .iter()
-            .zip(&result.entity_snapshot)
-            .all(|(entity, (id, name))| entity.id == *id && entity.name == *name)
-        && links.len() == result.link_snapshot.len()
-        && links
-            .iter()
-            .zip(&result.link_snapshot)
-            .all(|(link, snapshot)| (link.from, link.to, link.directed) == *snapshot)
+    result.chart_id == active_chart_id
+        && result.graph_revision == active_graph_revision
+        && selected == Some(result.origin)
 }
 
 fn community_layout_snapshot_matches(
@@ -6569,11 +6560,12 @@ impl App {
             return;
         }
         let chart_id = self.case.active_chart_id;
+        let graph_revision = self.most_connected_graph_revision;
         let entity_snapshot: Vec<_> = self
             .case
             .entities
             .iter()
-            .map(|entity| (entity.id, entity.name.clone()))
+            .map(|entity| (entity.id, entity.name.clone(), entity.kind.clone()))
             .collect();
         let link_snapshot: Vec<_> = self
             .case
@@ -6596,15 +6588,19 @@ impl App {
             let analysis = proximity::analyze(
                 entity_snapshot
                     .iter()
-                    .map(|(id, name)| (*id, name.as_str())),
+                    .map(|(id, name, _)| (*id, name.as_str())),
                 link_snapshot.iter().copied(),
                 origin,
             );
+            let entity_names = entity_snapshot
+                .into_iter()
+                .map(|(id, name, kind)| (id, (name, kind)))
+                .collect();
             let _ = sender.send(ProximityAnalysisWorkerResult {
                 chart_id,
+                graph_revision,
                 origin,
-                entity_snapshot,
-                link_snapshot,
+                entity_names,
                 analysis,
             });
         });
@@ -6618,20 +6614,22 @@ impl App {
         match result {
             Some(Ok(result)) => {
                 self.proximity_analysis_worker = None;
-                if !proximity_analysis_snapshot_matches(
-                    result.chart_id,
+                if !proximity_analysis_result_matches(
                     self.case.active_chart_id,
-                    &self.case.entities,
-                    &self.case.links,
+                    self.most_connected_graph_revision,
+                    self.selected,
                     &result,
-                ) || self.selected != Some(result.origin)
-                {
+                ) {
                     self.status =
                         "TOPOLOGY RESULT DISCARDED · CHART OR SELECTION CHANGED WHILE ANALYZING"
                             .into();
                     return;
                 }
-                self.apply_proximity_analysis(result.origin, result.analysis);
+                self.apply_proximity_analysis(
+                    result.origin,
+                    result.analysis,
+                    Some(result.entity_names),
+                );
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.proximity_analysis_worker = None;
@@ -6721,10 +6719,22 @@ impl App {
                 .map(|link| (link.from, link.to, link.directed)),
             origin,
         );
-        self.apply_proximity_analysis(origin, analysis);
+        self.apply_proximity_analysis(origin, analysis, None);
     }
 
-    fn apply_proximity_analysis(&mut self, origin: Uuid, analysis: proximity::Analysis) {
+    fn apply_proximity_analysis(
+        &mut self,
+        origin: Uuid,
+        analysis: proximity::Analysis,
+        entity_names: Option<HashMap<Uuid, (String, String)>>,
+    ) {
+        if let Some(names) = entity_names {
+            self.proximity_entity_names_cache = Some(ProximityEntityNamesCache {
+                chart_id: self.case.active_chart_id,
+                graph_revision: self.most_connected_graph_revision,
+                names: Arc::new(names),
+            });
+        }
         self.network_proximity_analysis = Some((origin, std::sync::Arc::new(analysis)));
         self.selected_proximity_group = None;
         self.selected_proximity_interaction = None;
@@ -34391,7 +34401,7 @@ impl eframe::App for App {
                                 .and_then(|index| self.case.entities.get(*index))
                                 .map(|entity| entity.name.as_str())
                                 .unwrap_or(unresolved_analysis_entity_label);
-                            let reached_count: usize = layers.iter().map(Vec::len).sum();
+                            let reached_count = analysis.reachable_entity_count;
                             ui.label(egui::RichText::new(format!(
                                 "Computed from {} · {} reachable entities across {}",
                                 center_name,
@@ -58406,7 +58416,7 @@ mod tests {
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let mut time = 0.0;
-        let viewport = egui::vec2(1_440.0, 1_600.0);
+        let viewport = egui::vec2(1_440.0, 900.0);
         let visible = scroll_headless_until_text_at_viewport(
             &context,
             &mut app,
@@ -58494,11 +58504,6 @@ mod tests {
         let origin = case.entities[0].id;
         let mut app = App::automation_context(case, "/tmp/deep-topology-worker.case.json");
 
-        app.start_proximity_analysis(origin);
-        assert!(app.proximity_analysis_worker.is_some());
-        assert!(app.network_proximity_analysis.is_none());
-        assert!(app.status.contains("CHART REMAINS RESPONSIVE"));
-
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
@@ -58512,9 +58517,43 @@ mod tests {
             render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
         assert!(
             !shapes.is_empty(),
-            "chart frame should render during analysis"
+            "chart frame should render before topology analysis"
         );
-        finish_proximity_analysis_worker(&mut app);
+        app.start_proximity_analysis(origin);
+        assert!(app.proximity_analysis_worker.is_some());
+        assert!(app.network_proximity_analysis.is_none());
+        assert!(app.status.contains("CHART REMAINS RESPONSIVE"));
+        let mut application_frame_ns = 0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.network_proximity_analysis.is_none() && std::time::Instant::now() < deadline {
+            time += 1.0 / 60.0;
+            let frame_started = std::time::Instant::now();
+            let _ = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                egui::vec2(1_440.0, 900.0),
+            );
+            let elapsed = frame_started.elapsed().as_nanos();
+            if app.network_proximity_analysis.is_some() {
+                application_frame_ns = elapsed;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            app.network_proximity_analysis.is_some(),
+            "production polling applies the completed topology result"
+        );
+        if !cfg!(debug_assertions)
+            && std::env::var_os("ARCH_NOTEBOOK_TOPOLOGY_FRAME_BUDGET").is_some()
+        {
+            assert!(
+                application_frame_ns < 16_700_000,
+                "100k topology result poll and chart frame took {application_frame_ns} ns"
+            );
+        }
         let (measured_origin, analysis) = app
             .network_proximity_analysis
             .as_ref()
@@ -58522,6 +58561,103 @@ mod tests {
         assert_eq!(*measured_origin, origin);
         assert_eq!(analysis.groups.len(), ENTITY_COUNT);
         assert_eq!(analysis.hop_summaries.len(), ENTITY_COUNT);
+        let group_count = analysis.groups.len();
+        let hop_layer_count = analysis.hop_summaries.len();
+        let sampled_group_count = analysis.map_group_indices.len();
+
+        let viewport = egui::vec2(1_440.0, 900.0);
+        let topology_analysis = app
+            .network_proximity_analysis
+            .take()
+            .expect("completed topology is available for a matched baseline");
+        time += 1.0 / 60.0;
+        let baseline_started = std::time::Instant::now();
+        let _baseline_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let baseline_frame_ns = baseline_started.elapsed().as_nanos();
+        app.network_proximity_analysis = Some(topology_analysis);
+        let topology_heading = scroll_headless_until_text_at_viewport(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            "SAMPLED CONTACT TOPOLOGY",
+            egui::pos2(1_370.0, 780.0),
+            viewport,
+        );
+        assert!(find_headless_text_point(&topology_heading, "SAMPLED CONTACT TOPOLOGY").is_some());
+        time += 1.0 / 60.0;
+        let first_panel_started = std::time::Instant::now();
+        let first_panel = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let first_panel_ns = first_panel_started.elapsed().as_nanos();
+        println!(
+            "TOPOLOGY_RESULT_POLL_100K frame_ms={:.3}",
+            application_frame_ns as f64 / 1_000_000.0,
+        );
+        println!(
+            "TOPOLOGY_PANEL_100K_FIRST_PROBE baseline_ms={:.3} panel_ms={:.3} shapes={} viewport=1440x900",
+            baseline_frame_ns as f64 / 1_000_000.0,
+            first_panel_ns as f64 / 1_000_000.0,
+            first_panel.len(),
+        );
+        let panel_text = collect_headless_texts(&first_panel);
+        assert!(
+            panel_text
+                .iter()
+                .any(|text| text == "CONTACT GROUPS BY HOP")
+        );
+        assert!(
+            panel_text
+                .iter()
+                .any(|text| text.contains("SAMPLED CONTACT TOPOLOGY"))
+        );
+
+        let mut settled_panel_ns = 0;
+        for _ in 0..5 {
+            time += 1.0 / 60.0;
+            let panel_started = std::time::Instant::now();
+            let _panel = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            let elapsed = panel_started.elapsed().as_nanos();
+            settled_panel_ns = settled_panel_ns.max(elapsed);
+        }
+        if !cfg!(debug_assertions) {
+            assert!(
+                first_panel_ns < 16_700_000,
+                "100k-hop production topology panel first frame took {first_panel_ns} ns"
+            );
+            assert!(
+                settled_panel_ns < 16_700_000,
+                "100k-hop production topology panel settled frame took {settled_panel_ns} ns"
+            );
+        }
+        println!(
+            "TOPOLOGY_PANEL_100K_DEEP first_frame_ms={:.3} settled_max_frame_ms={:.3} groups={} hop_layers={} sampled_groups={}",
+            first_panel_ns as f64 / 1_000_000.0,
+            settled_panel_ns as f64 / 1_000_000.0,
+            group_count,
+            hop_layer_count,
+            sampled_group_count,
+        );
     }
 
     #[test]
@@ -58760,53 +58896,50 @@ mod tests {
 
     #[test]
     fn proximity_worker_rejects_changed_chart_data() {
-        let mut case: CaseFile =
+        let case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
                 .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/stale-topology-worker.case.json");
+        let origin = app.case.entities[0].id;
+        app.selected = Some(origin);
         let result = super::ProximityAnalysisWorkerResult {
-            chart_id: case.active_chart_id,
-            origin: case.entities[0].id,
-            entity_snapshot: case
+            chart_id: app.case.active_chart_id,
+            graph_revision: app.most_connected_graph_revision,
+            origin,
+            entity_names: app
+                .case
                 .entities
                 .iter()
-                .map(|entity| (entity.id, entity.name.clone()))
-                .collect(),
-            link_snapshot: case
-                .links
-                .iter()
-                .map(|link| (link.from, link.to, link.directed))
+                .map(|entity| (entity.id, (entity.name.clone(), entity.kind.clone())))
                 .collect(),
             analysis: super::proximity::Analysis::default(),
         };
-        assert!(super::proximity_analysis_snapshot_matches(
-            case.active_chart_id,
-            case.active_chart_id,
-            &case.entities,
-            &case.links,
+        assert!(super::proximity_analysis_result_matches(
+            app.case.active_chart_id,
+            app.most_connected_graph_revision,
+            app.selected,
             &result,
         ));
-        case.entities[0].name.push_str(" changed");
-        assert!(!super::proximity_analysis_snapshot_matches(
-            case.active_chart_id,
-            case.active_chart_id,
-            &case.entities,
-            &case.links,
+        app.case.entities[0].name.push_str(" changed");
+        app.invalidate_network_groups();
+        assert!(!super::proximity_analysis_result_matches(
+            app.case.active_chart_id,
+            app.most_connected_graph_revision,
+            app.selected,
             &result,
         ));
-        case.entities[0].name = result.entity_snapshot[0].1.clone();
-        case.links[0].directed = !case.links[0].directed;
-        assert!(!super::proximity_analysis_snapshot_matches(
-            case.active_chart_id,
-            case.active_chart_id,
-            &case.entities,
-            &case.links,
+        app.most_connected_graph_revision = result.graph_revision;
+        app.selected = Some(Uuid::new_v4());
+        assert!(!super::proximity_analysis_result_matches(
+            app.case.active_chart_id,
+            app.most_connected_graph_revision,
+            app.selected,
             &result,
         ));
-        assert!(!super::proximity_analysis_snapshot_matches(
+        assert!(!super::proximity_analysis_result_matches(
             Uuid::new_v4(),
-            case.active_chart_id,
-            &case.entities,
-            &case.links,
+            app.most_connected_graph_revision,
+            Some(result.origin),
             &result,
         ));
     }
@@ -58818,16 +58951,12 @@ mod tests {
                 .expect("checked-in chart fixture is valid");
         let result = super::ProximityAnalysisWorkerResult {
             chart_id: case.active_chart_id,
+            graph_revision: 0,
             origin: case.entities[0].id,
-            entity_snapshot: case
+            entity_names: case
                 .entities
                 .iter()
-                .map(|entity| (entity.id, entity.name.clone()))
-                .collect(),
-            link_snapshot: case
-                .links
-                .iter()
-                .map(|link| (link.from, link.to, link.directed))
+                .map(|entity| (entity.id, (entity.name.clone(), entity.kind.clone())))
                 .collect(),
             analysis: super::proximity::Analysis::default(),
         };
@@ -59031,14 +59160,13 @@ mod tests {
             .expect("topology action starts a background worker")
             .recv_timeout(std::time::Duration::from_secs(30))
             .expect("topology worker completes within 30 seconds");
-        assert!(super::proximity_analysis_snapshot_matches(
-            result.chart_id,
+        assert!(super::proximity_analysis_result_matches(
             app.case.active_chart_id,
-            &app.case.entities,
-            &app.case.links,
+            app.most_connected_graph_revision,
+            app.selected,
             &result,
         ));
-        app.apply_proximity_analysis(result.origin, result.analysis);
+        app.apply_proximity_analysis(result.origin, result.analysis, Some(result.entity_names));
     }
 
     fn finish_community_analysis_worker(app: &mut super::App) {
@@ -67437,6 +67565,7 @@ mod tests {
         app.network_proximity_analysis = Some((
             origin,
             std::sync::Arc::new(super::proximity::Analysis {
+                reachable_entity_count: 9_999,
                 layers,
                 ..super::proximity::Analysis::default()
             }),

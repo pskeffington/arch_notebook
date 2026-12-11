@@ -1,0 +1,33 @@
+    Finished `release` profile [optimized] target(s) in 0.28s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::deep_topology_analysis_runs_off_the_chart_update_path ... TOPOLOGY_RESULT_POLL_100K frame_ms=14.574
+TOPOLOGY_PANEL_100K_FIRST_PROBE baseline_ms=7.177 panel_ms=7.182 shapes=2720 viewport=1440x900
+TOPOLOGY_PANEL_100K_DEEP first_frame_ms=7.182 settled_max_frame_ms=7.207 groups=100000 hop_layers=100000 sampled_groups=40
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 216 filtered out; finished in 1.03s
+
+    Finished `release` profile [optimized] target(s) in 0.21s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::deep_topology_analysis_runs_off_the_chart_update_path ... TOPOLOGY_RESULT_POLL_100K frame_ms=15.242
+TOPOLOGY_PANEL_100K_FIRST_PROBE baseline_ms=6.956 panel_ms=8.024 shapes=2720 viewport=1440x900
+TOPOLOGY_PANEL_100K_DEEP first_frame_ms=8.024 settled_max_frame_ms=7.417 groups=100000 hop_layers=100000 sampled_groups=40
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 216 filtered out; finished in 1.27s
+
+    Finished `release` profile [optimized] target(s) in 0.27s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::deep_topology_analysis_runs_off_the_chart_update_path ... TOPOLOGY_RESULT_POLL_100K frame_ms=15.311
+TOPOLOGY_PANEL_100K_FIRST_PROBE baseline_ms=7.385 panel_ms=7.870 shapes=2720 viewport=1440x900
+TOPOLOGY_PANEL_100K_DEEP first_frame_ms=7.870 settled_max_frame_ms=7.691 groups=100000 hop_layers=100000 sampled_groups=40
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 216 filtered out; finished in 1.26s
+

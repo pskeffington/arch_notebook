@@ -1,0 +1,9 @@
+    Finished `release` profile [optimized] target(s) in 0.25s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 2 tests
+test tests::proximity_worker_does_not_steal_a_newer_analyst_selection ... ok
+test tests::proximity_worker_rejects_changed_chart_data ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 215 filtered out; finished in 0.00s
+
