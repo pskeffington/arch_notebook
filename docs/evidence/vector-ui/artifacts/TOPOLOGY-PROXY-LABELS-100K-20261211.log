@@ -1,0 +1,27 @@
+    Finished `release` profile [optimized] target(s) in 0.30s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::topology_analysis_panel_resolves_tail_proxy_labels_at_scale ... TOPOLOGY_LABEL_SCALE entities=100000 tail_proxies=8 viewport=1440x1600 frame_build_ns={"max_ns":8622445,"mean_ns":7079208,"median_ns":6767764,"min_ns":6561408,"p95_ns":8242499,"samples":20}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 217 filtered out; finished in 0.55s
+
+    Finished `release` profile [optimized] target(s) in 0.12s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::topology_analysis_panel_resolves_tail_proxy_labels_at_scale ... TOPOLOGY_LABEL_SCALE entities=100000 tail_proxies=8 viewport=1440x1600 frame_build_ns={"max_ns":8961143,"mean_ns":7135731,"median_ns":6912137,"min_ns":6471404,"p95_ns":8501436,"samples":20}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 217 filtered out; finished in 0.45s
+
+    Finished `release` profile [optimized] target(s) in 0.18s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::topology_analysis_panel_resolves_tail_proxy_labels_at_scale ... TOPOLOGY_LABEL_SCALE entities=100000 tail_proxies=8 viewport=1440x1600 frame_build_ns={"max_ns":10525868,"mean_ns":7325984,"median_ns":6741134,"min_ns":6392890,"p95_ns":9360030,"samples":20}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 217 filtered out; finished in 0.65s
+

@@ -90,6 +90,8 @@ On 2026-12-09, the opt-in release-profile full-app chart probe used the syntheti
 | Full optimized release suite | **PASS** | 203 passed, 0 failed, 12 ignored; [full run log](artifacts/GRAPHIFY-LABS-FULL-RELEASE-20261209.log). |
 | Spatial index for viewport refresh scans | **PROFILED — NO CHANGE INDICATED (2026-12-11)** | The 100k-entity / 1m-link zoom-refresh run reached 3× zoom with maximum frames at 12.362–13.049 ms and final geometry ready in 7.593–8.096 ms. These results stay within the measured frame budget, so the extra index is not justified by this workload. See the [transform-refresh profile](CHART-ZOOM-REFRESH-100K-1M-20261211.md); revisit if larger or real imported cases miss the frame budget. |
 
+The production Analysis pane's tail-proxy label path was also rechecked at current source `6670d2a`: an injected eight-proxy analysis over a 100k-entity synthetic chart scrolled to the last proxy label, and three release runs stayed below 10.6 ms maximum frame build. See [current-head tail-proxy QA](TOPOLOGY-PROXY-LABELS-100K-20261211.md). This remains a synthetic entity-index/UI test, not real-corpus or native-display acceptance.
+
 Exact benchmark command for each scale run:
 
 ```sh
