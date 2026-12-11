@@ -57756,6 +57756,67 @@ mod tests {
             );
         }
         app.select_chart_entity(hub, false);
+        app.chart_zoom = 5.0;
+        time += 1.0 / 60.0;
+        let max_zoom_initial_started = Instant::now();
+        let max_zoom_initial_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let max_zoom_initial_ns = max_zoom_initial_started.elapsed().as_nanos();
+        assert!(
+            find_headless_text_point(&max_zoom_initial_shapes, "PREPARING DENSE CHART VIEW…")
+                .is_some(),
+            "changing to maximum zoom discloses that the larger route sample is preparing"
+        );
+        let max_zoom_shapes =
+            render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
+        let max_zoom_routes = super::chart_dense_relationship_view_indices(
+            app.case.links.len(),
+            app.chart_zoom,
+            &[],
+            app.selected_link,
+        );
+        assert_eq!(max_zoom_routes.len(), super::DENSE_CHART_ROUTE_SAMPLE_MAX);
+        let max_zoom_cache = app
+            .chart_entity_position_cache
+            .as_ref()
+            .expect("maximum-zoom route cache is published");
+        assert_eq!(max_zoom_cache.zoom, 5.0);
+        assert_eq!(max_zoom_cache.included_link_indices, max_zoom_routes);
+        assert_eq!(max_zoom_cache.route_lanes.len(), 1_000_000);
+        assert!(
+            collect_headless_texts(&max_zoom_shapes)
+                .iter()
+                .any(|text| text.contains("DENSE CHART")
+                    && text.contains("all records remain in Connections")),
+            "maximum-zoom mode retains the dense-data disclosure"
+        );
+        time += 1.0 / 60.0;
+        let max_zoom_settled_started = Instant::now();
+        let _max_zoom_settled_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let max_zoom_settled_ns = max_zoom_settled_started.elapsed().as_nanos();
+        if !cfg!(debug_assertions) {
+            assert!(
+                max_zoom_initial_ns < 16_700_000,
+                "maximum-zoom million-record first frame took {max_zoom_initial_ns} ns"
+            );
+            assert!(
+                max_zoom_settled_ns < 16_700_000,
+                "maximum-zoom million-record settled frame took {max_zoom_settled_ns} ns"
+            );
+        }
         let inspector_shapes = render_headless_app_frame_at(
             &context,
             &mut app,
@@ -57812,12 +57873,15 @@ mod tests {
             );
         }
         println!(
-            "CHART_AND_LINKED_ROWS_1M_PARALLEL initial_frame_ms={:.3} pending_chart_disclosed={} settled_frame_ms={:.3} sampled_routes={} selected_record={} expansion_ms={:.3} progress_frames={} max_progress_frame_ms={:.3} neighbors=1 records=1000000",
+            "CHART_AND_LINKED_ROWS_1M_PARALLEL initial_frame_ms={:.3} pending_chart_disclosed={} settled_frame_ms={:.3} sampled_routes={} selected_record={} max_zoom_initial_ms={:.3} max_zoom_settled_ms={:.3} max_zoom_routes={} expansion_ms={:.3} progress_frames={} max_progress_frame_ms={:.3} neighbors=1 records=1000000",
             initial_frame_ns as f64 / 1_000_000.0,
             pending_chart_disclosed,
             settled_frame_ns as f64 / 1_000_000.0,
             sampled_routes.len(),
             app.case.links[selected_link_index].connection_id,
+            max_zoom_initial_ns as f64 / 1_000_000.0,
+            max_zoom_settled_ns as f64 / 1_000_000.0,
+            max_zoom_routes.len(),
             started.elapsed().as_secs_f64() * 1_000.0,
             progress_frames,
             max_frame_ns as f64 / 1_000_000.0,
