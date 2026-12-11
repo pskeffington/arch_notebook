@@ -1204,6 +1204,24 @@ struct ProximityAnalysisWorkerResult {
     analysis: proximity::Analysis,
 }
 
+struct ProximityAnalysisApplyProgress {
+    origin: Uuid,
+    analysis: Option<proximity::Analysis>,
+    entity_names: Option<HashMap<Uuid, (String, String)>>,
+    names: HashMap<Uuid, (String, String)>,
+    next_name: usize,
+}
+
+struct ProximityAnalysisSnapshot {
+    chart_id: Uuid,
+    graph_revision: u64,
+    origin: Uuid,
+    entities: Vec<(Uuid, String, String)>,
+    links: Vec<(Uuid, Uuid, bool)>,
+    next_entity: usize,
+    next_link: usize,
+}
+
 struct CommunityAnalysisWorkerResult {
     chart_id: Uuid,
     graph_revision: u64,
@@ -3510,6 +3528,8 @@ struct App {
     selected_community_interaction: Option<(usize, usize)>,
     network_bridges: Option<std::sync::Arc<Vec<(Uuid, usize)>>>,
     network_proximity_analysis: Option<(Uuid, std::sync::Arc<proximity::Analysis>)>,
+    proximity_analysis_snapshot: Option<ProximityAnalysisSnapshot>,
+    proximity_analysis_apply_progress: Option<ProximityAnalysisApplyProgress>,
     proximity_analysis_worker: Option<Receiver<ProximityAnalysisWorkerResult>>,
     community_analysis_worker: Option<Receiver<CommunityAnalysisWorkerResult>>,
     selected_proximity_group: Option<usize>,
@@ -4281,6 +4301,8 @@ impl Default for App {
             selected_community_interaction: None,
             network_bridges: None,
             network_proximity_analysis: None,
+            proximity_analysis_snapshot: None,
+            proximity_analysis_apply_progress: None,
             proximity_analysis_worker: None,
             community_analysis_worker: None,
             selected_proximity_group: None,
@@ -6556,25 +6578,20 @@ impl App {
     }
 
     fn start_proximity_analysis(&mut self, origin: Uuid) {
-        if self.proximity_analysis_worker.is_some() {
+        if self.proximity_analysis_worker.is_some() || self.proximity_analysis_snapshot.is_some() {
             return;
         }
         let chart_id = self.case.active_chart_id;
         let graph_revision = self.most_connected_graph_revision;
-        let entity_snapshot: Vec<_> = self
-            .case
-            .entities
-            .iter()
-            .map(|entity| (entity.id, entity.name.clone(), entity.kind.clone()))
-            .collect();
-        let link_snapshot: Vec<_> = self
-            .case
-            .links
-            .iter()
-            .map(|link| (link.from, link.to, link.directed))
-            .collect();
-        let (sender, receiver) = mpsc::channel();
-        self.proximity_analysis_worker = Some(receiver);
+        self.proximity_analysis_snapshot = Some(ProximityAnalysisSnapshot {
+            chart_id,
+            graph_revision,
+            origin,
+            entities: Vec::with_capacity(self.case.entities.len()),
+            links: Vec::with_capacity(self.case.links.len()),
+            next_entity: 0,
+            next_link: 0,
+        });
         self.selected_entities.clear();
         self.selected_entities.insert(origin);
         self.selected = Some(origin);
@@ -6583,30 +6600,140 @@ impl App {
         self.set_chart_focus_group(None);
         self.page = WorkspacePage::Chart;
         self.show_timeline = false;
-        self.status = "GROUPED CONTACT TOPOLOGY RUNNING · CHART REMAINS RESPONSIVE".into();
-        thread::spawn(move || {
-            let analysis = proximity::analyze(
-                entity_snapshot
-                    .iter()
-                    .map(|(id, name, _)| (*id, name.as_str())),
-                link_snapshot.iter().copied(),
-                origin,
-            );
-            let entity_names = entity_snapshot
-                .into_iter()
-                .map(|(id, name, kind)| (id, (name, kind)))
-                .collect();
-            let _ = sender.send(ProximityAnalysisWorkerResult {
-                chart_id,
-                graph_revision,
-                origin,
-                entity_names,
-                analysis,
-            });
-        });
+        self.status =
+            "GROUPED CONTACT TOPOLOGY SNAPSHOT PREPARING · CHART REMAINS RESPONSIVE".into();
     }
 
     fn poll_proximity_analysis_worker(&mut self, ctx: &egui::Context) {
+        if let Some(progress) = self.proximity_analysis_apply_progress.as_mut() {
+            let start = progress.next_name;
+            let end = (start + TOPOLOGY_SNAPSHOT_BATCH_SIZE).min(progress.names.len());
+            for (index, name) in progress.names.iter().take(end).skip(start) {
+                progress
+                    .entity_names
+                    .as_mut()
+                    .expect("topology name cache is being assembled")
+                    .insert(*index, name.clone());
+            }
+            progress.next_name = end;
+            record_chart_diagnostic(
+                "topology_worker_apply_name_batch",
+                Duration::ZERO,
+                progress.next_name,
+                progress.names.len(),
+                0,
+            );
+            if end < progress.names.len() {
+                ctx.request_repaint_after(Duration::from_millis(16));
+                return;
+            }
+            let progress = self
+                .proximity_analysis_apply_progress
+                .take()
+                .expect("complete topology result apply remains available");
+            self.set_proximity_entity_names(Arc::new(
+                progress
+                    .entity_names
+                    .expect("complete topology name cache is assembled"),
+            ));
+            self.apply_proximity_analysis(
+                progress.origin,
+                progress
+                    .analysis
+                    .expect("topology analysis remains available until apply completes"),
+                None,
+            );
+            return;
+        }
+        if self.proximity_analysis_snapshot.is_some() {
+            let stale = self
+                .proximity_analysis_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| {
+                    snapshot.chart_id != self.case.active_chart_id
+                        || snapshot.graph_revision != self.most_connected_graph_revision
+                        || self.selected != Some(snapshot.origin)
+                });
+            if stale {
+                self.proximity_analysis_snapshot = None;
+                self.status =
+                    "TOPOLOGY SNAPSHOT DISCARDED · CHART OR SELECTION CHANGED WHILE PREPARING"
+                        .into();
+                return;
+            }
+
+            let snapshot_started = Instant::now();
+            let snapshot_complete = {
+                let snapshot = self
+                    .proximity_analysis_snapshot
+                    .as_mut()
+                    .expect("topology snapshot remains available while copying");
+                let mut remaining = TOPOLOGY_SNAPSHOT_BATCH_SIZE;
+                let entity_end = (snapshot.next_entity + remaining).min(self.case.entities.len());
+                for entity in &self.case.entities[snapshot.next_entity..entity_end] {
+                    snapshot
+                        .entities
+                        .push((entity.id, entity.name.clone(), entity.kind.clone()));
+                }
+                remaining -= entity_end - snapshot.next_entity;
+                snapshot.next_entity = entity_end;
+                let link_end = (snapshot.next_link + remaining).min(self.case.links.len());
+                for link in &self.case.links[snapshot.next_link..link_end] {
+                    snapshot.links.push((link.from, link.to, link.directed));
+                }
+                snapshot.next_link = link_end;
+                snapshot.next_entity == self.case.entities.len()
+                    && snapshot.next_link == self.case.links.len()
+            };
+            record_chart_diagnostic(
+                "topology_worker_snapshot_batch",
+                snapshot_started.elapsed(),
+                self.proximity_analysis_snapshot
+                    .as_ref()
+                    .map_or(0, |snapshot| snapshot.next_entity),
+                self.proximity_analysis_snapshot
+                    .as_ref()
+                    .map_or(0, |snapshot| snapshot.next_link),
+                0,
+            );
+            if !snapshot_complete {
+                ctx.request_repaint_after(Duration::from_millis(16));
+                return;
+            }
+
+            let snapshot = self
+                .proximity_analysis_snapshot
+                .take()
+                .expect("complete topology snapshot is moved into the worker");
+            let (sender, receiver) = mpsc::channel();
+            self.proximity_analysis_worker = Some(receiver);
+            self.status = "GROUPED CONTACT TOPOLOGY RUNNING · CHART REMAINS RESPONSIVE".into();
+            thread::spawn(move || {
+                let analysis = proximity::analyze(
+                    snapshot
+                        .entities
+                        .iter()
+                        .map(|(id, name, _)| (*id, name.as_str())),
+                    snapshot.links.iter().copied(),
+                    snapshot.origin,
+                );
+                let entity_names = snapshot
+                    .entities
+                    .into_iter()
+                    .map(|(id, name, kind)| (id, (name, kind)))
+                    .collect();
+                let _ = sender.send(ProximityAnalysisWorkerResult {
+                    chart_id: snapshot.chart_id,
+                    graph_revision: snapshot.graph_revision,
+                    origin: snapshot.origin,
+                    entity_names,
+                    analysis,
+                });
+            });
+            ctx.request_repaint();
+            return;
+        }
+
         let result = self
             .proximity_analysis_worker
             .as_ref()
@@ -6625,11 +6752,17 @@ impl App {
                             .into();
                     return;
                 }
-                self.apply_proximity_analysis(
-                    result.origin,
-                    result.analysis,
-                    Some(result.entity_names),
-                );
+                let mut names = HashMap::with_capacity(result.entity_names.len());
+                names.extend(result.entity_names);
+                let apply_progress = ProximityAnalysisApplyProgress {
+                    origin: result.origin,
+                    analysis: Some(result.analysis),
+                    entity_names: Some(HashMap::with_capacity(names.len())),
+                    next_name: 0,
+                    names,
+                };
+                self.proximity_analysis_apply_progress = Some(apply_progress);
+                ctx.request_repaint();
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.proximity_analysis_worker = None;
@@ -6916,6 +7049,8 @@ impl App {
             return;
         };
         self.sql_validation_preview = None;
+        self.proximity_analysis_snapshot = None;
+        self.proximity_analysis_apply_progress = None;
         self.proximity_analysis_worker = None;
         self.cancel_path_analysis_worker("SHORTEST PATH SEARCH CANCELLED · CHART CHANGED");
         self.sql_seed_page_offset = 0;
@@ -7170,6 +7305,8 @@ impl App {
     }
 
     fn reset_case_transient_analysis(&mut self) {
+        self.proximity_analysis_snapshot = None;
+        self.proximity_analysis_apply_progress = None;
         self.proximity_analysis_worker = None;
         if let Some(cancel) = &self.import_inspection_cancel {
             cancel.store(true, Ordering::Relaxed);
@@ -7490,6 +7627,8 @@ impl App {
 
     fn invalidate_network_groups(&mut self) {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
+        self.proximity_analysis_snapshot = None;
+        self.proximity_analysis_apply_progress = None;
         self.chart_entity_index_cache = None;
         self.chart_entity_order_cache = None;
         self.chart_entity_order_snapshot = None;
@@ -8592,12 +8731,19 @@ impl App {
                 .map(|entity| (entity.id, (entity.name.clone(), entity.kind.clone())))
                 .collect(),
         );
+        self.set_proximity_entity_names(names.clone());
+        names
+    }
+
+    fn set_proximity_entity_names(
+        &mut self,
+        names: std::sync::Arc<HashMap<Uuid, (String, String)>>,
+    ) {
         self.proximity_entity_names_cache = Some(ProximityEntityNamesCache {
             chart_id: self.case.active_chart_id,
             graph_revision: self.most_connected_graph_revision,
-            names: names.clone(),
+            names,
         });
-        names
     }
 
     fn bridge_incident_record_indices(&mut self, entity_id: Uuid) -> std::sync::Arc<Vec<usize>> {
@@ -9487,6 +9633,8 @@ impl App {
             selected_community_interaction: None,
             network_bridges: None,
             network_proximity_analysis: None,
+            proximity_analysis_snapshot: None,
+            proximity_analysis_apply_progress: None,
             proximity_analysis_worker: None,
             community_analysis_worker: None,
             selected_proximity_group: None,
@@ -24906,7 +25054,6 @@ impl eframe::App for App {
             return;
         }
         self.poll_community_layout_worker(ctx);
-        self.poll_proximity_analysis_worker(ctx);
         self.poll_community_analysis_worker(ctx);
         self.poll_path_analysis_worker(ctx);
         self.poll_external_case_update();
@@ -25858,7 +26005,9 @@ impl eframe::App for App {
         let community_analysis = self.community_analysis.clone();
         let network_bridges = self.network_bridges.clone();
         let network_proximity_analysis = self.network_proximity_analysis.clone();
-        let topology_analysis_running = self.proximity_analysis_worker.is_some();
+        let topology_analysis_running = self.proximity_analysis_snapshot.is_some()
+            || self.proximity_analysis_worker.is_some()
+            || self.proximity_analysis_apply_progress.is_some();
         let analysis_method_card = self.analysis_method_card.clone();
         let bg = egui::Color32::from_rgb(12, 19, 27);
         let panel = egui::Color32::from_rgb(18, 28, 39);
@@ -34491,7 +34640,7 @@ impl eframe::App for App {
                                 hop_count,
                             )).small().color(muted));
                             ui.label(egui::RichText::new(
-                                "SAMPLED CONTACT TOPOLOGY · up to 48 groups balanced across hop layers; browse the full virtualized index below for every group.",
+                                "SAMPLED CONTACT TOPOLOGY · up to 48 groups from the nearest hop layers; browse the full virtualized index below for every group.",
                             ).small().strong().color(cyan));
                             let sampled_group_count = analysis.map_group_indices.len();
                             let sampled_contact_count = analysis.map_interaction_indices.len();
@@ -38160,6 +38309,9 @@ impl eframe::App for App {
         if self.delimited_import_snapshot.is_some() {
             ctx.request_repaint_after(Duration::from_millis(10));
         }
+        // Apply topology worker results after this frame's UI has been painted,
+        // so result work is not combined with a cold dense-chart render.
+        self.poll_proximity_analysis_worker(ctx);
     }
 }
 
@@ -38371,6 +38523,7 @@ const DENSE_CHART_ENTITY_LIMIT: usize = 1_000;
 const DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD: usize = 10_000;
 const DENSE_CHART_SNAPSHOT_BATCH_SIZE: usize = 8_192;
 const DENSE_CHART_RANKING_SNAPSHOT_BATCH_SIZE: usize = 32_768;
+const TOPOLOGY_SNAPSHOT_BATCH_SIZE: usize = 32_768;
 const DENSE_CHART_PATH_ENTITY_CANDIDATE_LIMIT: usize = 250;
 const DENSE_CHART_PATH_ENTITY_EMPTY_QUERY_LIMIT: usize = 100;
 const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
@@ -58594,7 +58747,7 @@ mod tests {
             "chart frame should render before topology analysis"
         );
         app.start_proximity_analysis(origin);
-        assert!(app.proximity_analysis_worker.is_some());
+        assert!(app.proximity_analysis_snapshot.is_some());
         assert!(app.network_proximity_analysis.is_none());
         assert!(app.status.contains("CHART REMAINS RESPONSIVE"));
         let mut application_frame_ns = 0;
@@ -58731,6 +58884,237 @@ mod tests {
             group_count,
             hop_layer_count,
             sampled_group_count,
+        );
+    }
+
+    #[test]
+    #[ignore = "opt-in production topology worker and panel stress for 100k entities / 1m links"]
+    fn million_link_topology_analysis_runs_in_worker_and_renders_bounded_map() {
+        use std::time::Instant;
+
+        const ENTITY_COUNT: usize = 100_000;
+        const LINK_COUNT: usize = 1_000_000;
+        let case = synthetic_100k_entity_1m_link_case();
+        let origin = case.entities[0].id;
+        assert_eq!(case.entities.len(), ENTITY_COUNT);
+        assert_eq!(case.links.len(), LINK_COUNT);
+
+        let mut app = App::automation_context(case, "/tmp/topology-million-link.case.json");
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1_440.0, 900.0);
+        let mut time = 0.0;
+        let initial_chart = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        assert!(
+            collect_headless_texts(&initial_chart)
+                .iter()
+                .any(|text| text == "PREPARING DENSE CHART VIEW…")
+        );
+        let settled_chart =
+            render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
+        assert!(!settled_chart.is_empty());
+        let chart_ready_deadline = Instant::now() + std::time::Duration::from_secs(120);
+        while app.most_connected_analysis_cache.is_none() && Instant::now() < chart_ready_deadline {
+            time += 1.0 / 60.0;
+            render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            app.most_connected_analysis_cache.is_some(),
+            "chart sidebar analysis settles before topology stress starts"
+        );
+        let launch_started = Instant::now();
+        app.start_proximity_analysis(origin);
+        let launch_frame_ns = launch_started.elapsed().as_nanos();
+        assert!(app.proximity_analysis_snapshot.is_some());
+        assert!(app.network_proximity_analysis.is_none());
+        assert!(app.status.contains("CHART REMAINS RESPONSIVE"));
+
+        let started = Instant::now();
+        let deadline = started + std::time::Duration::from_secs(120);
+        let mut largest_pending_frame_ns = 0;
+        let mut largest_topology_poll_ns = 0;
+        while app.network_proximity_analysis.is_none() && Instant::now() < deadline {
+            time += 1.0 / 60.0;
+            let frame_started = Instant::now();
+            let topology_started = Instant::now();
+            app.poll_proximity_analysis_worker(&context);
+            largest_topology_poll_ns =
+                largest_topology_poll_ns.max(topology_started.elapsed().as_nanos());
+            let _shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            let elapsed = frame_started.elapsed().as_nanos();
+            largest_pending_frame_ns = largest_pending_frame_ns.max(elapsed);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        while app.proximity_analysis_apply_progress.is_some() && Instant::now() < deadline {
+            time += 1.0 / 60.0;
+            let frame_started = Instant::now();
+            let topology_started = Instant::now();
+            app.poll_proximity_analysis_worker(&context);
+            largest_topology_poll_ns =
+                largest_topology_poll_ns.max(topology_started.elapsed().as_nanos());
+            let _shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            let elapsed = frame_started.elapsed().as_nanos();
+            largest_pending_frame_ns = largest_pending_frame_ns.max(elapsed);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            app.network_proximity_analysis.is_some(),
+            "production polling applies topology for the million-link case within 120 seconds"
+        );
+
+        let (measured_origin, analysis) = app
+            .network_proximity_analysis
+            .as_ref()
+            .expect("production topology result has been applied");
+        assert_eq!(*measured_origin, origin);
+        assert_eq!(analysis.reachable_entity_count, ENTITY_COUNT);
+        assert_eq!(analysis.unreachable_entity_count, 0);
+        assert_eq!(
+            analysis
+                .groups
+                .iter()
+                .map(|group| group.internal_record_count)
+                .sum::<usize>()
+                + analysis.cross_group_relationship_record_count,
+            LINK_COUNT
+        );
+        assert_eq!(
+            analysis
+                .expanded_map_interaction_indices
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>(),
+            analysis.interactions.len() * 2,
+            "every inter-group interaction stays reachable from both endpoint groups"
+        );
+        assert!(analysis.map_group_indices.len() <= 48);
+        assert!(analysis.map_interaction_indices.len() <= 576);
+        assert!(
+            !analysis.map_interaction_indices.is_empty(),
+            "a deep sampled topology must retain contact routes between adjacent displayed hops"
+        );
+        assert!(!analysis.proxies.is_empty());
+        let top_proxy_id = analysis.proxies[0].entity_id;
+        let top_proxy_name = app
+            .case
+            .entities
+            .iter()
+            .find(|entity| entity.id == top_proxy_id)
+            .expect("top-ranked proxy has a case entity")
+            .name
+            .clone();
+        let reachable_count = analysis.reachable_entity_count;
+        let group_count = analysis.groups.len();
+        let interaction_count = analysis.interactions.len();
+        let proxy_count = analysis.proxies.len();
+        let sampled_group_count = analysis.map_group_indices.len();
+        let sampled_interaction_count = analysis.map_interaction_indices.len();
+        let _ = std::fs::write(
+            "/tmp/topology-million-link-result.txt",
+            format!(
+                "launch_frame_ms={:.3}\nelapsed_ms={:.3}\ntopology_poll_max_ms={:.3}\ncomplete_frame_max_ms={:.3}\nreachable={}\ngroups={}\ninteractions={}\nproxies={}\nsampled_groups={}\nsampled_interactions={}\n",
+                launch_frame_ns as f64 / 1_000_000.0,
+                started.elapsed().as_secs_f64() * 1_000.0,
+                largest_topology_poll_ns as f64 / 1_000_000.0,
+                largest_pending_frame_ns as f64 / 1_000_000.0,
+                reachable_count,
+                group_count,
+                interaction_count,
+                proxy_count,
+                sampled_group_count,
+                sampled_interaction_count,
+            ),
+        );
+
+        let mut panel_time = time;
+        let visible_map = scroll_headless_until_text_at_viewport(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut panel_time,
+            "SAMPLED CONTACT TOPOLOGY",
+            egui::pos2(1_370.0, 780.0),
+            viewport,
+        );
+        assert!(find_headless_text_point(&visible_map, "SAMPLED CONTACT TOPOLOGY").is_some());
+        let visible_proxies = scroll_headless_until_text_at_viewport(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut panel_time,
+            "CROSS-GROUP PROXIES",
+            egui::pos2(1_370.0, 780.0),
+            viewport,
+        );
+        assert!(
+            collect_headless_texts(&visible_proxies)
+                .iter()
+                .any(|text| text.contains("CROSS-GROUP PROXIES"))
+        );
+        let visible_top_proxy = scroll_headless_until_text_at_viewport(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut panel_time,
+            &top_proxy_name,
+            egui::pos2(1_370.0, 780.0),
+            viewport,
+        );
+        assert!(find_headless_text_point(&visible_top_proxy, &top_proxy_name).is_some());
+
+        if cfg!(not(debug_assertions))
+            && std::env::var_os("ARCH_NOTEBOOK_TOPOLOGY_100K_1M_FRAME_BUDGET").is_some()
+        {
+            assert!(
+                launch_frame_ns < 16_700_000,
+                "million-link topology launch work took {launch_frame_ns} ns"
+            );
+            assert!(
+                largest_topology_poll_ns < 16_700_000,
+                "million-link topology completion work took {largest_topology_poll_ns} ns"
+            );
+        }
+        println!(
+            "TOPOLOGY_100K_1M launch_frame_ms={:.3} elapsed_ms={:.3} topology_poll_max_ms={:.3} complete_frame_max_ms={:.3} reachable={} groups={} interactions={} proxies={} sampled_groups={} sampled_interactions={}",
+            launch_frame_ns as f64 / 1_000_000.0,
+            started.elapsed().as_secs_f64() * 1_000.0,
+            largest_topology_poll_ns as f64 / 1_000_000.0,
+            largest_pending_frame_ns as f64 / 1_000_000.0,
+            reachable_count,
+            group_count,
+            interaction_count,
+            proxy_count,
+            sampled_group_count,
+            sampled_interaction_count,
         );
     }
 
@@ -59019,6 +59403,26 @@ mod tests {
     }
 
     #[test]
+    fn topology_snapshot_preparation_discards_after_selection_changes() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/stale-topology-snapshot.case.json");
+        let origin = app.case.entities[0].id;
+        app.start_proximity_analysis(origin);
+        assert!(app.proximity_analysis_snapshot.is_some());
+        assert!(app.proximity_analysis_worker.is_none());
+
+        app.selected = Some(Uuid::from_u128(u128::MAX));
+        app.poll_proximity_analysis_worker(&egui::Context::default());
+
+        assert!(app.proximity_analysis_snapshot.is_none());
+        assert!(app.proximity_analysis_worker.is_none());
+        assert!(app.network_proximity_analysis.is_none());
+        assert!(app.status.contains("SELECTION CHANGED"));
+    }
+
+    #[test]
     fn proximity_worker_does_not_steal_a_newer_analyst_selection() {
         let case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
@@ -59228,6 +59632,18 @@ mod tests {
     }
 
     fn finish_proximity_analysis_worker(app: &mut super::App) {
+        let context = egui::Context::default();
+        let snapshot_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.proximity_analysis_snapshot.is_some()
+            && std::time::Instant::now() < snapshot_deadline
+        {
+            app.poll_proximity_analysis_worker(&context);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            app.proximity_analysis_snapshot.is_none(),
+            "topology snapshot reaches the background worker within 30 seconds"
+        );
         let result = app
             .proximity_analysis_worker
             .take()
