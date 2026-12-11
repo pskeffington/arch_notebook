@@ -1,0 +1,27 @@
+    Finished `release` profile [optimized] target(s) in 0.51s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::large_chart_zoom_refresh_frames_remain_responsive ... CHART_ZOOM_REFRESH_100K_1M steps=20 zoom=3.000 zoom_frames_ns={"max_ns":13049362,"mean_ns":9191845,"median_ns":8660922,"min_ns":7597932,"p95_ns":11366779,"samples":20} latest_geometry_ready_ms=7.965 visible_entities=34998 total_entities=100000 rendered_shapes=4174
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 217 filtered out; finished in 1.76s
+
+    Finished `release` profile [optimized] target(s) in 0.21s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::large_chart_zoom_refresh_frames_remain_responsive ... CHART_ZOOM_REFRESH_100K_1M steps=20 zoom=3.000 zoom_frames_ns={"max_ns":12361890,"mean_ns":9690373,"median_ns":9550233,"min_ns":7470950,"p95_ns":12106011,"samples":20} latest_geometry_ready_ms=7.593 visible_entities=34998 total_entities=100000 rendered_shapes=4174
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 217 filtered out; finished in 1.84s
+
+    Finished `release` profile [optimized] target(s) in 0.14s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::large_chart_zoom_refresh_frames_remain_responsive ... CHART_ZOOM_REFRESH_100K_1M steps=20 zoom=3.000 zoom_frames_ns={"max_ns":12371207,"mean_ns":9284911,"median_ns":8924353,"min_ns":6956661,"p95_ns":12176314,"samples":20} latest_geometry_ready_ms=8.096 visible_entities=34998 total_entities=100000 rendered_shapes=4174
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 217 filtered out; finished in 1.77s
+

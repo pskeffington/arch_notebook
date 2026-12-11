@@ -88,7 +88,7 @@ On 2026-12-09, the opt-in release-profile full-app chart probe used the syntheti
 | Pointer interaction at 100k entities / 1m links | **PASS** | Drag 8.919 ms; linked-record expansion completed in 94.429 ms with a 9.923 ms maximum progress frame; navigator pan gesture 16.485 ms; zoom 9.066 ms; selection press/release 7.970 / 8.738 ms. See [raw run](artifacts/GRAPHIFY-LABS-POINTER-100K-1M-20261209.log). Headless CPU only. |
 | Single-neighbor expansion with 1m parallel records | **PASS** | Full history returned in 703.178 ms over 279 progress frames; maximum frame was 3.820 ms; all 1,000,000 records remain represented. See [raw run](artifacts/GRAPHIFY-LABS-PARALLEL-RECORDS-1M-20261209.log). |
 | Full optimized release suite | **PASS** | 203 passed, 0 failed, 12 ignored; [full run log](artifacts/GRAPHIFY-LABS-FULL-RELEASE-20261209.log). |
-| Spatial index for viewport refresh scans | **OPEN** | Not implemented; the scans are performed on geometry/overview refresh paths, often on workers. Profile transform-refresh latency before considering this separate optimization. |
+| Spatial index for viewport refresh scans | **PROFILED — NO CHANGE INDICATED (2026-12-11)** | The 100k-entity / 1m-link zoom-refresh run reached 3× zoom with maximum frames at 12.362–13.049 ms and final geometry ready in 7.593–8.096 ms. These results stay within the measured frame budget, so the extra index is not justified by this workload. See the [transform-refresh profile](CHART-ZOOM-REFRESH-100K-1M-20261211.md); revisit if larger or real imported cases miss the frame budget. |
 
 Exact benchmark command for each scale run:
 
