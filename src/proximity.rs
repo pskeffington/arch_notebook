@@ -98,15 +98,10 @@ fn sample_group_map(
     }
 
     let hop_count = groups.last().map_or(0, |group| group.hop_distance + 1);
-    let displayed_hops: Vec<usize> = if hop_count <= max_hops {
-        (0..hop_count).collect()
-    } else if max_hops == 1 {
-        vec![0]
-    } else {
-        (0..max_hops)
-            .map(|column| column * (hop_count - 1) / (max_hops - 1))
-            .collect()
-    };
+    // Keep displayed layers contiguous from the origin. Sampling distant
+    // layers at regular intervals can leave every route between columns out of
+    // the map because shortest-path edges connect only equal or adjacent hops.
+    let displayed_hops: Vec<usize> = (0..hop_count.min(max_hops)).collect();
     let mut groups_by_hop = vec![Vec::new(); hop_count];
     for (group_index, group) in groups.iter().enumerate() {
         groups_by_hop[group.hop_distance].push(group_index);
@@ -1013,7 +1008,7 @@ mod tests {
             .collect();
 
         let (displayed_hops, sampled) = sample_group_map(&groups, 5, 3);
-        assert_eq!(displayed_hops, vec![0, 3, 7]);
+        assert_eq!(displayed_hops, vec![0, 1, 2]);
         assert!(sampled.iter().all(|hop_groups| !hop_groups.is_empty()));
         assert_eq!(sampled.iter().map(Vec::len).sum::<usize>(), 5);
         for (column, hop) in displayed_hops.iter().copied().enumerate() {
