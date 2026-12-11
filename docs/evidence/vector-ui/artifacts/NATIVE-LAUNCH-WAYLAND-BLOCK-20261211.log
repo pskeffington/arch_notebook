@@ -1,0 +1,14 @@
+release_version
+{"name":"arch-notebook","schema_version":1,"version":"0.1.0"}
+wayland_info
+failed to create display: Operation not permitted
+wayland_info_exit=255
+wayland_launch
+Error: WinitEventLoop(Os(OsError { line: 89, file: "/home/sysadmin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/winit-0.30.13/src/platform_impl/linux/wayland/event_loop/mod.rs", error: WaylandError(Connection(NoCompositor)) }))
+wayland_launch_exit=1
+x11_display_0
+xwininfo: error: unable to open display ":0"
+x11_0_exit=1
+x11_display_1
+xwininfo: error: unable to open display ":1"
+x11_1_exit=1

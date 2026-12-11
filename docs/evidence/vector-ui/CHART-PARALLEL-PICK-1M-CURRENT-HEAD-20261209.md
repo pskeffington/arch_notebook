@@ -1,7 +1,7 @@
 # Production chart picking with one million parallel records
 
 - **Task / owner:** Large-scale chart UI and inspector QA / Codex
-- **Source revision:** `9ceeebc78b978b88582c3a5938bee5a42d87cb88`
+- **Source revision:** `d36af70ada4380e5414ced852359726d2653a446`
 - **Branch:** `codex/ui-00-chart-nested-conditions`
 - **Fixture:** Two synthetic entities connected by 1,000,000 uniquely identified, undirected parallel relationship records. Endpoints are positioned across the chart so the sampled curves are available to pointer picking.
 - **Execution:** Optimized release profile, headless production app update at 1440×900. The chart opened at the fixture's saved zoom of 2.0.
