@@ -1,0 +1,758 @@
+{
+  "format_version": 19,
+  "title": "VECTOR UI COMMUNITY REVIEW FIXTURE",
+  "description": "Three strongly connected fictional groups with cross-group records; no operational or personal data.",
+  "entities": [
+    {
+      "id": "698b25c9-435e-5ed0-8c9e-5c365c13bf2b",
+      "name": "Sector A Entity 1",
+      "kind": "PERSON",
+      "representation": "icon",
+      "detail": "Generated fictional chart fixture entity 0.",
+      "attributes": [
+        [
+          "fixture_index",
+          "0"
+        ]
+      ],
+      "sql_attribute_values": [],
+      "sql_attribute_baselines": [],
+      "aliases": [],
+      "external_ids": [],
+      "merged_records": [],
+      "x": 0.12,
+      "y": 0.25,
+      "position_locked": false,
+      "color": [
+        55,
+        128,
+        162
+      ]
+    },
+    {
+      "id": "b163b1df-d14b-5601-8018-08289f8ccd54",
+      "name": "Sector A Entity 2",
+      "kind": "ORGANIZATION",
+      "representation": "icon",
+      "detail": "Generated fictional chart fixture entity 1.",
+      "attributes": [
+        [
+          "fixture_index",
+          "1"
+        ]
+      ],
+      "sql_attribute_values": [],
+      "sql_attribute_baselines": [],
+      "aliases": [],
+      "external_ids": [],
+      "merged_records": [],
+      "x": 0.22,
+      "y": 0.25,
+      "position_locked": false,
+      "color": [
+        55,
+        128,
+        162
+      ]
+    },
+    {
+      "id": "a577cfd9-891e-5d61-8354-ad373740dee2",
+      "name": "Sector A Entity 3",
+      "kind": "LOCATION",
+      "representation": "icon",
+      "detail": "Generated fictional chart fixture entity 2.",
+      "attributes": [
+        [
+          "fixture_index",
+          "2"
+        ]
+      ],
+      "sql_attribute_values": [],
+      "sql_attribute_baselines": [],
+      "aliases": [],
+      "external_ids": [],
+      "merged_records": [],
+      "x": 0.12,
+      "y": 0.73,
+      "position_locked": false,
+      "color": [
+        55,
+        128,
+        162
+      ]
+    },
+    {
+      "id": "e0b8aa8d-78e2-5d9a-809b-5a9fa8cff908",
+      "name": "Sector A Entity 4",
+      "kind": "ACCOUNT",
+      "representation": "icon",
+      "detail": "Generated fictional chart fixture entity 3.",
+      "attributes": [
+        [
+          "fixture_index",
+          "3"
+        ]
+      ],
+      "sql_attribute_values": [],
+      "sql_attribute_baselines": [],
+      "aliases": [],
+      "external_ids": [],
+      "merged_records": [],
+      "x": 0.22,
+      "y": 0.73,
+      "position_locked": false,
+      "color": [
+        55,
+        128,
+        162
+      ]
+    },
+    {
+      "id": "fbed8cb1-0912-5600-9464-fc771b5b132d",
+      "name": "Sector B Entity 1",
+      "kind": "DEVICE",
+      "representation": "icon",
+      "detail": "Generated fictional chart fixture entity 4.",
+      "attributes": [
+        [
+          "fixture_index",
+          "4"
+        ]
+      ],
+      "sql_attribute_values": [],
+      "sql_attribute_baselines": [],
+      "aliases": [],
+      "external_ids": [],
+      "merged_records": [],
+      "x": 0.47,
+      "y": 0.25,
+      "position_locked": false,
+      "color": [
+        55,
+        128,
+        162
+      ]
+    },
+    {
+      "id": "49172499-569e-512c-92ff-ac583b795c97",
+      "name": "Sector B Entity 2",
+      "kind": "PERSON",
+      "representation": "icon",
+      "detail": "Generated fictional chart fixture entity 5.",
+      "attributes": [
+        [
+          "fixture_index",
+          "5"
+        ]
+      ],
+      "sql_attribute_values": [],
+      "sql_attribute_baselines": [],
+      "aliases": [],
+      "external_ids": [],
+      "merged_records": [],
+      "x": 0.57,
+      "y": 0.25,
+      "position_locked": false,
+      "color": [
+        55,
+        128,
+        162
+      ]
+    },
+    {
+      "id": "697b2c06-0c1f-5e08-88f7-3c95e830b34d",
+      "name": "Sector B Entity 3",
+      "kind": "ORGANIZATION",
+      "representation": "icon",
+      "detail": "Generated fictional chart fixture entity 6.",
+      "attributes": [
+        [
+          "fixture_index",
+          "6"
+        ]
+      ],
+      "sql_attribute_values": [],
+      "sql_attribute_baselines": [],
+      "aliases": [],
+      "external_ids": [],
+      "merged_records": [],
+      "x": 0.47,
+      "y": 0.73,
+      "position_locked": false,
+      "color": [
+        55,
+        128,
+        162
+      ]
+    },
+    {
+      "id": "70df57f5-1789-504e-978c-32be3148ed5a",
+      "name": "Sector B Entity 4",
+      "kind": "LOCATION",
+      "representation": "icon",
+      "detail": "Generated fictional chart fixture entity 7.",
+      "attributes": [
+        [
+          "fixture_index",
+          "7"
+        ]
+      ],
+      "sql_attribute_values": [],
+      "sql_attribute_baselines": [],
+      "aliases": [],
+      "external_ids": [],
+      "merged_records": [],
+      "x": 0.57,
+      "y": 0.73,
+      "position_locked": false,
+      "color": [
+        55,
+        128,
+        162
+      ]
+    },
+    {
+      "id": "cfad9860-8f62-5c52-941e-885f72aaf475",
+      "name": "Sector C Entity 1",
+      "kind": "ACCOUNT",
+      "representation": "icon",
+      "detail": "Generated fictional chart fixture entity 8.",
+      "attributes": [
+        [
+          "fixture_index",
+          "8"
+        ]
+      ],
+      "sql_attribute_values": [],
+      "sql_attribute_baselines": [],
+      "aliases": [],
+      "external_ids": [],
+      "merged_records": [],
+      "x": 0.82,
+      "y": 0.25,
+      "position_locked": false,
+      "color": [
+        55,
+        128,
+        162
+      ]
+    },
+    {
+      "id": "89820f6e-d279-50de-810f-dca802c1be9b",
+      "name": "Sector C Entity 2",
+      "kind": "DEVICE",
+      "representation": "icon",
+      "detail": "Generated fictional chart fixture entity 9.",
+      "attributes": [
+        [
+          "fixture_index",
+          "9"
+        ]
+      ],
+      "sql_attribute_values": [],
+      "sql_attribute_baselines": [],
+      "aliases": [],
+      "external_ids": [],
+      "merged_records": [],
+      "x": 0.92,
+      "y": 0.25,
+      "position_locked": false,
+      "color": [
+        55,
+        128,
+        162
+      ]
+    },
+    {
+      "id": "b66b2515-a9d7-50ca-abb6-e7ad7d59a8e1",
+      "name": "Sector C Entity 3",
+      "kind": "PERSON",
+      "representation": "icon",
+      "detail": "Generated fictional chart fixture entity 10.",
+      "attributes": [
+        [
+          "fixture_index",
+          "10"
+        ]
+      ],
+      "sql_attribute_values": [],
+      "sql_attribute_baselines": [],
+      "aliases": [],
+      "external_ids": [],
+      "merged_records": [],
+      "x": 0.82,
+      "y": 0.73,
+      "position_locked": false,
+      "color": [
+        55,
+        128,
+        162
+      ]
+    },
+    {
+      "id": "a2f7ce01-74ef-519f-a5e9-6dc80942297a",
+      "name": "Sector C Entity 4",
+      "kind": "ORGANIZATION",
+      "representation": "icon",
+      "detail": "Generated fictional chart fixture entity 11.",
+      "attributes": [
+        [
+          "fixture_index",
+          "11"
+        ]
+      ],
+      "sql_attribute_values": [],
+      "sql_attribute_baselines": [],
+      "aliases": [],
+      "external_ids": [],
+      "merged_records": [],
+      "x": 0.92,
+      "y": 0.73,
+      "position_locked": false,
+      "color": [
+        55,
+        128,
+        162
+      ]
+    }
+  ],
+  "links": [
+    {
+      "from": "698b25c9-435e-5ed0-8c9e-5c365c13bf2b",
+      "to": "b163b1df-d14b-5601-8018-08289f8ccd54",
+      "connection_id": "community-internal-00",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-01-01",
+      "confidence": 1,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000000",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "0"
+        ]
+      ]
+    },
+    {
+      "from": "698b25c9-435e-5ed0-8c9e-5c365c13bf2b",
+      "to": "a577cfd9-891e-5d61-8354-ad373740dee2",
+      "connection_id": "community-internal-01",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-02-02",
+      "confidence": 2,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000001",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "1"
+        ]
+      ]
+    },
+    {
+      "from": "698b25c9-435e-5ed0-8c9e-5c365c13bf2b",
+      "to": "e0b8aa8d-78e2-5d9a-809b-5a9fa8cff908",
+      "connection_id": "community-internal-02",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-03-03",
+      "confidence": 3,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000002",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "2"
+        ]
+      ]
+    },
+    {
+      "from": "b163b1df-d14b-5601-8018-08289f8ccd54",
+      "to": "a577cfd9-891e-5d61-8354-ad373740dee2",
+      "connection_id": "community-internal-03",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-04-04",
+      "confidence": 1,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000003",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "3"
+        ]
+      ]
+    },
+    {
+      "from": "b163b1df-d14b-5601-8018-08289f8ccd54",
+      "to": "e0b8aa8d-78e2-5d9a-809b-5a9fa8cff908",
+      "connection_id": "community-internal-04",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-05-05",
+      "confidence": 2,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000004",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "4"
+        ]
+      ]
+    },
+    {
+      "from": "a577cfd9-891e-5d61-8354-ad373740dee2",
+      "to": "e0b8aa8d-78e2-5d9a-809b-5a9fa8cff908",
+      "connection_id": "community-internal-05",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-06-06",
+      "confidence": 3,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000005",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "5"
+        ]
+      ]
+    },
+    {
+      "from": "fbed8cb1-0912-5600-9464-fc771b5b132d",
+      "to": "49172499-569e-512c-92ff-ac583b795c97",
+      "connection_id": "community-internal-06",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-07-07",
+      "confidence": 1,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000006",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "6"
+        ]
+      ]
+    },
+    {
+      "from": "fbed8cb1-0912-5600-9464-fc771b5b132d",
+      "to": "697b2c06-0c1f-5e08-88f7-3c95e830b34d",
+      "connection_id": "community-internal-07",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-08-08",
+      "confidence": 2,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000007",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "7"
+        ]
+      ]
+    },
+    {
+      "from": "fbed8cb1-0912-5600-9464-fc771b5b132d",
+      "to": "70df57f5-1789-504e-978c-32be3148ed5a",
+      "connection_id": "community-internal-08",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-09-09",
+      "confidence": 3,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000008",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "8"
+        ]
+      ]
+    },
+    {
+      "from": "49172499-569e-512c-92ff-ac583b795c97",
+      "to": "697b2c06-0c1f-5e08-88f7-3c95e830b34d",
+      "connection_id": "community-internal-09",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-10-10",
+      "confidence": 1,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000009",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "9"
+        ]
+      ]
+    },
+    {
+      "from": "49172499-569e-512c-92ff-ac583b795c97",
+      "to": "70df57f5-1789-504e-978c-32be3148ed5a",
+      "connection_id": "community-internal-10",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-11-11",
+      "confidence": 2,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000010",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "10"
+        ]
+      ]
+    },
+    {
+      "from": "697b2c06-0c1f-5e08-88f7-3c95e830b34d",
+      "to": "70df57f5-1789-504e-978c-32be3148ed5a",
+      "connection_id": "community-internal-11",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-12-12",
+      "confidence": 3,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000011",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "11"
+        ]
+      ]
+    },
+    {
+      "from": "cfad9860-8f62-5c52-941e-885f72aaf475",
+      "to": "89820f6e-d279-50de-810f-dca802c1be9b",
+      "connection_id": "community-internal-12",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-01-13",
+      "confidence": 1,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000012",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "12"
+        ]
+      ]
+    },
+    {
+      "from": "cfad9860-8f62-5c52-941e-885f72aaf475",
+      "to": "b66b2515-a9d7-50ca-abb6-e7ad7d59a8e1",
+      "connection_id": "community-internal-13",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-02-14",
+      "confidence": 2,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000013",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "13"
+        ]
+      ]
+    },
+    {
+      "from": "cfad9860-8f62-5c52-941e-885f72aaf475",
+      "to": "a2f7ce01-74ef-519f-a5e9-6dc80942297a",
+      "connection_id": "community-internal-14",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-03-15",
+      "confidence": 3,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000014",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "14"
+        ]
+      ]
+    },
+    {
+      "from": "89820f6e-d279-50de-810f-dca802c1be9b",
+      "to": "b66b2515-a9d7-50ca-abb6-e7ad7d59a8e1",
+      "connection_id": "community-internal-15",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-04-16",
+      "confidence": 1,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000015",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "15"
+        ]
+      ]
+    },
+    {
+      "from": "89820f6e-d279-50de-810f-dca802c1be9b",
+      "to": "a2f7ce01-74ef-519f-a5e9-6dc80942297a",
+      "connection_id": "community-internal-16",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-05-17",
+      "confidence": 2,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000016",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "16"
+        ]
+      ]
+    },
+    {
+      "from": "b66b2515-a9d7-50ca-abb6-e7ad7d59a8e1",
+      "to": "a2f7ce01-74ef-519f-a5e9-6dc80942297a",
+      "connection_id": "community-internal-17",
+      "label": "INTERNAL CONTACT",
+      "date": "2025-06-18",
+      "confidence": 3,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000017",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "17"
+        ]
+      ]
+    },
+    {
+      "from": "a577cfd9-891e-5d61-8354-ad373740dee2",
+      "to": "49172499-569e-512c-92ff-ac583b795c97",
+      "connection_id": "community-bridge-18",
+      "label": "CROSS-GROUP CONTACT",
+      "date": "2025-07-19",
+      "confidence": 1,
+      "directed": true,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000018",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "18"
+        ]
+      ]
+    },
+    {
+      "from": "e0b8aa8d-78e2-5d9a-809b-5a9fa8cff908",
+      "to": "fbed8cb1-0912-5600-9464-fc771b5b132d",
+      "connection_id": "community-bridge-19",
+      "label": "CROSS-GROUP CONTACT",
+      "date": "2025-08-20",
+      "confidence": 2,
+      "directed": false,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000019",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "19"
+        ]
+      ]
+    },
+    {
+      "from": "49172499-569e-512c-92ff-ac583b795c97",
+      "to": "a577cfd9-891e-5d61-8354-ad373740dee2",
+      "connection_id": "community-bridge-20",
+      "label": "CROSS-GROUP CONTACT",
+      "date": "2025-09-21",
+      "confidence": 3,
+      "directed": true,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000020",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "20"
+        ]
+      ]
+    },
+    {
+      "from": "a577cfd9-891e-5d61-8354-ad373740dee2",
+      "to": "89820f6e-d279-50de-810f-dca802c1be9b",
+      "connection_id": "community-bridge-21",
+      "label": "CROSS-GROUP CONTACT",
+      "date": "2025-10-22",
+      "confidence": 1,
+      "directed": true,
+      "notes": "Generated fictional relationship record.",
+      "source_notes": "Fixture provenance only.",
+      "source_reference": "FIXTURE-000021",
+      "ingest_source": null,
+      "attributes": [
+        [
+          "fixture_record",
+          "21"
+        ]
+      ]
+    }
+  ],
+  "labels": [],
+  "active_chart_id": "48dca04f-9d5a-5400-b2ea-d014c471097d",
+  "active_chart_title": "Community Review",
+  "active_chart_zoom": 1.0,
+  "active_chart_pan": [
+    0.0,
+    0.0
+  ],
+  "chart_tabs": [],
+  "chart_templates": [],
+  "active_chart_template": null,
+  "snapshots": [],
+  "automation_jobs": [],
+  "automation_runs": [],
+  "automation_batches": [],
+  "import_specifications": [],
+  "graphml_source_catalogs": [],
+  "saved_paths": [],
+  "selection_sets": []
+}
