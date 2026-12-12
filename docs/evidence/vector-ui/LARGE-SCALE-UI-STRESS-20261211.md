@@ -79,4 +79,10 @@ These remain headless CPU measurements; they do not verify native GPU/compositor
 
 All four tests used temporary test inputs and left no generated case files in the repository.
 
-Native presentation remains **BLOCKED** in this sandbox. With `DISPLAY=:0` and `WAYLAND_DISPLAY=wayland-1`, `wayland-info` exited 255 with `failed to create display: Operation not permitted`; the interactive GPU/compositor path was not tested.
+Native Wayland and input automation remain **BLOCKED** in this sandbox. With `DISPLAY=:0` and `WAYLAND_DISPLAY=wayland-1`, `wayland-info` exited 255 with `failed to create display: Operation not permitted`; the X11 visible surface is checked below, but native interaction and GPU frame timing remain unverified.
+
+## Native X11 first-run visual check
+
+The optimized application was built from the current branch with `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo build --release --locked --offline` (exit 0; 2m41s), then launched with an isolated temporary data directory on the host X11 display. `xwininfo` confirmed window title **Arch Notebook · Link Analysis**, size 1440×900, on a 2560×1440 KWin desktop. The first-run **Harbor Light // Sample Case** workspace rendered its toolbar, chart, navigator, analysis panel, and ready-to-save status.
+
+The cropped, app-only screenshot is [ARCH-NOTEBOOK-NATIVE-FIRST-RUN-20261211.png](artifacts/ARCH-NOTEBOOK-NATIVE-FIRST-RUN-20261211.png), 1448×934 pixels, SHA-256 `831a1dc8e2a4cddc6c41a423244c4d05b823ca59b56804a9e2e9c5edf3e211fb`. No obvious clipping or missing panel was visible in this first-run view. This is a visual launch check, not GPU frame-time or interaction acceptance. Native input injection could not proceed: `xdotool` returned `Failed creating new xdo instance`; Wayland access also remains denied. The app was launched against `/tmp/arch-notebook-native-qa-data` so the user's notebook data directory was not used.
