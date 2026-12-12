@@ -72599,6 +72599,108 @@ mod tests {
     }
 
     #[test]
+    fn desktop_delimited_inspection_cancel_clears_stale_preview_on_large_csv() {
+        use std::io::Write as _;
+        let work_dir = std::env::temp_dir().join(format!(
+            "arch-notebook-delimited-inspection-cancel-{}",
+            Uuid::new_v4()
+        ));
+        let _cleanup = TemporaryCaseDirectory(work_dir.clone());
+        std::fs::create_dir(&work_dir).expect("create inspection cancellation directory");
+        let csv_path = work_dir.join("large-inspection.csv");
+        let file = std::fs::File::create(&csv_path).expect("create inspection CSV fixture");
+        let mut writer = std::io::BufWriter::new(file);
+        writer
+            .write_all(b"source,target,relationship,connection_id\n")
+            .expect("write inspection CSV header");
+        for index in 0..500_000usize {
+            writeln!(writer, "Inspect Alpha,Inspect Beta,EMAIL,record-{index}")
+                .expect("write inspection CSV row");
+        }
+        writer.flush().expect("flush inspection CSV fixture");
+        let mut app = App::automation_context(
+            super::demo_case(),
+            "/tmp/delimited-inspection-cancel.case.json",
+        );
+        app.page = super::WorkspacePage::Data;
+        app.show_import_wizard = true;
+        app.import_headers = vec!["stale_source".into(), "stale_target".into()];
+        app.import_preview = vec![vec!["Stale Alpha".into(), "Stale Beta".into()]];
+        app.import_record_count = 123_456;
+        app.import_path = csv_path.to_string_lossy().into_owned();
+        let original_chart_id = app.case.active_chart_id;
+        let original_entity_count = app.case.entities.len();
+        let original_link_count = app.case.links.len();
+
+        app.inspect_delimited_import();
+        assert!(app.import_inspection_worker.is_some());
+        assert!(!app.show_import_wizard);
+        assert!(app.import_headers.is_empty());
+        assert!(app.import_preview.is_empty());
+        assert_eq!(app.import_record_count, 0);
+        let progress = app
+            .import_inspection_progress
+            .as_ref()
+            .expect("inspection worker exposes progress")
+            .clone();
+        let cancel = app
+            .import_inspection_cancel
+            .as_ref()
+            .expect("inspection worker exposes cancellation")
+            .clone();
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut time = 0.0;
+        let mut shapes =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        while progress.load(super::Ordering::Relaxed) < 10_000
+            && app.import_inspection_worker.is_some()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "large CSV inspection reports progress before cancellation"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            time += 1.0 / 60.0;
+            shapes = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        }
+        let rows_at_cancel = progress.load(super::Ordering::Relaxed);
+        assert!(rows_at_cancel >= 10_000, "progress was {rows_at_cancel}");
+        assert!(
+            rows_at_cancel < 500_000,
+            "inspection completed before cancellation"
+        );
+        assert!(find_headless_text_point(&shapes, "Cancel inspection").is_some());
+        let _cancel_clicked = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &shapes,
+            "Cancel inspection",
+        );
+        assert!(cancel.load(super::Ordering::Relaxed));
+        while app.import_inspection_worker.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cancelled CSV inspection exits"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            time += 1.0 / 60.0;
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        }
+        assert_eq!(app.status, "IMPORT INSPECTION CANCELLED");
+        assert!(!app.show_import_wizard);
+        assert!(app.import_headers.is_empty());
+        assert!(app.import_preview.is_empty());
+        assert_eq!(app.import_record_count, 0);
+        assert_eq!(app.case.active_chart_id, original_chart_id);
+        assert_eq!(app.case.entities.len(), original_entity_count);
+        assert_eq!(app.case.links.len(), original_link_count);
+    }
+
+    #[test]
     #[ignore = "opt-in desktop import scale and UI-application timing acceptance"]
     fn desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker() {
         use std::io::Write as _;
