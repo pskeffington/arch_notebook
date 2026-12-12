@@ -56,8 +56,9 @@ pub(super) fn force_layout(
     force_layout_weighted(nodes, &weighted_edges, settings)
 }
 
-/// Force layout where quotient-edge weight reflects repeated evidence while
-/// logarithmic scaling prevents a single prolific tie dominating the graph.
+/// Force layout where edge weight reflects structural support, such as
+/// distinct entity pairs between quotient vertices. Evidence volume remains a
+/// separate display attribute and should not change graph topology by itself.
 pub(super) fn force_layout_weighted(
     nodes: &[LayoutNode],
     edges: &[(usize, usize, f32)],

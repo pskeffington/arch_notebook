@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     env, fs,
-    hash::{Hash, Hasher},
+    hash::{BuildHasher, Hash, Hasher},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -1102,8 +1102,30 @@ struct ChartRelationshipTypeBuildState {
     active_template: Option<Uuid>,
     next_link: usize,
     link_types: Vec<String>,
-    seen_link_types: HashSet<String>,
+    seen_link_type_hashes: HashMap<u64, Vec<usize>>,
     accumulated_work: Duration,
+}
+
+fn push_unique_ascii_case_insensitive(
+    values: &mut Vec<String>,
+    indices_by_hash: &mut HashMap<u64, Vec<usize>>,
+    candidate: &str,
+) -> bool {
+    let mut hasher = indices_by_hash.hasher().build_hasher();
+    hasher.write_usize(candidate.len());
+    for byte in candidate.bytes() {
+        hasher.write_u8(byte.to_ascii_lowercase());
+    }
+    let bucket = indices_by_hash.entry(hasher.finish()).or_default();
+    if bucket
+        .iter()
+        .any(|&index| values[index].eq_ignore_ascii_case(candidate))
+    {
+        return false;
+    }
+    bucket.push(values.len());
+    values.push(candidate.to_owned());
+    true
 }
 
 struct PathEntityCandidateCache {
@@ -7051,9 +7073,14 @@ impl App {
                     worker.key.chart_id == self.case.active_chart_id
                         && worker.key.graph_revision == graph_revision
                 });
-        if matching_dense_index_worker && self.chart_entity_index_cache.is_none() {
+        let dense_chart_index_will_be_built_by_chart = self.page == WorkspacePage::Chart
+            && self.case.entities.len() > DENSE_CHART_ENTITY_LIMIT;
+        if self.chart_entity_index_cache.is_none()
+            && (matching_dense_index_worker || dense_chart_index_will_be_built_by_chart)
+        {
             // The active geometry worker publishes this index with its positions. Defer
             // normalization until then rather than forcing a duplicate UI-thread build.
+            // On the first dense Chart frame, this also lets the chart path start that worker.
             return;
         }
         let live_entities = self.cached_chart_entity_indices();
@@ -8394,21 +8421,22 @@ impl App {
                     == (chart_id, graph_revision, active_template)
             });
         if !state_is_current {
-            let link_types = default_link_types
-                .iter()
-                .map(|label| (*label).to_owned())
-                .collect::<Vec<_>>();
-            let seen_link_types = default_link_types
-                .iter()
-                .map(|label| label.to_ascii_lowercase())
-                .collect::<HashSet<_>>();
+            let mut link_types = Vec::with_capacity(default_link_types.len());
+            let mut seen_link_type_hashes = HashMap::new();
+            for label in default_link_types {
+                push_unique_ascii_case_insensitive(
+                    &mut link_types,
+                    &mut seen_link_type_hashes,
+                    label,
+                );
+            }
             self.chart_relationship_type_build = Some(ChartRelationshipTypeBuildState {
                 chart_id,
                 graph_revision,
                 active_template,
                 next_link: 0,
                 link_types,
-                seen_link_types,
+                seen_link_type_hashes,
                 accumulated_work: Duration::ZERO,
             });
         }
@@ -8433,8 +8461,12 @@ impl App {
             .expect("relationship type build state is current");
         for link in &self.case.links[scan_start..scan_end] {
             let label = link.label.trim();
-            if !label.is_empty() && state.seen_link_types.insert(label.to_ascii_lowercase()) {
-                state.link_types.push(label.to_owned());
+            if !label.is_empty() {
+                push_unique_ascii_case_insensitive(
+                    &mut state.link_types,
+                    &mut state.seen_link_type_hashes,
+                    label,
+                );
             }
         }
         state.next_link = scan_end;
@@ -8458,9 +8490,11 @@ impl App {
             .and_then(|id| self.case.chart_templates.iter().find(|item| item.id == id))
         {
             for label in &template.relationship_types {
-                if state.seen_link_types.insert(label.to_ascii_lowercase()) {
-                    state.link_types.push(label.clone());
-                }
+                push_unique_ascii_case_insensitive(
+                    &mut state.link_types,
+                    &mut state.seen_link_type_hashes,
+                    label,
+                );
             }
         }
         state
@@ -19264,7 +19298,10 @@ fn community_quotient_layout(analysis: &CommunityAnalysis) -> Vec<(u16, u16)> {
             (
                 interaction.first_community,
                 interaction.second_community,
-                interaction.relationship_record_count.max(1) as f32,
+                // Layout should follow structural connectivity across distinct
+                // entity pairs. Repeated records remain available as evidence
+                // volume, but must not pull quotient nodes together by themselves.
+                interaction.distinct_endpoint_pair_count.max(1) as f32,
             )
         })
         .collect();
@@ -61182,6 +61219,43 @@ mod tests {
     }
 
     #[test]
+    fn dense_chart_selection_normalization_defers_index_build_until_chart_geometry_is_ready() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/dense-selection-normalization.case.json");
+        let template = app.case.entities[0].clone();
+        app.case.entities = (0..=super::DENSE_CHART_ENTITY_LIMIT)
+            .map(|index| Entity {
+                id: Uuid::from_u128(9_000_000 + index as u128),
+                ..template.clone()
+            })
+            .collect();
+        app.page = super::WorkspacePage::Chart;
+        let valid = app.case.entities[0].id;
+        let stale = Uuid::from_u128(u128::MAX);
+        app.selected = Some(valid);
+        app.selected_entities = HashSet::from([valid, stale]);
+
+        app.normalize_chart_entity_selection();
+
+        assert!(
+            app.chart_entity_index_cache.is_none(),
+            "the first dense Chart frame must not synchronously build the entity index"
+        );
+        assert!(app.selected_entities.contains(&stale));
+
+        app.chart_entity_index_cache = Some((
+            app.case.active_chart_id,
+            app.most_connected_graph_revision,
+            std::sync::Arc::new(super::chart_entity_indices(&app.case)),
+        ));
+        app.normalize_chart_entity_selection();
+        assert_eq!(app.selected, Some(valid));
+        assert_eq!(app.selected_entities, HashSet::from([valid]));
+    }
+
+    #[test]
     fn dense_chart_analysis_reuses_position_worker_index_without_ui_rebuild() {
         let mut case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
@@ -62151,16 +62225,38 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut scan_frames = 0usize;
         let mut max_scan_frame_ms = press_ms.max(release_total_ms);
+        let mut max_scan_update_ms = 0.0_f64;
+        let mut max_scan_tessellation_ms = 0.0_f64;
+        let mut max_scan_frame_index = 0usize;
+        let mut largest_scan_only_frame_ms = 0.0_f64;
+        let mut max_scan_app_phases = serde_json::Value::Null;
         let mut saw_preparing_indicator = false;
         while app.chart_relationship_type_cache.is_none() && std::time::Instant::now() < deadline {
             time += 1.0 / 60.0;
             let scan_started = std::time::Instant::now();
+            super::clear_app_update_phase_sample();
             let scan_shapes =
                 render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
             let update_ms = scan_started.elapsed().as_secs_f64() * 1_000.0;
             let tessellation_ms = tessellate_headless_shapes(&context, &scan_shapes);
             let frame_ms = update_ms + tessellation_ms;
+            let app_phases = super::take_app_update_phase_sample().unwrap_or_default();
             max_scan_frame_ms = max_scan_frame_ms.max(frame_ms);
+            max_scan_update_ms = max_scan_update_ms.max(update_ms);
+            max_scan_tessellation_ms = max_scan_tessellation_ms.max(tessellation_ms);
+            if frame_ms > largest_scan_only_frame_ms {
+                largest_scan_only_frame_ms = frame_ms;
+                max_scan_frame_index = scan_frames;
+                max_scan_app_phases = serde_json::json!({
+                    "total_ms": app_phases.total_ns as f64 / 1_000_000.0,
+                    "worker_polling_ms": app_phases.early_worker_poll_ns as f64 / 1_000_000.0,
+                    "background_worker_poll_ms": app_phases.background_worker_poll_ns as f64 / 1_000_000.0,
+                    "state_prepare_ms": app_phases.state_prepare_ns as f64 / 1_000_000.0,
+                    "chart_state_snapshot_ms": app_phases.chart_state_snapshot_ns as f64 / 1_000_000.0,
+                    "central_panel_ms": app_phases.central_panel_ns as f64 / 1_000_000.0,
+                    "topology_poll_ms": app_phases.topology_poll_ns as f64 / 1_000_000.0,
+                });
+            }
             saw_preparing_indicator |=
                 find_headless_text_point(&scan_shapes, "Preparing relationship types…").is_some();
             scan_frames += 1;
@@ -62187,6 +62283,10 @@ mod tests {
                 "release_frame_ms": release_total_ms,
                 "relationship_type_scan_frames": scan_frames,
                 "max_scan_frame_ms": max_scan_frame_ms,
+                "max_scan_update_ms": max_scan_update_ms,
+                "max_scan_tessellation_ms": max_scan_tessellation_ms,
+                "max_scan_frame_index": max_scan_frame_index,
+                "max_scan_app_phases": max_scan_app_phases,
                 "preparing_indicator_seen": saw_preparing_indicator,
                 "frame_budget_ms": 16.667,
                 "result": if max_scan_frame_ms <= 16.667 { "PASS" } else { "FAIL" }
@@ -66481,6 +66581,67 @@ mod tests {
             super::community_graph_screen_position(&positioned, 1, rect, 1.0, egui::Vec2::ZERO)
                 .unwrap();
         assert!(left.distance_sq(right) > 1.0);
+    }
+
+    #[test]
+    fn community_quotient_layout_uses_distinct_pairs_not_repeated_record_volume() {
+        let mut case = super::demo_case();
+        case.entities = (0..12)
+            .map(|index| layout_entity(&format!("Quotient member {index}"), "PERSON", false))
+            .collect();
+        let ids: Vec<_> = case.entities.iter().map(|entity| entity.id).collect();
+        let make_link = |from, to, directed| super::Link {
+            from,
+            to,
+            connection_id: Uuid::new_v4().to_string(),
+            label: "CONTACTS".into(),
+            date: String::new(),
+            confidence: 2,
+            directed,
+            notes: String::new(),
+            source_notes: String::new(),
+            source_reference: String::new(),
+            ingest_source: None,
+            attributes: Vec::new(),
+        };
+        case.links.clear();
+        for start in [0, 4, 8] {
+            for left in start..start + 4 {
+                for right in left + 1..start + 4 {
+                    case.links.push(make_link(ids[left], ids[right], false));
+                }
+            }
+        }
+        case.links.push(make_link(ids[3], ids[4], true));
+        case.links.push(make_link(ids[7], ids[8], true));
+        let baseline = super::detected_community_analysis(&case);
+        assert_eq!(baseline.groups.len(), 3);
+        assert_eq!(baseline.interactions.len(), 2);
+        let baseline_positions = super::community_quotient_layout(&baseline);
+
+        // Duplicate one relationship record many times without adding any
+        // distinct entity pair. Layout input and resulting positions are stable.
+        let repeated_pair = case
+            .links
+            .iter()
+            .find(|link| link.from == ids[3])
+            .unwrap()
+            .clone();
+        for _ in 0..100 {
+            let mut duplicate = repeated_pair.clone();
+            duplicate.connection_id = Uuid::new_v4().to_string();
+            case.links.push(duplicate);
+        }
+        let repeated = super::detected_community_analysis(&case);
+        assert_eq!(repeated.groups, baseline.groups);
+        assert_eq!(repeated_positions_for_pairs(&repeated), baseline_positions);
+        assert!(repeated.interactions.iter().any(|interaction| {
+            interaction.relationship_record_count > interaction.distinct_endpoint_pair_count
+        }));
+    }
+
+    fn repeated_positions_for_pairs(analysis: &super::CommunityAnalysis) -> Vec<(u16, u16)> {
+        super::community_quotient_layout(analysis)
     }
 
     #[test]

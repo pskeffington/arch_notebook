@@ -103,3 +103,21 @@ Focused tests added for visible-community centroid placement and bounded quotien
 - **Other checks:** `cargo fmt --all -- --check`, `git diff --check`, and `CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline --tests` — **PASS**, exit 0.
 - **Unverified:** native display/interaction and GPU timing; real Clinton mailbox corpus run in this session. This stress uses headless CPU rendering and synthetic input.
 - **Next:** inspect node coarsening/zoom and page navigation on a native display and run the retained Clinton chart case when mounted; compare whether the graph structure remains legible at its observed density.
+
+## Structural edge-weight refinement — 2026-12-12
+
+The quotient force layout now weights community-to-community attraction by the number of **distinct unordered entity endpoint pairs**, rather than the number of relationship records. Relationship-record count remains independently preserved for edge styling, direction totals, ranked interaction pages, and record drill-through. Consequently, repeated evidence on an already represented entity pair does not change the quotient layout by itself, while ties supported by more distinct pairs exert proportionally more attraction. The community detector remains unweighted; this change applies to layout after partitioning.
+
+- **Regression:** `community_quotient_layout_uses_distinct_pairs_not_repeated_record_volume` adds 100 duplicate records to an existing cross-community pair and confirms community membership and quotient positions remain unchanged while record counts exceed pair counts. **PASS**.
+- **Determinism regression:** `community_quotient_layout_is_deterministic_and_uses_graph_coordinates`. **PASS**.
+- **Compile check:** `CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline --tests`. **PASS**.
+- **Formatting and whitespace:** `cargo fmt --all` and `git diff --check`. **PASS**.
+- **Scope boundary:** distinct endpoint pairs are currently counted without a weighting by confidence, date, or relationship type. Community detection remains the existing undirected, unweighted greedy-modularity heuristic. The 100k/1m relationship-filter stress remains a separate **FAIL** at 21.956 ms against a 16.667 ms headless frame budget; quotient-layout performance was not remeasured by this refinement.
+
+## Large relationship-filter stress follow-up — 2026-12-12
+
+- **Fixture:** synthetic 100,000-entity, 1,000,000-record chart with 105 relationship-type options at `/tmp/arch-notebook-menu-100k-1m-105types.case.json` (SHA-256 `88447eadfa138ee2eb6f28f3a06d22492ba26563ea89edb2840440c6af777051`).
+- **Command:** `ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE=/tmp/arch-notebook-menu-100k-1m-105types.case.json CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline benchmark_dense_relationship_filter_opening_latency -- --ignored --nocapture`.
+- **Result:** **FAIL**, exit 101. Maximum measured frame was **21.956 ms** against the test's **16.667 ms** threshold. The peak was scan frame 207 of 245; app update measured 15.965 ms, tessellation 6.537 ms. The captured app-phase sample showed central-panel work at 12.175 ms and background-worker polling at 3.440 ms. This run does not establish which component is responsible for the entire over-budget frame.
+- **Full-suite attempts:** release and debug full-suite sessions both ceased producing output while no `cargo`/`rustc`/test process remained. They were ended with exit 130 and are **INCOMPLETE**, not passes or test failures. The targeted quotient regressions and `cargo check --locked --offline --tests` passed independently.
+- **Next action:** isolate central-panel and worker-poll costs in the same peak-frame scenario, repair the 1m-record cold Chart/menu path, then rerun the stress case and complete a full suite on the resulting source.
