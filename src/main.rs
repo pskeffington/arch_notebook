@@ -57409,9 +57409,39 @@ mod tests {
             navigator_map.left() + navigator_map.width() * 0.22,
             navigator_map.top() + navigator_map.height() * 0.28,
         );
-        let pan_started = Instant::now();
-        click_headless_point(&context, &mut app, &mut frame, &mut time, pan_target);
-        let pan_update_ns = pan_started.elapsed().as_nanos();
+        time += 1.0 / 60.0;
+        let pan_press_started = Instant::now();
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(pan_target),
+                egui::Event::PointerButton {
+                    pos: pan_target,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        let pan_press_ns = pan_press_started.elapsed().as_nanos();
+        time += 1.0 / 60.0;
+        let pan_release_started = Instant::now();
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: pan_target,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        let pan_release_ns = pan_release_started.elapsed().as_nanos();
         assert!(
             (app.chart_pan - pan_before).length() > 1.0,
             "clicking the navigator map pans the full-size chart"
@@ -57757,8 +57787,9 @@ mod tests {
             selected_neighbor_count,
         );
         println!(
-            "CHART_POINTER_100K_1M pan_ms={:.3} zoom_ms={:.3} select_press_ms={:.3} select_release_ms={:.3} select_settle_ms={:.3} zoom={} pan=({}, {}) selected={}",
-            pan_update_ns as f64 / 1_000_000.0,
+            "CHART_POINTER_100K_1M pan_press_ms={:.3} pan_release_ms={:.3} zoom_ms={:.3} select_press_ms={:.3} select_release_ms={:.3} select_settle_ms={:.3} zoom={} pan=({}, {}) selected={}",
+            pan_press_ns as f64 / 1_000_000.0,
+            pan_release_ns as f64 / 1_000_000.0,
             zoom_update_ns as f64 / 1_000_000.0,
             selection_press_ns as f64 / 1_000_000.0,
             selection_release_ns as f64 / 1_000_000.0,
