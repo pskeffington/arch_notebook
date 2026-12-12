@@ -68,3 +68,13 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUIL
 ```
 
 This remains generated-data desktop import evidence; it does not validate a specific real-world CSV schema or corpus content.
+
+## Retained-corpus availability check
+
+The expected local inputs were checked without opening their contents:
+
+- `/home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json`: **missing**.
+- `/home/sysadmin/Research.Databases/TRANSCRIBE/hillary-clinton-emails-august-31-release.pdf`: **missing**.
+- `findmnt -t nfs,nfs4,cifs`: no matching mount in this runtime.
+
+Therefore current-head Clinton-case chart testing is **BLOCKED / NOT RUN**; older Clinton acceptance reports remain historical evidence only. Resume the real-corpus test once the TRANSCRIBE share is mounted in this runtime.
