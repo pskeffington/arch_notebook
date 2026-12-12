@@ -1,0 +1,33 @@
+{
+  "date": "2026-12-12",
+  "suite": "clinton_pdf_text_extraction_speed",
+  "result": "PASS",
+  "source": {
+    "filename": "clinton-email-server-doj-oig-2018.pdf",
+    "bytes": 8681862,
+    "pages": 568,
+    "sha256": "b8a52e6077e1a31b28890b3e73a575c7c28e4eba1276c657c13d324bfa414501",
+    "classification": "2018 DOJ OIG investigative report; not the 7000-email mailbox export"
+  },
+  "command": "pdftotext -layout -enc UTF-8 <source.pdf> /dev/null",
+  "measurement": "Python time.perf_counter_ns around subprocess; includes process startup",
+  "runs": [
+    {"run": 1, "elapsed_ms": 1642.095, "exit_code": 0, "stderr_bytes": 0},
+    {"run": 2, "elapsed_ms": 1460.166, "exit_code": 0, "stderr_bytes": 0},
+    {"run": 3, "elapsed_ms": 1346.689, "exit_code": 0, "stderr_bytes": 0},
+    {"run": 4, "elapsed_ms": 1323.372, "exit_code": 0, "stderr_bytes": 0},
+    {"run": 5, "elapsed_ms": 1463.503, "exit_code": 0, "stderr_bytes": 0}
+  ],
+  "min_ms": 1323.372,
+  "median_ms": 1460.166,
+  "max_ms": 1642.095,
+  "qwen_gpu_analysis": {
+    "result": "BLOCKED",
+    "reason": "Private demo prompt directory missing; local Ollama endpoint returned socket: operation not permitted; nvidia-smi unavailable. Inference was not started."
+  },
+  "mailbox_processing": {
+    "result": "BLOCKED",
+    "reason": "No Clinton mailbox export/case was found in the searched home, /tmp, /mnt, or /media paths; no CIFS/NFS mount was listed."
+  },
+  "text_output_saved": false
+}
