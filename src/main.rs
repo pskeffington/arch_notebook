@@ -66341,14 +66341,69 @@ mod tests {
         let attempted_path = malformed_path.to_string_lossy().into_owned();
         let mut app = App::automation_context(initial_case, &active_path);
         app.case_path_input = attempted_path.clone();
-        let load_started = std::time::Instant::now();
-        app.load();
-        assert!(app.case_load_worker.is_some());
-
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let viewport = egui::vec2(1000.0, 650.0);
         let mut time = 0.0;
+        let toolbar = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _file = click_headless_visible_text_at(
+            &context, &mut app, &mut frame, &mut time, &toolbar, "File", viewport,
+        );
+        let menu = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let _open = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &menu,
+            "Open case…",
+            viewport,
+        );
+        wait_for_case_open_directory(&mut app, &context);
+        time += 1.0 / 60.0;
+        let picker = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let selected = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &picker,
+            "late-failure.case.json",
+            viewport,
+        );
+        let load_started = std::time::Instant::now();
+        let _load = click_headless_visible_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &selected,
+            "Open selected case",
+            viewport,
+        );
+        assert!(app.case_load_worker.is_some());
+
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         let mut frame_count = 0usize;
         let mut max_frame_ns = 0u128;

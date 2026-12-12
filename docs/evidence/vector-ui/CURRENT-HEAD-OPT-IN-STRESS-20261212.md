@@ -55,9 +55,9 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offli
   large_malformed_case_load_keeps_active_case_and_ui_responsive -- --ignored --nocapture
 ```
 
-**PASS — exit code 0:** 79 ms end-to-end, 33 loading UI frames, maximum frame 6,575,766 ns; active case preserved. The test initially failed because its assertion looked for the status-bar string `LOADING CASE` while the application correctly renders the centered overlay heading `Opening case`; the assertion was aligned with the actual UI. That first result was a test expectation mismatch, not a product defect.
+**PASS — exit code 0:** the end-to-end File → Open flow completed the late parse failure in 161 ms, across 71 UI frames, with a maximum frame duration of 3,651,879 ns; the active case was preserved. The first draft invoked the loader method directly and looked for a status-bar string, while the UI correctly displays a centered `Opening case` overlay. The test now selects the malformed file through the File menu and verifies the actual overlay; the initial failure was a test expectation mismatch, not a product defect.
 
-After adding this ignored test, the complete optimized release suite was rerun: **209 passed, 0 failed, 18 ignored**, exit code 0, finished in 18.48 seconds. The new large malformed-file test is counted among ignored cases in the default suite and was run separately as shown above.
+After the File → Open test flow was finalized, the complete optimized release suite was rerun: **209 passed, 0 failed, 18 ignored**, exit code 0, finished in 16.07 seconds. The new large malformed-file test is counted among ignored cases in the default suite and was run separately as shown above.
 
 ## Boundaries
 
