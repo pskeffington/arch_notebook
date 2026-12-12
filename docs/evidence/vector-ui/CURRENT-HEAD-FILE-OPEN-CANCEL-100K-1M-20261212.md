@@ -12,6 +12,14 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offli
 
 Observed result: exit `0`; 1 passed, 0 failed, 0 ignored, 222 filtered; test duration 1.76 s. The test creates its synthetic stress case in a uniquely named temporary directory and removes it through the test cleanup guard. No production data was read or changed.
 
+The complete optimized test suite was then run with:
+
+```sh
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline
+```
+
+Observed result: exit `0`; 207 passed, 0 failed, 16 ignored; suite duration 14.40 s. The ignored tests are opt-in scale/native checks and were not counted as passes.
+
 ## Scope
 
 This validates the headless UI cancellation and replacement-load path at one million links. It does not measure physical desktop/compositor rendering, GPU performance, or PDF/mailbox/Qwen processing.

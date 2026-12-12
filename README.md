@@ -10,7 +10,7 @@
 
 **Current-head CSV desktop import at 50k/500k (2026-12-12):** the 29.4 MB generated CSV imported through the UI in 2.665 s, progress reached all 550k rows, and the maximum UI poll frame was 9.215 ms. Synthetic headless CPU evidence; external format interoperability is not established. See [CSV import evidence](docs/evidence/vector-ui/CURRENT-HEAD-CSV-IMPORT-50K-500K-20261212.md).
 
-**Current-head case-load cancellation at 100k/1m (2026-12-12):** a 455.6 MB generated case was cancelled immediately (0 ms at ms precision); the prior case was retained and a replacement loaded successfully while cancellation completed in the background. The focused release test passed. See [cancellation stress evidence](docs/evidence/vector-ui/CURRENT-HEAD-FILE-OPEN-CANCEL-100K-1M-20261212.md).
+**Current-head case-load cancellation at 100k/1m (2026-12-12):** a 455.6 MB generated case was cancelled immediately (0 ms at ms precision); the prior case was retained and a replacement loaded successfully while cancellation completed in the background. The focused stress test passed, followed by the full optimized suite (207 passed, 0 failed, 16 ignored). See [cancellation and suite evidence](docs/evidence/vector-ui/CURRENT-HEAD-FILE-OPEN-CANCEL-100K-1M-20261212.md).
 
 **Current-head zoom refresh at 100k/1m (2026-12-12):** 20 zoom steps peaked at 6.351 ms per update; latest geometry was ready in 9.954 ms at zoom 3.0 with 34,998 entities in view. Synthetic headless CPU evidence; see [zoom refresh report](docs/evidence/vector-ui/CURRENT-HEAD-ZOOM-REFRESH-100K-1M-20261212.md).
 
