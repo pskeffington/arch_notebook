@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "source_commit": "d289a291cd5f12c820db34f5bbccc6713f993053",
+  "fixture": {
+    "classification": "deterministic synthetic existing chart plus temporary one-record CSV",
+    "entities_before": 50000,
+    "relationships_before": 500000,
+    "relationships_added": 1
+  },
+  "test": "existing_chart_import_snapshots_50k_entities_and_500k_links_in_bounded_steps",
+  "result": "PASS",
+  "exit_code": 0,
+  "snapshot_steps": 245,
+  "max_headless_chart_frame_ms": 10.564,
+  "snapshot_and_merge_ms": 1343,
+  "asserted_after": {
+    "entities": 50000,
+    "relationships": 500001
+  },
+  "test_elapsed_seconds": 3.15,
+  "limits": [
+    "Synthetic chart and temporary CSV, not a real corpus",
+    "Does not validate IBM import compatibility or native GPU/compositor presentation"
+  ]
+}
