@@ -12,6 +12,8 @@
 
 **Current-head case-load cancellation at 100k/1m (2026-12-12):** a 455.6 MB generated case was cancelled immediately (0 ms at ms precision); the prior case was retained and a replacement loaded successfully while cancellation completed in the background. The focused stress test passed, followed by the full optimized suite (207 passed, 0 failed, 16 ignored). See [cancellation and suite evidence](docs/evidence/vector-ui/CURRENT-HEAD-FILE-OPEN-CANCEL-100K-1M-20261212.md).
 
+**Current-head topology repeat at 100k/1m (2026-12-12):** three optimized production-worker runs completed with bounded 48-group/48-interaction map samples. All complete frames met the 16.7 ms test target; worst was 16.363 ms, close to the threshold. See [topology stress evidence](docs/evidence/vector-ui/CURRENT-HEAD-TOPOLOGY-100K-1M-REPEAT-20261212.md).
+
 **Current-head zoom refresh at 100k/1m (2026-12-12):** 20 zoom steps peaked at 6.351 ms per update; latest geometry was ready in 9.954 ms at zoom 3.0 with 34,998 entities in view. Synthetic headless CPU evidence; see [zoom refresh report](docs/evidence/vector-ui/CURRENT-HEAD-ZOOM-REFRESH-100K-1M-20261212.md).
 
 **Current-head existing-chart merge at 50k/500k (2026-12-12):** immutable import snapshot completed in 245 bounded frames, with 10.564 ms maximum frame; the merge completed in 1.343 s and preserved the existing graph while adding one relationship. Synthetic headless CPU evidence; see [merge snapshot report](docs/evidence/vector-ui/CURRENT-HEAD-MERGE-50K-500K-20261212.md).
