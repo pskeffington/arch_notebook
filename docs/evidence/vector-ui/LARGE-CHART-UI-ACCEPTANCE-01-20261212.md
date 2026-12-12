@@ -56,3 +56,15 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUIL
 ```
 
 The repeated topology frame spread (7.338–16.029 ms) passes but shows limited worst-case headroom. The GraphML import suite covers XML parsing/import on the synthetic fixture; it does not validate external producer interoperability. Real-corpus and native/GPU work remains open.
+
+## Delimited-import acceptance
+
+- **Result:** **PASS**, exit 0 — `desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker`.
+- **Observed:** 29,427,833-byte generated input; 50,000 entities and 500,000 links applied in 2,122 ms including worker and application; maximum progress-poll frame 10.191 ms.
+- **Command:**
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker -- --ignored --nocapture
+```
+
+This remains generated-data desktop import evidence; it does not validate a specific real-world CSV schema or corpus content.
