@@ -3574,6 +3574,7 @@ struct App {
     chart_focus_group_covers_chart: bool,
     network_groups: Option<std::sync::Arc<Vec<Vec<Uuid>>>>,
     community_analysis: Option<std::sync::Arc<CommunityAnalysis>>,
+    community_graph_edge_offset: usize,
     selected_community_interaction: Option<(usize, usize)>,
     network_bridges: Option<std::sync::Arc<Vec<(Uuid, usize)>>>,
     network_proximity_analysis: Option<(Uuid, std::sync::Arc<proximity::Analysis>)>,
@@ -4348,6 +4349,7 @@ impl Default for App {
             chart_focus_group_covers_chart: false,
             network_groups: None,
             community_analysis: None,
+            community_graph_edge_offset: 0,
             selected_community_interaction: None,
             network_bridges: None,
             network_proximity_analysis: None,
@@ -6801,6 +6803,7 @@ impl App {
         let (sender, receiver) = mpsc::channel();
         self.community_analysis_worker = Some(receiver);
         self.community_analysis = None;
+        self.community_graph_edge_offset = 0;
         self.selected_community_interaction = None;
         self.status = "COMMUNITY DETECTION RUNNING · CHART REMAINS RESPONSIVE".into();
         let context = ctx.clone();
@@ -7690,6 +7693,7 @@ impl App {
         self.path_pair_records_cache = None;
         self.network_groups = None;
         self.community_analysis = None;
+        self.community_graph_edge_offset = 0;
         self.community_analysis_worker = None;
         self.selected_community_interaction = None;
         self.network_bridges = None;
@@ -9854,6 +9858,7 @@ impl App {
             chart_focus_group_covers_chart: false,
             network_groups: None,
             community_analysis: None,
+            community_graph_edge_offset: 0,
             selected_community_interaction: None,
             network_bridges: None,
             network_proximity_analysis: None,
@@ -31933,6 +31938,42 @@ impl eframe::App for App {
                                         analysis.groups.len(),
                                         analysis.interactions.iter().map(|item| item.relationship_record_count).sum::<usize>(),
                                     ));
+                                    let edge_count = analysis.interactions.len();
+                                    let last_page_offset = edge_count
+                                        .saturating_sub(1)
+                                        / DENSE_CHART_COMMUNITY_EDGE_LIMIT
+                                        * DENSE_CHART_COMMUNITY_EDGE_LIMIT;
+                                    self.community_graph_edge_offset = self
+                                        .community_graph_edge_offset
+                                        .min(last_page_offset);
+                                    let page_start = self.community_graph_edge_offset;
+                                    let page_end = (page_start + DENSE_CHART_COMMUNITY_EDGE_LIMIT)
+                                        .min(edge_count);
+                                    if ui
+                                        .add_enabled(
+                                            page_start > 0,
+                                            egui::Button::new("← Ties"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.community_graph_edge_offset = page_start
+                                            .saturating_sub(DENSE_CHART_COMMUNITY_EDGE_LIMIT);
+                                    }
+                                    ui.label(format!(
+                                        "TIES {}–{} / {} · ranked by records",
+                                        page_start.saturating_add(1).min(edge_count),
+                                        page_end,
+                                        edge_count,
+                                    ));
+                                    if ui
+                                        .add_enabled(
+                                            page_end < edge_count,
+                                            egui::Button::new("More ties →"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.community_graph_edge_offset = page_end;
+                                    }
                                 } else if self.community_analysis_worker.is_some() {
                                     ui.add_enabled(false, egui::Button::new("Detecting communities…"));
                                 } else if ui.small_button("Detect communities").clicked() {
@@ -32386,9 +32427,10 @@ impl eframe::App for App {
                         {
                             let pointer = response.hover_pos();
                             let mut nearest_hover: Option<(f32, String)> = None;
-                            for interaction in dense_visible_community_interactions(
+                            for interaction in dense_visible_community_interactions_page(
                                 &analysis.interactions,
                                         &community_graph_centers,
+                                self.community_graph_edge_offset,
                             ) {
                                 let Some(&from) = community_graph_centers
                                     .get(&interaction.first_community)
@@ -39398,8 +39440,17 @@ fn dense_visible_community_interactions<'a>(
     interactions: &'a [CommunityInteraction],
     centers: &HashMap<usize, egui::Pos2>,
 ) -> impl Iterator<Item = &'a CommunityInteraction> {
+    dense_visible_community_interactions_page(interactions, centers, 0)
+}
+
+fn dense_visible_community_interactions_page<'a>(
+    interactions: &'a [CommunityInteraction],
+    centers: &HashMap<usize, egui::Pos2>,
+    offset: usize,
+) -> impl Iterator<Item = &'a CommunityInteraction> {
     interactions
         .iter()
+        .skip(offset)
         .filter(|interaction| {
             centers.contains_key(&interaction.first_community)
                 && centers.contains_key(&interaction.second_community)
@@ -62450,6 +62501,13 @@ mod tests {
                 .any(|text| text.starts_with("TOPOLOGY GRAPH ·")),
             "dense chart identifies its quotient graph: {texts:?}"
         );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "TIES 1–1 / 1 · ranked by records")
+                && texts.iter().any(|text| text == "More ties →"),
+            "topology toolbar exposes ranked edge navigation: {texts:?}"
+        );
         let expected_edge_color = egui::Color32::from_rgba_unmultiplied(111, 184, 211, 123);
         assert!(
             shapes.iter().any(|clipped| matches!(
@@ -64451,6 +64509,16 @@ mod tests {
         assert_eq!(visible[0].undirected_record_count, 7);
         assert_eq!(visible[0].distinct_endpoint_pair_count, 19);
         assert_eq!(visible.last().unwrap().relationship_record_count, 61);
+
+        let later_page = super::dense_visible_community_interactions_page(
+            &interactions,
+            &centers,
+            super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
+        )
+        .collect::<Vec<_>>();
+        assert_eq!(later_page.len(), 61);
+        assert_eq!(later_page[0].relationship_record_count, 61);
+        assert_eq!(later_page.last().unwrap().relationship_record_count, 1);
     }
 
     #[test]
