@@ -59,6 +59,27 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offli
 
 After the File → Open test flow was finalized, the complete optimized release suite was rerun: **209 passed, 0 failed, 18 ignored**, exit code 0, finished in 16.07 seconds. The new large malformed-file test is counted among ignored cases in the default suite and was run separately as shown above.
 
+## Large-chart pointer and million-record analyst actions
+
+These opt-in tests exercise pointer pan, wheel zoom, selection, high-zoom geometry refresh, and expansion of a selected neighbor backed by one million parallel records. Each command exited 0.
+
+```sh
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline \
+  large_chart_pointer_pan_zoom_and_selection_remain_responsive -- --ignored --nocapture
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline \
+  large_chart_zoom_refresh_frames_remain_responsive -- --ignored --nocapture
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline \
+  one_million_parallel_records_expand_without_blocking_ui -- --ignored --nocapture
+```
+
+| Action | Result |
+| --- | --- |
+| Pointer pan / zoom / selection on 100k entities and 1m links | **PASS:** measured frames 3.592–6.129 ms; moving one entity took 3.032 ms; selection completed and zoom remained anchored to the pointer. |
+| 20-step zoom refresh at 100k/1m | **PASS:** maximum zoom update 6.819 ms; 95th percentile 6.557 ms; latest geometry ready in 11.003 ms at zoom 3.0. |
+| Expand one neighbor with 1m parallel records | **PASS, repeated three times:** expansion 987–1,610 ms over 234–278 progress frames; maximum progress frame 5.218, 15.859, and 8.739 ms. The 15.859 ms sample is close to the 16.7 ms frame budget; all three runs remained under budget. |
+
+These are generated graph fixtures and headless CPU frame measurements. They do not measure physical input latency, display compositing, or GPU rendering.
+
 ## Boundaries
 
 - Headless UI frame timings do not measure a native GPU, display compositor, or physical pointer interaction.
