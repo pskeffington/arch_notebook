@@ -25010,6 +25010,8 @@ fn path_record_exclusion_reason(
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let update_started = Instant::now();
+        let mut update_phase_started = Instant::now();
         self.cancel_stale_linked_entity_rows_build();
         self.poll_case_open_directory_worker(ctx);
         self.poll_case_load_worker(ctx);
@@ -25053,6 +25055,8 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(125));
             return;
         }
+        let worker_polling_elapsed = update_phase_started.elapsed();
+        update_phase_started = Instant::now();
         self.poll_community_layout_worker(ctx);
         self.poll_community_analysis_worker(ctx);
         self.poll_path_analysis_worker(ctx);
@@ -26013,6 +26017,31 @@ impl eframe::App for App {
         let panel = egui::Color32::from_rgb(18, 28, 39);
         let muted = egui::Color32::from_rgb(125, 148, 166);
         let cyan = egui::Color32::from_rgb(73, 211, 207);
+        record_chart_diagnostic(
+            "app_update_worker_polling",
+            worker_polling_elapsed,
+            self.case.entities.len(),
+            self.case.links.len(),
+            self.case.labels.len(),
+        );
+        record_chart_diagnostic(
+            "app_update_chart_prepare",
+            update_phase_started.elapsed(),
+            self.case.entities.len(),
+            self.case.links.len(),
+            self.case.labels.len(),
+        );
+        record_chart_diagnostic(
+            "app_update_before_central_panel",
+            update_started.elapsed(),
+            self.case.entities.len(),
+            self.case.links.len(),
+            self.case.labels.len(),
+        );
+        let central_panel_started = Instant::now();
+        let chart_diagnostics_enabled =
+            std::env::var_os("ARCH_NOTEBOOK_CHART_DIAGNOSTICS").is_some();
+        let chart_update_started = Instant::now();
         egui::CentralPanel::default().frame(egui::Frame::new().fill(bg).inner_margin(0)).show(ctx, |ui| {
             ui.vertical(|ui| {
                 ui.set_min_size(ui.available_size());
@@ -38306,12 +38335,43 @@ impl eframe::App for App {
                 }
             }
         }
+        record_chart_diagnostic(
+            "app_update_central_panel",
+            central_panel_started.elapsed(),
+            self.case.entities.len(),
+            self.case.links.len(),
+            self.case.labels.len(),
+        );
+        if chart_diagnostics_enabled {
+            record_chart_diagnostic(
+                "app_update_chart_update",
+                chart_update_started.elapsed(),
+                self.case.entities.len(),
+                self.case.links.len(),
+                self.case.labels.len(),
+            );
+        }
         if self.delimited_import_snapshot.is_some() {
             ctx.request_repaint_after(Duration::from_millis(10));
         }
         // Apply topology worker results after this frame's UI has been painted,
         // so result work is not combined with a cold dense-chart render.
+        let topology_poll_started = Instant::now();
         self.poll_proximity_analysis_worker(ctx);
+        record_chart_diagnostic(
+            "app_update_topology_poll",
+            topology_poll_started.elapsed(),
+            self.case.entities.len(),
+            self.case.links.len(),
+            self.case.labels.len(),
+        );
+        record_chart_diagnostic(
+            "app_update_total",
+            update_started.elapsed(),
+            self.case.entities.len(),
+            self.case.links.len(),
+            self.case.labels.len(),
+        );
     }
 }
 
@@ -58979,6 +59039,7 @@ mod tests {
         let deadline = started + std::time::Duration::from_secs(120);
         let mut largest_pending_frame_ns = 0;
         let mut largest_topology_poll_ns = 0;
+        let mut largest_frame_stages_ns = Vec::with_capacity(8);
         while app.network_proximity_analysis.is_none() && Instant::now() < deadline {
             time += 1.0 / 60.0;
             let frame_started = Instant::now();
@@ -58986,7 +59047,8 @@ mod tests {
             app.poll_proximity_analysis_worker(&context);
             largest_topology_poll_ns =
                 largest_topology_poll_ns.max(topology_started.elapsed().as_nanos());
-            let _shapes = render_headless_app_frame_at(
+            let render_started = Instant::now();
+            let shapes = render_headless_app_frame_at(
                 &context,
                 &mut app,
                 &mut frame,
@@ -58994,8 +59056,13 @@ mod tests {
                 Vec::new(),
                 viewport,
             );
+            let app_update_ns = render_started.elapsed().as_nanos();
+            let tessellation_started = Instant::now();
+            let _primitives = context.tessellate(shapes, context.pixels_per_point());
+            let tessellation_ns = tessellation_started.elapsed().as_nanos();
             let elapsed = frame_started.elapsed().as_nanos();
             largest_pending_frame_ns = largest_pending_frame_ns.max(elapsed);
+            largest_frame_stages_ns.push((elapsed, app_update_ns, tessellation_ns));
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         while app.proximity_analysis_apply_progress.is_some() && Instant::now() < deadline {
@@ -59005,7 +59072,8 @@ mod tests {
             app.poll_proximity_analysis_worker(&context);
             largest_topology_poll_ns =
                 largest_topology_poll_ns.max(topology_started.elapsed().as_nanos());
-            let _shapes = render_headless_app_frame_at(
+            let render_started = Instant::now();
+            let shapes = render_headless_app_frame_at(
                 &context,
                 &mut app,
                 &mut frame,
@@ -59013,10 +59081,16 @@ mod tests {
                 Vec::new(),
                 viewport,
             );
+            let app_update_ns = render_started.elapsed().as_nanos();
+            let tessellation_started = Instant::now();
+            let _primitives = context.tessellate(shapes, context.pixels_per_point());
+            let tessellation_ns = tessellation_started.elapsed().as_nanos();
             let elapsed = frame_started.elapsed().as_nanos();
             largest_pending_frame_ns = largest_pending_frame_ns.max(elapsed);
+            largest_frame_stages_ns.push((elapsed, app_update_ns, tessellation_ns));
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        largest_frame_stages_ns.sort_unstable_by_key(|(elapsed, _, _)| std::cmp::Reverse(*elapsed));
         assert!(
             app.network_proximity_analysis.is_some(),
             "production polling applies topology for the million-link case within 120 seconds"
@@ -59135,11 +59209,20 @@ mod tests {
             );
         }
         println!(
-            "TOPOLOGY_100K_1M launch_frame_ms={:.3} elapsed_ms={:.3} topology_poll_max_ms={:.3} complete_frame_max_ms={:.3} reachable={} groups={} interactions={} proxies={} sampled_groups={} sampled_interactions={}",
+            "TOPOLOGY_100K_1M launch_frame_ms={:.3} elapsed_ms={:.3} topology_poll_max_ms={:.3} complete_frame_max_ms={:.3} slow_frames_ms={:?} reachable={} groups={} interactions={} proxies={} sampled_groups={} sampled_interactions={}",
             launch_frame_ns as f64 / 1_000_000.0,
             started.elapsed().as_secs_f64() * 1_000.0,
             largest_topology_poll_ns as f64 / 1_000_000.0,
             largest_pending_frame_ns as f64 / 1_000_000.0,
+            largest_frame_stages_ns
+                .iter()
+                .take(5)
+                .map(|(frame, update, tessellation)| (
+                    *frame as f64 / 1_000_000.0,
+                    *update as f64 / 1_000_000.0,
+                    *tessellation as f64 / 1_000_000.0,
+                ))
+                .collect::<Vec<_>>(),
             reachable_count,
             group_count,
             interaction_count,
