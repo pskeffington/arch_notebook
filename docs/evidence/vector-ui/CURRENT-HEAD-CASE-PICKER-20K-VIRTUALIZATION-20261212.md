@@ -39,6 +39,16 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offli
 
 Formatting and diff checks exited `0`. Full suite exited `0`: 209 passed, 0 failed, 17 ignored; duration 15.60 s. The new opt-in test is ignored in the full suite and was run separately above.
 
+## 100k / 1m File → Open compatibility
+
+After the virtualization change, the existing end-to-end large-case open acceptance also passed on commit `e888b4e3102e4480648a9d44e30418dbb26a98c8`:
+
+```sh
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline file_menu_opens_and_renders_100k_entity_1m_link_case -- --ignored --nocapture
+```
+
+The generated 455,593,839-byte case loaded 100,000 entities and 1,000,000 links in 2,187 ms; the loading phase rendered 418 UI frames with a maximum measured frame of 0.683 ms. The first complete dense-chart frame was 5.451 ms after a 31 ms geometry wait. Command exited `0`; 1 passed, 0 failed, 225 filtered; test duration 6.29 s.
+
 ## Handoff
 
 - **Task:** Large-scale QA and UI/UX performance repair
