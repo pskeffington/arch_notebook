@@ -58,3 +58,13 @@ The previous `pan_ms` timing wrapped a helper that rendered both pointer-down an
 - Cancellation of a 100k/1m load completed in 0 ms at worker stage 3, and the replacement case loaded successfully.
 - Native display, GPU/compositor presentation, and live Trans/Kubernetes processing were not verified in this sandbox. The local Kube API socket remained inaccessible.
 - The local Clinton PDF speed report is separate; it covers PDF text extraction, not Clinton mailbox case loading or graph analysis.
+
+## Retest after topology frame fix
+
+These opt-in tests ran against the topology completion and selection-index changes in commit `542de2011e3c22476d405e65ebd44c5c611c0c95` using the optimized release test binary. The file-open test generated and removed its temporary 455,593,839-byte 100k/1m case.
+
+- `file_menu_opens_and_renders_100k_entity_1m_link_case`: **PASS**. Load 2.226 s over 426 loading frames; maximum loading UI frame 0.604 ms; first complete overview frame 5.193 ms.
+- `large_chart_pointer_pan_zoom_and_selection_remain_responsive`: **PASS**. Drag 2.410 ms; pan press/release 3.742/4.069 ms; zoom 3.360 ms; select press/release/settle 4.067/4.900/5.740 ms. Expanding one million linked rows took 53.949 ms over 12 progress frames; maximum progress frame 4.798 ms.
+- `large_chart_zoom_refresh_frames_remain_responsive`: **PASS**. Twenty high-zoom frame builds: min 2.151 ms, median 3.787 ms, mean 3.891 ms, p95 5.812 ms, max 5.911 ms. Geometry refresh completed in 14.980 ms; 34,998 visible entities and 4,174 rendered shapes.
+
+These remain headless CPU measurements; they do not verify native GPU/compositor presentation.
