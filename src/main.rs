@@ -59,6 +59,7 @@ static APP_UPDATE_PHASE_SAMPLE: Mutex<Option<AppUpdatePhaseSample>> = Mutex::new
 #[derive(Clone, Copy, Debug, Default)]
 struct AppUpdatePhaseSample {
     early_worker_poll_ns: u128,
+    relationship_type_batch_ns: u128,
     background_worker_poll_ns: u128,
     community_layout_poll_ns: u128,
     community_analysis_poll_ns: u128,
@@ -66,6 +67,8 @@ struct AppUpdatePhaseSample {
     external_case_update_poll_ns: u128,
     state_prepare_ns: u128,
     chart_state_snapshot_ns: u128,
+    chart_left_panel_ns: u128,
+    chart_analysis_panel_ns: u128,
     chart_prepare_ns: u128,
     chart_scene_setup_ns: u128,
     chart_dense_overview_ns: u128,
@@ -25484,7 +25487,14 @@ impl eframe::App for App {
                 .as_mut()
                 .is_some_and(|build| std::mem::take(&mut build.defer_next_batch));
             if !defer_scan {
+                #[cfg(test)]
+                let relationship_type_batch_started = Instant::now();
                 let _ = self.chart_relationship_types_step(CHART_RELATIONSHIP_TYPE_UI_BATCH_SIZE);
+                #[cfg(test)]
+                {
+                    measured_phases.relationship_type_batch_ns =
+                        relationship_type_batch_started.elapsed().as_nanos();
+                }
                 relationship_type_scan_batch_ran = true;
             }
             if self.chart_relationship_type_build.is_some() {
@@ -28047,6 +28057,11 @@ impl eframe::App for App {
                         self.case.links.len(),
                         self.case.labels.len(),
                     );
+                    #[cfg(test)]
+                    {
+                        measured_phases.chart_left_panel_ns =
+                            chart_left_panel_started.elapsed().as_nanos();
+                    }
                     let canvas_w=(ui.available_width()-right-8.0).max(320.0);
                     let topology_toolbar = self.page == WorkspacePage::Chart
                         && (self.case.entities.len() > DENSE_CHART_ENTITY_LIMIT
@@ -32097,7 +32112,7 @@ impl eframe::App for App {
                                             .saturating_sub(DENSE_CHART_COMMUNITY_EDGE_LIMIT);
                                     }
                                     ui.label(format!(
-                                        "TIES {}–{} / {} · ranked by records",
+                                        "TIES {}–{} / {} · ranked by distinct pairs",
                                         page_start.saturating_add(1).min(edge_count),
                                         page_end,
                                         edge_count,
@@ -37916,6 +37931,11 @@ impl eframe::App for App {
                         self.case.links.len(),
                         self.case.labels.len(),
                     );
+                    #[cfg(test)]
+                    {
+                        measured_phases.chart_analysis_panel_ns =
+                            chart_analysis_panel_started.elapsed().as_nanos();
+                    }
                 });
             });
         });
@@ -62451,6 +62471,7 @@ mod tests {
                 max_scan_app_phases = serde_json::json!({
                     "total_ms": app_phases.total_ns as f64 / 1_000_000.0,
                     "worker_polling_ms": app_phases.early_worker_poll_ns as f64 / 1_000_000.0,
+                    "relationship_type_batch_ms": app_phases.relationship_type_batch_ns as f64 / 1_000_000.0,
                     "background_worker_poll_ms": app_phases.background_worker_poll_ns as f64 / 1_000_000.0,
                     "community_layout_poll_ms": app_phases.community_layout_poll_ns as f64 / 1_000_000.0,
                     "community_analysis_poll_ms": app_phases.community_analysis_poll_ns as f64 / 1_000_000.0,
@@ -62461,6 +62482,8 @@ mod tests {
                     "chart_scene_setup_ms": app_phases.chart_scene_setup_ns as f64 / 1_000_000.0,
                     "chart_dense_overview_ms": app_phases.chart_dense_overview_ns as f64 / 1_000_000.0,
                     "chart_state_snapshot_ms": app_phases.chart_state_snapshot_ns as f64 / 1_000_000.0,
+                    "chart_left_panel_ms": app_phases.chart_left_panel_ns as f64 / 1_000_000.0,
+                    "chart_analysis_panel_ms": app_phases.chart_analysis_panel_ns as f64 / 1_000_000.0,
                     "chart_canvas_panel_ms": app_phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
                     "chart_relationship_paint_ms": app_phases.chart_relationship_paint_ns as f64 / 1_000_000.0,
                     "chart_entity_paint_ms": app_phases.chart_entity_paint_ns as f64 / 1_000_000.0,
@@ -63078,7 +63101,7 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|text| text == "TIES 1–1 / 1 · ranked by records")
+                .any(|text| text == "TIES 1–1 / 1 · ranked by distinct pairs")
                 && texts.iter().any(|text| text == "More ties →"),
             "topology toolbar exposes ranked edge navigation: {texts:?}"
         );
