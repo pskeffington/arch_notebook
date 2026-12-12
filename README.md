@@ -26,6 +26,8 @@
 
 **Current-head topology proxy label reachability at 100k entities (2026-12-12):** the production analysis pane exposed the last proxy label at the tail of a 100,000-entity chart; 20 warm frame samples had a 5.397 ms maximum. See [proxy label visibility evidence](docs/evidence/vector-ui/CURRENT-HEAD-TOPOLOGY-PROXY-TAIL-100K-20261212.md).
 
+**Current-head topology interactions and dense-map culling (2026-12-12):** synthetic Clinton-scale silo grouping, broker contact summaries, group/contact/hover UI actions, and route clipping passed. In the 48-group map, 420 of 576 offscreen route candidates were culled while all 156 viewport candidates were painted. See [topology interaction and culling evidence](docs/evidence/vector-ui/CURRENT-HEAD-TOPOLOGY-INTERACTION-AND-CULLING-20261212.md).
+
 **Current-head zoom refresh at 100k/1m (2026-12-12):** 20 zoom steps peaked at 6.351 ms per update; latest geometry was ready in 9.954 ms at zoom 3.0 with 34,998 entities in view. Synthetic headless CPU evidence; see [zoom refresh report](docs/evidence/vector-ui/CURRENT-HEAD-ZOOM-REFRESH-100K-1M-20261212.md).
 
 **Current-head existing-chart merge at 50k/500k (2026-12-12):** immutable import snapshot completed in 245 bounded frames, with 10.564 ms maximum frame; the merge completed in 1.343 s and preserved the existing graph while adding one relationship. Synthetic headless CPU evidence; see [merge snapshot report](docs/evidence/vector-ui/CURRENT-HEAD-MERGE-50K-500K-20261212.md).
