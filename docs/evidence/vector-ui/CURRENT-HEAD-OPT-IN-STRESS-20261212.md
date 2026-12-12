@@ -1,0 +1,42 @@
+# Current-head opt-in UI stress checks — 2026-12-12
+
+## Task and source
+
+- **Task / owner:** Large-scale Q/A and UI/UX stress verification; implementation session.
+- **Repository / branch:** `arch_notebook` / `codex/ui-00-chart-nested-conditions`.
+- **Source commit:** `764485d04d600c90b4656bcb4c0098813a739114`.
+- **Environment:** Linux headless egui tests, optimized Rust release profile, offline locked dependencies. Build/test outputs are under `/tmp/arch-notebook-target`.
+- **Scope:** Opt-in cancellation, GraphML UI import, and graph-topology worker stress tests. Fixtures are synthetic; they do not contain Clinton corpus content.
+
+## Commands and results
+
+Each command exited 0; each ran one ignored test and passed.
+
+```sh
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline \
+  file_menu_cancels_100k_entity_1m_link_case_load -- --ignored --nocapture
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline \
+  graphml_import_applies_100k_items_without_blocking_the_ui -- --ignored --nocapture
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline \
+  million_link_topology_analysis_runs_in_worker_and_renders_bounded_map -- --ignored --nocapture
+```
+
+| Check | Measured behavior | Result |
+| --- | --- | --- |
+| Cancel 100k-entity / 1m-link case open | 455,593,839-byte case; cancellation requested at 0 ms precision; reader observed cancellation at worker stage 3; existing case retained; immediate replacement case loaded with 8 entities / 8 links | **PASS** |
+| GraphML UI import | 5,066,856-byte input; 10,000 entities / 90,000 links; 5,898 ms elapsed; 2,405 UI frames; maximum frame 7.568 ms | **PASS** |
+| Topology worker and bounded map | 100,000 reachable entities / 1,000,000 links; worker elapsed 4,240.564 ms; topology poll max 3.369 ms; complete frame max 8.125 ms; map sampled to 48 groups / 48 interactions | **PASS** |
+
+The default optimized suite was also run at this source commit:
+
+```sh
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline
+```
+
+**Exit code 0 — 209 passed, 0 failed, 17 ignored**, finished in 15.16 seconds. Ignored tests are not counted as passing in this suite; the three above were invoked separately.
+
+## Boundaries
+
+- Headless UI frame timings do not measure a native GPU, display compositor, or physical pointer interaction.
+- GraphML and topology fixtures are synthetic. Current mailbox corpus ingestion and Clinton-content Qwen/GPU analysis remain unverified because the mailbox inputs are not available in this session.
+- No implementation changes were needed from these checks. The source and active case were not modified by the tests.
