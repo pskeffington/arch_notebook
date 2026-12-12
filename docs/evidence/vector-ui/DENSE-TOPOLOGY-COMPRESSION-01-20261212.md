@@ -1,5 +1,18 @@
 # Dense chart topology compression — 2026-12-12
 
+## Topology-first layout follow-up
+
+- **Source commit:** `bec6483e44ab4d2208217a570a11327c4af0174d`.
+- **Changed paths:** `src/main.rs`, `src/layout.rs`, `README.md`, this report.
+- **What changed:** when dense view has a completed community analysis and quotient layout, it paints communities as graph vertices and aggregated inter-community interactions as weighted, directed edges. It no longer paints spatial entity bins or source-record route samples in that view. A deterministic force layout runs in the existing analysis worker, uses logarithmically scaled relationship-record weights, and stores normalized positions separately from saved entity coordinates. Vertex size reflects member count; an amber ring indicates a community that contains proxy entities; clicking a vertex focuses its exact members.
+- **Compression interpretation:** the 32 px bins still support the pre-analysis dense overview and focused-group rendering. After detection, compression uses the graph quotient: each detected community collapses to one vertex, and all cross-community records for a community pair aggregate to one interaction edge. Edge direction and record multiplicity remain represented. The detector is exploratory; the quotient layout does not claim that communities are verified real-world groups or that proxy rings equal formal betweenness centrality.
+- **Visibility limit:** the chart paints at most 240 highest-volume visible interaction edges. Lower-volume edges and source records remain inspectable in Analysis/Connections; an edge-pagination control is still needed for browsing all quotient edges directly in the overview.
+- **Validation:** `cargo fmt --all` passed; `cargo check --locked --offline --tests` passed; focused `dense_chart_paints_community_quotient_edges_instead_of_sampled_routes` passed; `community_` tests passed except that first run exposed the stale chart-title assertion, corrected fixture/title regression then passed individually. `CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline --tests` passed. `git diff --check` passed.
+- **Full debug suite:** **FAIL**, exit 101 — 215 passed, 1 failed, 19 ignored. `graphml_ui_rejects_large_truncated_import_without_mutating_active_chart` exceeded its strict frame budget at 26.525 ms. Isolated repeat also failed at 37.957 ms. This is the existing GraphML failure path, not topology rendering; prior run evidence describes it as machine-sensitive. The failure is retained as a failure rather than waived.
+- **Large-scale paint validation:** **BLOCKED**. The opt-in release test binary build stopped producing output and had no active cargo/rustc process; interrupt returned 130. The release-profile type-check succeeded, but it does not establish runtime frame performance. Re-run `dense_community_quotient_overview_bounds_100k_nodes_and_million_links` in a functioning release test build before accepting a 16.7 ms budget claim for this topology-first renderer.
+- **Native/GPU and Clinton corpus validation:** **BLOCKED / NOT RUN**. No native rendering/GPU evidence or Clinton mailbox is available in this run.
+- **Next action:** complete the 100k/1m topology paint stress on this source; add direct paging for ties outside the 240-edge paint cap; inspect node drill-down and topology on a native display and Clinton-scale corpus.
+
 ## Task and source
 
 - **Task / owner:** Large-scale chart Q/A and topology-aware node compression; implementation session.

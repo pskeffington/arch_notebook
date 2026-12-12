@@ -52,15 +52,28 @@ pub(super) fn force_layout(
     edges: &[(usize, usize)],
     settings: LayoutSettings,
 ) -> Vec<(f32, f32)> {
+    let weighted_edges: Vec<_> = edges.iter().map(|&(a, b)| (a, b, 1.0)).collect();
+    force_layout_weighted(nodes, &weighted_edges, settings)
+}
+
+/// Force layout where quotient-edge weight reflects repeated evidence while
+/// logarithmic scaling prevents a single prolific tie dominating the graph.
+pub(super) fn force_layout_weighted(
+    nodes: &[LayoutNode],
+    edges: &[(usize, usize, f32)],
+    settings: LayoutSettings,
+) -> Vec<(f32, f32)> {
     let mut positions: Vec<(f32, f32)> = nodes.iter().map(|n| (n.x, n.y)).collect();
     if nodes.len() < 2 {
         return positions;
     }
     let iterations = settings.iterations.clamp(MIN_ITERATIONS, MAX_ITERATIONS);
-    let valid_edges: Vec<(usize, usize)> = edges
+    let valid_edges: Vec<(usize, usize, f32)> = edges
         .iter()
         .copied()
-        .filter(|(a, b)| *a < nodes.len() && *b < nodes.len() && a != b)
+        .filter(|(a, b, weight)| {
+            *a < nodes.len() && *b < nodes.len() && a != b && weight.is_finite() && *weight > 0.0
+        })
         .collect();
     let mut velocity = vec![(0.0f32, 0.0f32); nodes.len()];
     // Seed-derived perturbation breaks exact overlaps reproducibly.
@@ -174,7 +187,7 @@ pub(super) fn force_layout(
                 forces[i].1 += dy * scale;
             }
         }
-        for &(a, b) in &valid_edges {
+        for &(a, b, evidence_weight) in &valid_edges {
             let dx = positions[b].0 - positions[a].0;
             let dy = positions[b].1 - positions[a].1;
             let distance = (dx * dx + dy * dy).sqrt().max(0.0001);
@@ -183,7 +196,8 @@ pub(super) fn force_layout(
             } else {
                 0.0045
             };
-            let scale = attraction * (distance - 0.13) / distance;
+            let evidence_scale = (1.0 + evidence_weight.log2() * 0.16).clamp(0.8, 2.0);
+            let scale = attraction * evidence_scale * (distance - 0.13) / distance;
             if !nodes[a].pinned {
                 forces[a].0 += dx * scale;
                 forces[a].1 += dy * scale;
