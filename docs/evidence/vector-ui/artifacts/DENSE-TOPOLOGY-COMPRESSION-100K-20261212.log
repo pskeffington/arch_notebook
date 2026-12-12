@@ -24,3 +24,14 @@ git diff --check
 Both exited 0.
 
 The graph-scale fixture and injected community ring are synthetic. This run validates rendering workload and frame cost; it does not establish that the detector discovered these 10,000 groups from the million source links. Headless CPU only; native display/GPU and Clinton-corpus review were not performed.
+
+
+Current screen-space coarsening follow-up command:
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --nocapture
+Result: exit 0; entities=100000 links=1000000 communities=10000 visible_nodes=56 visible_edges=240 edge_shape_count=5 max_prepare_frame_ms=11.130 max_warmed_frame_ms=3.441.
+
+Current full optimized suite command:
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline
+Result: exit 0; 217 passed, 0 failed, 19 ignored; 16.07 s.
+
+Formatting/whitespace and test-target check commands passed: cargo fmt --all -- --check; git diff --check; CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline --tests.
