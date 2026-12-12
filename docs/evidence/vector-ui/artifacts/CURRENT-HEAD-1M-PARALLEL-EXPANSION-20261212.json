@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "source_commit": "beb00b586b65abe6e8ada7588d2dc44421564820",
+  "fixture": {
+    "classification": "deterministic synthetic case built by the test",
+    "entities": 2,
+    "relationships": 1000000,
+    "record_ids": "PARALLEL-0000000 through PARALLEL-0999999"
+  },
+  "test": "one_million_parallel_records_expand_without_blocking_ui",
+  "result": "PASS",
+  "exit_code": 0,
+  "test_elapsed_seconds": 3.05,
+  "metrics": {
+    "initial_chart_frame_ms": 3.687,
+    "pending_chart_state_disclosed": true,
+    "settled_chart_frame_ms": 0.552,
+    "sampled_routes_zoom_1": 96,
+    "selected_record_id": "PARALLEL-0500000",
+    "zoom_5_initial_frame_ms": 0.821,
+    "zoom_5_settled_frame_ms": 1.865,
+    "zoom_5_sampled_routes": 600,
+    "show_all_labels_initial_frame_ms": 1.836,
+    "show_all_labels_settled_frame_ms": 1.486,
+    "expanded_neighbor_count": 1,
+    "expanded_relationship_records": 1000000,
+    "expansion_elapsed_ms": 1621.293,
+    "expansion_progress_frames": 283,
+    "max_expansion_progress_frame_ms": 8.151
+  },
+  "full_release_suite": {
+    "passed": 207,
+    "failed": 0,
+    "ignored": 16,
+    "result": "PASS"
+  },
+  "limitations": [
+    "Synthetic headless CPU evidence; native GPU/compositor and physical input are not measured",
+    "Does not measure Clinton mailbox processing"
+  ]
+}
