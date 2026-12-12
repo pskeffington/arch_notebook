@@ -33432,12 +33432,15 @@ impl eframe::App for App {
                                     pointer.distance_sq(center) <= (radius + 2.0).powi(2)
                                 }) {
                                     response = response.on_hover_text(format!(
-                                        "{} detected communities · {} entities · {} proxy entities · {} internal ties / {} records · click to zoom or inspect members",
+                                        "{} detected communities · {} entities · {} proxy entities · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
                                         node.communities.len(),
                                         node.entity_count,
                                         node.proxy_count,
                                         node.internal_interaction_count,
+                                        node.internal_distinct_endpoint_pair_count,
                                         node.internal_record_count,
+                                        node.internal_directed_record_count,
+                                        node.internal_undirected_record_count,
                                     ));
                                 }
                                 if response.clicked()
@@ -39691,6 +39694,9 @@ struct DenseCommunityGraphNode {
     proxy_count: usize,
     internal_interaction_count: usize,
     internal_record_count: usize,
+    internal_distinct_endpoint_pair_count: usize,
+    internal_directed_record_count: usize,
+    internal_undirected_record_count: usize,
 }
 
 #[derive(Debug, Default)]
@@ -39791,6 +39797,10 @@ fn dense_community_graph_overview(
             let node = &mut overview.nodes[*from_node];
             node.internal_interaction_count += 1;
             node.internal_record_count += interaction.relationship_record_count;
+            node.internal_distinct_endpoint_pair_count += interaction.distinct_endpoint_pair_count;
+            node.internal_directed_record_count +=
+                interaction.first_to_second_record_count + interaction.second_to_first_record_count;
+            node.internal_undirected_record_count += interaction.undirected_record_count;
             continue;
         }
         let (first_node, second_node, forward, reverse) = if from_node < to_node {
@@ -65468,6 +65478,9 @@ mod tests {
         assert_eq!(overview.nodes[0].proxy_count, 1);
         assert_eq!(overview.nodes[0].internal_interaction_count, 1);
         assert_eq!(overview.nodes[0].internal_record_count, 5);
+        assert_eq!(overview.nodes[0].internal_distinct_endpoint_pair_count, 5);
+        assert_eq!(overview.nodes[0].internal_directed_record_count, 3);
+        assert_eq!(overview.nodes[0].internal_undirected_record_count, 2);
         assert_eq!(overview.edges.len(), 1);
         assert_eq!(overview.edges[0].relationship_record_count, 7);
         assert_eq!(overview.edges[0].distinct_endpoint_pair_count, 7);
