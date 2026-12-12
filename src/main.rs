@@ -38120,10 +38120,12 @@ impl eframe::App for App {
                             ui.label("Loading folders and JSON case files…");
                         });
                     }
+                    let row_height = ui.spacing().interact_size.y;
                     egui::ScrollArea::vertical()
                         .max_height(260.0)
-                        .show(ui, |ui| {
-                            for (path, is_directory) in entries {
+                        .show_rows(ui, row_height, entries.len(), |ui, row_range| {
+                            for row in row_range {
+                                let (path, is_directory) = &entries[row];
                                 let name = path
                                     .file_name()
                                     .unwrap_or_default()
@@ -67564,6 +67566,144 @@ mod tests {
         );
         drop(app);
         std::fs::remove_dir_all(&directory).expect("remove picker stress directory");
+    }
+
+    #[test]
+    #[ignore = "opt-in 20k-entry case-picker scan and UI responsiveness stress"]
+    fn case_picker_scans_beyond_entry_cap_without_blocking_ui() {
+        use std::time::Instant;
+
+        const FILE_COUNT: usize = 20_500;
+        let directory =
+            std::env::temp_dir().join(format!("arch-notebook-case-picker-20k-{}", Uuid::new_v4()));
+        let _cleanup = TemporaryCaseDirectory(directory.clone());
+        std::fs::create_dir_all(&directory).expect("create 20k-entry picker directory");
+        for index in (0..FILE_COUNT).rev() {
+            std::fs::write(directory.join(format!("case-{index:05}.json")), b"{}")
+                .expect("write synthetic case entry");
+        }
+
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is a valid case");
+        let mut app = App::automation_context(case, &directory.to_string_lossy());
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1_000.0, 650.0);
+        let started = Instant::now();
+        app.show_case_open_dialog(&context);
+        let dispatch_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        assert!(
+            dispatch_ms < 250.0,
+            "picker dispatch took {dispatch_ms:.3} ms"
+        );
+        assert!(app.case_open_directory_loading);
+        assert!(app.case_open_directory_worker.is_some());
+
+        let deadline = started + std::time::Duration::from_secs(120);
+        let mut time = 0.0;
+        let mut frame_count = 0usize;
+        let mut max_frame_ns = 0u128;
+        let mut saw_loading_indicator = false;
+        let mut latest_shapes = Vec::new();
+        while app.case_open_directory_worker.is_some() {
+            assert!(Instant::now() < deadline, "20k-entry folder scan completes");
+            time += 1.0 / 60.0;
+            let frame_started = Instant::now();
+            latest_shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            max_frame_ns = max_frame_ns.max(frame_started.elapsed().as_nanos());
+            frame_count += 1;
+            saw_loading_indicator |= app.case_open_directory_loading;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let scan_elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        let entry_count = app.case_open_entries.len();
+        assert_eq!(entry_count, 2_000);
+        assert!(app.case_open_entries_truncated);
+        assert!(app.case_open_directory_error.is_none());
+        assert!(app.case_open_entries.iter().all(|(path, is_directory)| {
+            !is_directory
+                && path
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+        }));
+        assert!(app.case_open_entries.windows(2).all(|pair| {
+            pair[0]
+                .0
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase()
+                <= pair[1]
+                    .0
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_lowercase()
+        }));
+        assert!(
+            saw_loading_indicator,
+            "the UI should render while background folder enumeration is in progress"
+        );
+        assert!(
+            find_headless_text_point(&latest_shapes, "case-00000.json").is_some(),
+            "bounded sorted results should include the earliest filename"
+        );
+        let first_row = find_headless_text_point(&latest_shapes, "case-00000.json")
+            .expect("first sorted case row is visible");
+        let mut tail_shapes = latest_shapes;
+        for _ in 0..100 {
+            if find_headless_text_point(&tail_shapes, "case-01999.json").is_some() {
+                break;
+            }
+            time += 1.0 / 60.0;
+            render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                vec![
+                    egui::Event::PointerMoved(first_row),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1_000.0),
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                viewport,
+            );
+            time += 1.0 / 60.0;
+            tail_shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+        }
+        let tail_row = find_headless_text_point(&tail_shapes, "case-01999.json")
+            .expect("virtualized scroll reaches the final retained case row");
+        let _tail_selected =
+            click_headless_point(&context, &mut app, &mut frame, &mut time, tail_row);
+        assert!(app.case_path_input.ends_with("case-01999.json"));
+        assert!(
+            max_frame_ns < 16_700_000,
+            "case-picker UI frame took {max_frame_ns} ns"
+        );
+        eprintln!(
+            "CASE_PICKER_20K files={FILE_COUNT} visible={} truncated={} dispatch_ms={dispatch_ms:.3} scan_elapsed_ms={scan_elapsed_ms:.3} frames={frame_count} max_frame_ms={:.3}",
+            entry_count,
+            app.case_open_entries_truncated,
+            max_frame_ns as f64 / 1_000_000.0,
+        );
     }
 
     #[test]
