@@ -73,7 +73,9 @@ struct AppUpdatePhaseSample {
     chart_prepare_ns: u128,
     chart_scene_setup_ns: u128,
     chart_dense_overview_ns: u128,
+    chart_canvas_render_ns: u128,
     chart_canvas_panel_ns: u128,
+    chart_most_connected_ns: u128,
     chart_relationship_paint_ns: u128,
     chart_entity_paint_ns: u128,
     central_panel_ns: u128,
@@ -32142,6 +32144,8 @@ impl eframe::App for App {
                                 ui.label(egui::RichText::new("Exploratory link partition; not a real-world affiliation claim.").small().color(muted));
                             });
                         }
+                        #[cfg(test)]
+                        let chart_canvas_render_started = Instant::now();
                         let (rect, mut response)=ui.allocate_exact_size(egui::vec2(canvas_w,canvas_height),egui::Sense::click_and_drag());
                         let p=ui.painter_at(rect);
                         let topology_layout_available = self.community_analysis.as_deref().is_some_and(
@@ -34385,6 +34389,11 @@ impl eframe::App for App {
                                 }
                             }
                         });
+                        #[cfg(test)]
+                        {
+                            measured_phases.chart_canvas_render_ns =
+                                chart_canvas_render_started.elapsed().as_nanos();
+                        }
                     });
                     let divider = ui
                         .allocate_response(egui::vec2(8.0, avail.y), egui::Sense::drag())
@@ -35464,6 +35473,11 @@ impl eframe::App for App {
                             self.case.links.len(),
                             self.case.labels.len(),
                         );
+                        #[cfg(test)]
+                        {
+                            measured_phases.chart_most_connected_ns =
+                                most_connected_panel_started.elapsed().as_nanos();
+                        }
                         ui.add_space(16.0);
                         ui.label(egui::RichText::new("GEODESIC LAYERS").size(9.0).strong().color(cyan));
                         ui.label(egui::RichText::new(
@@ -62489,11 +62503,13 @@ mod tests {
                     "chart_prepare_ms": app_phases.chart_prepare_ns as f64 / 1_000_000.0,
                     "chart_scene_setup_ms": app_phases.chart_scene_setup_ns as f64 / 1_000_000.0,
                     "chart_dense_overview_ms": app_phases.chart_dense_overview_ns as f64 / 1_000_000.0,
+                    "chart_canvas_render_ms": app_phases.chart_canvas_render_ns as f64 / 1_000_000.0,
                     "chart_state_snapshot_ms": app_phases.chart_state_snapshot_ns as f64 / 1_000_000.0,
                     "chart_tab_toolbar_ms": app_phases.chart_tab_toolbar_ns as f64 / 1_000_000.0,
                     "chart_left_panel_ms": app_phases.chart_left_panel_ns as f64 / 1_000_000.0,
                     "chart_analysis_panel_ms": app_phases.chart_analysis_panel_ns as f64 / 1_000_000.0,
                     "chart_canvas_panel_ms": app_phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
+                    "chart_most_connected_ms": app_phases.chart_most_connected_ns as f64 / 1_000_000.0,
                     "chart_relationship_paint_ms": app_phases.chart_relationship_paint_ns as f64 / 1_000_000.0,
                     "chart_entity_paint_ms": app_phases.chart_entity_paint_ns as f64 / 1_000_000.0,
                     "central_panel_ms": app_phases.central_panel_ns as f64 / 1_000_000.0,
