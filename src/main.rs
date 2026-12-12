@@ -52,6 +52,35 @@ static CHART_DIAGNOSTIC_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 static CHART_DIAGNOSTIC_COUNTS: OnceLock<Mutex<HashMap<&'static str, usize>>> = OnceLock::new();
 #[cfg(test)]
 static DISABLE_CHART_ROUTE_CULLING_FOR_BENCHMARK: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static APP_UPDATE_PHASE_SAMPLE: Mutex<Option<AppUpdatePhaseSample>> = Mutex::new(None);
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+struct AppUpdatePhaseSample {
+    early_worker_poll_ns: u128,
+    background_worker_poll_ns: u128,
+    state_prepare_ns: u128,
+    chart_state_snapshot_ns: u128,
+    central_panel_ns: u128,
+    topology_poll_ns: u128,
+    total_ns: u128,
+}
+
+#[cfg(test)]
+fn take_app_update_phase_sample() -> Option<AppUpdatePhaseSample> {
+    APP_UPDATE_PHASE_SAMPLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
+#[cfg(test)]
+fn clear_app_update_phase_sample() {
+    *APP_UPDATE_PHASE_SAMPLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
 
 fn record_chart_diagnostic(
     metric: &'static str,
@@ -1202,14 +1231,6 @@ struct ProximityAnalysisWorkerResult {
     origin: Uuid,
     entity_names: HashMap<Uuid, (String, String)>,
     analysis: proximity::Analysis,
-}
-
-struct ProximityAnalysisApplyProgress {
-    origin: Uuid,
-    analysis: Option<proximity::Analysis>,
-    entity_names: Option<HashMap<Uuid, (String, String)>>,
-    names: HashMap<Uuid, (String, String)>,
-    next_name: usize,
 }
 
 struct ProximityAnalysisSnapshot {
@@ -3529,7 +3550,6 @@ struct App {
     network_bridges: Option<std::sync::Arc<Vec<(Uuid, usize)>>>,
     network_proximity_analysis: Option<(Uuid, std::sync::Arc<proximity::Analysis>)>,
     proximity_analysis_snapshot: Option<ProximityAnalysisSnapshot>,
-    proximity_analysis_apply_progress: Option<ProximityAnalysisApplyProgress>,
     proximity_analysis_worker: Option<Receiver<ProximityAnalysisWorkerResult>>,
     community_analysis_worker: Option<Receiver<CommunityAnalysisWorkerResult>>,
     selected_proximity_group: Option<usize>,
@@ -4302,7 +4322,6 @@ impl Default for App {
             network_bridges: None,
             network_proximity_analysis: None,
             proximity_analysis_snapshot: None,
-            proximity_analysis_apply_progress: None,
             proximity_analysis_worker: None,
             community_analysis_worker: None,
             selected_proximity_group: None,
@@ -6605,47 +6624,6 @@ impl App {
     }
 
     fn poll_proximity_analysis_worker(&mut self, ctx: &egui::Context) {
-        if let Some(progress) = self.proximity_analysis_apply_progress.as_mut() {
-            let apply_started = Instant::now();
-            let start = progress.next_name;
-            let end = (start + TOPOLOGY_SNAPSHOT_BATCH_SIZE).min(progress.names.len());
-            for (index, name) in progress.names.iter().take(end).skip(start) {
-                progress
-                    .entity_names
-                    .as_mut()
-                    .expect("topology name cache is being assembled")
-                    .insert(*index, name.clone());
-            }
-            progress.next_name = end;
-            record_chart_diagnostic(
-                "topology_worker_apply_name_batch",
-                apply_started.elapsed(),
-                progress.next_name,
-                progress.names.len(),
-                0,
-            );
-            if end < progress.names.len() {
-                ctx.request_repaint_after(Duration::from_millis(16));
-                return;
-            }
-            let progress = self
-                .proximity_analysis_apply_progress
-                .take()
-                .expect("complete topology result apply remains available");
-            self.set_proximity_entity_names(Arc::new(
-                progress
-                    .entity_names
-                    .expect("complete topology name cache is assembled"),
-            ));
-            self.apply_proximity_analysis(
-                progress.origin,
-                progress
-                    .analysis
-                    .expect("topology analysis remains available until apply completes"),
-                None,
-            );
-            return;
-        }
         if self.proximity_analysis_snapshot.is_some() {
             let stale = self
                 .proximity_analysis_snapshot
@@ -6753,16 +6731,11 @@ impl App {
                             .into();
                     return;
                 }
-                let names = result.entity_names;
-                let apply_progress = ProximityAnalysisApplyProgress {
-                    origin: result.origin,
-                    analysis: Some(result.analysis),
-                    entity_names: Some(HashMap::with_capacity(names.len())),
-                    next_name: 0,
-                    names,
-                };
-                self.proximity_analysis_apply_progress = Some(apply_progress);
-                ctx.request_repaint();
+                self.apply_proximity_analysis(
+                    result.origin,
+                    result.analysis,
+                    Some(result.entity_names),
+                );
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.proximity_analysis_worker = None;
@@ -7019,12 +6992,25 @@ impl App {
     }
 
     fn normalize_chart_entity_selection(&mut self) {
-        let live_entities: HashSet<Uuid> =
-            self.case.entities.iter().map(|entity| entity.id).collect();
+        let graph_revision = self.most_connected_graph_revision;
+        let matching_dense_index_worker = self.case.entities.len() > DENSE_CHART_ENTITY_LIMIT
+            && self
+                .chart_entity_position_worker
+                .as_ref()
+                .is_some_and(|worker| {
+                    worker.key.chart_id == self.case.active_chart_id
+                        && worker.key.graph_revision == graph_revision
+                });
+        if matching_dense_index_worker && self.chart_entity_index_cache.is_none() {
+            // The active geometry worker publishes this index with its positions. Defer
+            // normalization until then rather than forcing a duplicate UI-thread build.
+            return;
+        }
+        let live_entities = self.cached_chart_entity_indices();
         self.selected_entities
-            .retain(|entity_id| live_entities.contains(entity_id));
+            .retain(|entity_id| live_entities.contains_key(entity_id));
         match self.selected {
-            Some(entity_id) if live_entities.contains(&entity_id) => {
+            Some(entity_id) if live_entities.contains_key(&entity_id) => {
                 if !self.selected_entities.contains(&entity_id) {
                     self.selected_entities.clear();
                     self.selected_entities.insert(entity_id);
@@ -7050,7 +7036,6 @@ impl App {
         };
         self.sql_validation_preview = None;
         self.proximity_analysis_snapshot = None;
-        self.proximity_analysis_apply_progress = None;
         self.proximity_analysis_worker = None;
         self.cancel_path_analysis_worker("SHORTEST PATH SEARCH CANCELLED · CHART CHANGED");
         self.sql_seed_page_offset = 0;
@@ -7306,7 +7291,6 @@ impl App {
 
     fn reset_case_transient_analysis(&mut self) {
         self.proximity_analysis_snapshot = None;
-        self.proximity_analysis_apply_progress = None;
         self.proximity_analysis_worker = None;
         if let Some(cancel) = &self.import_inspection_cancel {
             cancel.store(true, Ordering::Relaxed);
@@ -7628,7 +7612,6 @@ impl App {
     fn invalidate_network_groups(&mut self) {
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
         self.proximity_analysis_snapshot = None;
-        self.proximity_analysis_apply_progress = None;
         self.chart_entity_index_cache = None;
         self.chart_entity_order_cache = None;
         self.chart_entity_order_snapshot = None;
@@ -9634,7 +9617,6 @@ impl App {
             network_bridges: None,
             network_proximity_analysis: None,
             proximity_analysis_snapshot: None,
-            proximity_analysis_apply_progress: None,
             proximity_analysis_worker: None,
             community_analysis_worker: None,
             selected_proximity_group: None,
@@ -25012,10 +24994,19 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let update_started = Instant::now();
         let mut update_phase_started = Instant::now();
+        #[cfg(test)]
+        let mut measured_phases = AppUpdatePhaseSample::default();
+        #[cfg(test)]
+        let mut measured_phase_started = Instant::now();
         self.cancel_stale_linked_entity_rows_build();
         self.poll_case_open_directory_worker(ctx);
         self.poll_case_load_worker(ctx);
         self.prepare_delimited_import_snapshot_frame(ctx);
+        #[cfg(test)]
+        {
+            measured_phases.early_worker_poll_ns = measured_phase_started.elapsed().as_nanos();
+            measured_phase_started = Instant::now();
+        }
         if self.case_load_worker.is_some() {
             let filename = Path::new(self.case_path_input.trim())
                 .file_name()
@@ -25061,6 +25052,11 @@ impl eframe::App for App {
         self.poll_community_analysis_worker(ctx);
         self.poll_path_analysis_worker(ctx);
         self.poll_external_case_update();
+        #[cfg(test)]
+        {
+            measured_phases.background_worker_poll_ns = measured_phase_started.elapsed().as_nanos();
+            measured_phase_started = Instant::now();
+        }
         if ctx.input(|input| input.viewport().close_requested())
             && (self.automation_worker.is_some()
                 || self.automation_schedule_worker.is_some()
@@ -25997,6 +25993,11 @@ impl eframe::App for App {
             }
         }
 
+        #[cfg(test)]
+        {
+            measured_phases.state_prepare_ns = measured_phase_started.elapsed().as_nanos();
+            measured_phase_started = Instant::now();
+        }
         let needs_connected_counts = (self.page == WorkspacePage::Chart
             && self.entity_sort == EntitySort::Connections)
             || (self.page == WorkspacePage::Data && self.data_mode == DataMode::Entities);
@@ -26009,10 +26010,13 @@ impl eframe::App for App {
         let community_analysis = self.community_analysis.clone();
         let network_bridges = self.network_bridges.clone();
         let network_proximity_analysis = self.network_proximity_analysis.clone();
-        let topology_analysis_running = self.proximity_analysis_snapshot.is_some()
-            || self.proximity_analysis_worker.is_some()
-            || self.proximity_analysis_apply_progress.is_some();
+        let topology_analysis_running =
+            self.proximity_analysis_snapshot.is_some() || self.proximity_analysis_worker.is_some();
         let analysis_method_card = self.analysis_method_card.clone();
+        #[cfg(test)]
+        {
+            measured_phases.chart_state_snapshot_ns = measured_phase_started.elapsed().as_nanos();
+        }
         let bg = egui::Color32::from_rgb(12, 19, 27);
         let panel = egui::Color32::from_rgb(18, 28, 39);
         let muted = egui::Color32::from_rgb(125, 148, 166);
@@ -38342,6 +38346,10 @@ impl eframe::App for App {
             self.case.links.len(),
             self.case.labels.len(),
         );
+        #[cfg(test)]
+        {
+            measured_phases.central_panel_ns = central_panel_started.elapsed().as_nanos();
+        }
         if chart_diagnostics_enabled {
             record_chart_diagnostic(
                 "app_update_chart_update",
@@ -38358,6 +38366,14 @@ impl eframe::App for App {
         // so result work is not combined with a cold dense-chart render.
         let topology_poll_started = Instant::now();
         self.poll_proximity_analysis_worker(ctx);
+        #[cfg(test)]
+        {
+            measured_phases.topology_poll_ns = topology_poll_started.elapsed().as_nanos();
+            measured_phases.total_ns = update_started.elapsed().as_nanos();
+            *APP_UPDATE_PHASE_SAMPLE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(measured_phases);
+        }
         record_chart_diagnostic(
             "app_update_topology_poll",
             topology_poll_started.elapsed(),
@@ -59039,14 +59055,11 @@ mod tests {
         let deadline = started + std::time::Duration::from_secs(120);
         let mut largest_pending_frame_ns = 0;
         let mut largest_topology_poll_ns = 0;
+        super::clear_app_update_phase_sample();
         let mut largest_frame_stages_ns = Vec::with_capacity(8);
         while app.network_proximity_analysis.is_none() && Instant::now() < deadline {
             time += 1.0 / 60.0;
             let frame_started = Instant::now();
-            let topology_started = Instant::now();
-            app.poll_proximity_analysis_worker(&context);
-            largest_topology_poll_ns =
-                largest_topology_poll_ns.max(topology_started.elapsed().as_nanos());
             let render_started = Instant::now();
             let shapes = render_headless_app_frame_at(
                 &context,
@@ -59062,35 +59075,13 @@ mod tests {
             let tessellation_ns = tessellation_started.elapsed().as_nanos();
             let elapsed = frame_started.elapsed().as_nanos();
             largest_pending_frame_ns = largest_pending_frame_ns.max(elapsed);
-            largest_frame_stages_ns.push((elapsed, app_update_ns, tessellation_ns));
+            let phases = super::take_app_update_phase_sample().unwrap_or_default();
+            largest_topology_poll_ns = largest_topology_poll_ns.max(phases.topology_poll_ns);
+            largest_frame_stages_ns.push((elapsed, app_update_ns, tessellation_ns, phases));
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        while app.proximity_analysis_apply_progress.is_some() && Instant::now() < deadline {
-            time += 1.0 / 60.0;
-            let frame_started = Instant::now();
-            let topology_started = Instant::now();
-            app.poll_proximity_analysis_worker(&context);
-            largest_topology_poll_ns =
-                largest_topology_poll_ns.max(topology_started.elapsed().as_nanos());
-            let render_started = Instant::now();
-            let shapes = render_headless_app_frame_at(
-                &context,
-                &mut app,
-                &mut frame,
-                time,
-                Vec::new(),
-                viewport,
-            );
-            let app_update_ns = render_started.elapsed().as_nanos();
-            let tessellation_started = Instant::now();
-            let _primitives = context.tessellate(shapes, context.pixels_per_point());
-            let tessellation_ns = tessellation_started.elapsed().as_nanos();
-            let elapsed = frame_started.elapsed().as_nanos();
-            largest_pending_frame_ns = largest_pending_frame_ns.max(elapsed);
-            largest_frame_stages_ns.push((elapsed, app_update_ns, tessellation_ns));
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        largest_frame_stages_ns.sort_unstable_by_key(|(elapsed, _, _)| std::cmp::Reverse(*elapsed));
+        largest_frame_stages_ns
+            .sort_unstable_by_key(|(elapsed, _, _, _)| std::cmp::Reverse(*elapsed));
         assert!(
             app.network_proximity_analysis.is_some(),
             "production polling applies topology for the million-link case within 120 seconds"
@@ -59207,6 +59198,10 @@ mod tests {
                 largest_topology_poll_ns < 16_700_000,
                 "million-link topology completion work took {largest_topology_poll_ns} ns"
             );
+            assert!(
+                largest_pending_frame_ns < 16_700_000,
+                "million-link topology completion frame took {largest_pending_frame_ns} ns"
+            );
         }
         println!(
             "TOPOLOGY_100K_1M launch_frame_ms={:.3} elapsed_ms={:.3} topology_poll_max_ms={:.3} complete_frame_max_ms={:.3} slow_frames_ms={:?} reachable={} groups={} interactions={} proxies={} sampled_groups={} sampled_interactions={}",
@@ -59217,11 +59212,18 @@ mod tests {
             largest_frame_stages_ns
                 .iter()
                 .take(5)
-                .map(|(frame, update, tessellation)| (
-                    *frame as f64 / 1_000_000.0,
-                    *update as f64 / 1_000_000.0,
-                    *tessellation as f64 / 1_000_000.0,
-                ))
+                .map(|(frame, update, tessellation, phases)| serde_json::json!({
+                    "frame_ms": *frame as f64 / 1_000_000.0,
+                    "context_run_ms": *update as f64 / 1_000_000.0,
+                    "tessellation_ms": *tessellation as f64 / 1_000_000.0,
+                    "app_update_total_ms": phases.total_ns as f64 / 1_000_000.0,
+                    "early_worker_poll_ms": phases.early_worker_poll_ns as f64 / 1_000_000.0,
+                    "background_worker_poll_ms": phases.background_worker_poll_ns as f64 / 1_000_000.0,
+                    "state_prepare_ms": phases.state_prepare_ns as f64 / 1_000_000.0,
+                    "chart_state_snapshot_ms": phases.chart_state_snapshot_ns as f64 / 1_000_000.0,
+                    "central_panel_ms": phases.central_panel_ns as f64 / 1_000_000.0,
+                    "topology_poll_ms": phases.topology_poll_ns as f64 / 1_000_000.0,
+                }))
                 .collect::<Vec<_>>(),
             reachable_count,
             group_count,
@@ -60118,6 +60120,29 @@ mod tests {
             updated.get(&Uuid::from_u128(7_777_777)),
             Some(&(updated.len() - 1))
         );
+    }
+
+    #[test]
+    fn selection_normalization_reuses_cached_entity_index() {
+        let case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let mut app = App::automation_context(case, "/tmp/selection-normalization.case.json");
+        let valid = app.case.entities[0].id;
+        let stale = Uuid::from_u128(u128::MAX);
+        let index = app.cached_chart_entity_indices();
+        app.selected = Some(valid);
+        app.selected_entities = HashSet::from([valid, stale]);
+
+        app.normalize_chart_entity_selection();
+
+        let cached = app
+            .chart_entity_index_cache
+            .as_ref()
+            .expect("normalization keeps the graph revision index cached");
+        assert!(std::sync::Arc::ptr_eq(&index, &cached.2));
+        assert_eq!(app.selected, Some(valid));
+        assert_eq!(app.selected_entities, HashSet::from([valid]));
     }
 
     #[test]
