@@ -104,3 +104,10 @@ A current-source release stress repeat with `ARCH_NOTEBOOK_CHART_DIAGNOSTICS` en
 - **Observed:** 96 visible route candidates, 4,676 clipped shapes, and 88,313 mesh vertices. With route culling, first-frame update was 9.624 ms; over 20 warm samples update median/p95/max was 4.633/5.018/5.446 ms, and tessellation median/p95/max was 1.695/2.481/2.547 ms. The no-culling control first frame was 12.595 ms, with 5.631 ms max warm update and 2.508 ms max tessellation. No culling speedup is inferred from this run.
 - **Evidence:** [`LARGE-CHART-FULL-FOCUS-20261212.json`](artifacts/LARGE-CHART-FULL-FOCUS-20261212.json), using the same generated fixture digest as the high-detail test.
 - **Boundary:** headless CPU source-chart detail path without detected quotient graph state; no GPU, compositor, visual quality, or Clinton-corpus claim.
+
+## Repeated high-zoom refresh
+
+- **Result:** **PASS**, exit 0 — `large_chart_zoom_refresh_frames_remain_responsive` on generated 100k-entity/1m-link data.
+- **Observed:** 20 zoom steps to 3×; max interaction frame 6.050 ms (median 3.695 ms, p95 5.809 ms); final geometry was ready in 9.525 ms; 34,998 entities were visible at final zoom, with 4,169 rendered shapes.
+- **Evidence:** [`LARGE-CHART-ZOOM-REFRESH-20261212.json`](artifacts/LARGE-CHART-ZOOM-REFRESH-20261212.json).
+- **Boundary:** headless CPU refresh evidence only; GPU/presentation, native visual review, and Clinton corpus remain open.
