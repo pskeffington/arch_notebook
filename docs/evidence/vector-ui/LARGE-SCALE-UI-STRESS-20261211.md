@@ -74,5 +74,6 @@ These remain headless CPU measurements; they do not verify native GPU/compositor
 - `existing_chart_import_snapshots_50k_entities_and_500k_links_in_bounded_steps`: **PASS**. Existing-chart merge processed 50,000 entities and 500,000 links across 245 bounded snapshot frames; maximum chart frame 12.027 ms; snapshot plus merge 1.359 s.
 - `desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker`: **PASS**. 29,427,833-byte CSV produced 50,000 entities and 500,000 links; worker plus apply 2.186 s; maximum poll frame 9.923 ms.
 - `graphml_import_applies_100k_items_without_blocking_the_ui`: **PASS**. 5,066,856-byte GraphML produced 10,000 entities and 90,000 links over 2,463 UI frames in 6.054 s; maximum UI frame 9.495 ms.
+- `file_menu_cancels_100k_entity_1m_link_case_load`: **PASS**. Cancellation of the 455,593,839-byte case completed in 0 ms at worker stage 3; opening a replacement case succeeded with all eight entities and links loaded.
 
 All three used temporary test inputs and left no generated case files in the repository.
