@@ -34,3 +34,25 @@ All three focused opt-in tests passed. The topology frame result is a pass with 
 - Clinton mailbox PDF/database/case processing and Qwen inference were not exercised here.
 - This validates the generated 100k/1m chart workflow and does not establish semantic completeness for real correspondence.
 - Next: run the same load, analysis, and interaction checks on the retained Clinton case when its mount is available; inspect the UI natively and profile the 16.029 ms topology frame to create more margin.
+
+## Import and repeatability follow-up
+
+Additional optimized release runs on the same source commit:
+
+| Acceptance path | Result | Observed evidence |
+|---|---|---|
+| Cancel File → Open while loading 100k/1m case, then replace it | **PASS**, exit 0 | Cancellation returned in 0 ms at worker stage 3; the replacement loaded with 8 entities and 8 links. The generated source fixture was 455,593,839 bytes. |
+| GraphML import of 100k items without blocking the UI | **PASS**, exit 0 | 10,000 nodes + 90,000 edges; 5,066,856 input bytes; elapsed 5,936 ms over 2,421 UI frames; max UI frame 9.369 ms. |
+| Reject a 100k-item truncated GraphML import without changing active chart | **PASS**, exit 0 | 5,066,855 input bytes; failure returned in 211 ms over 78 UI frames; max UI frame 3.857 ms; active chart remained 5 entities / 5 links. |
+| Repeat production 100k/1m topology analysis | **PASS**, exit 0 | 100,000 reachable; 88,959 groups; 866,169 interactions; 48 sampled groups/interactions; analysis 3,980.172 ms; max complete frame 7.338 ms. Earlier run max was 16.029 ms, both below 16.7 ms. |
+
+Exact commands:
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline file_menu_cancels_100k_entity_1m_link_case_load -- --ignored --nocapture
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline graphml_import_applies_100k_items_without_blocking_the_ui -- --ignored --nocapture
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline graphml_ui_rejects_large_truncated_import_without_mutating_active_chart -- --nocapture
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline million_link_topology_analysis_runs_in_worker_and_renders_bounded_map -- --ignored --nocapture
+```
+
+The repeated topology frame spread (7.338–16.029 ms) passes but shows limited worst-case headroom. The GraphML import suite covers XML parsing/import on the synthetic fixture; it does not validate external producer interoperability. Real-corpus and native/GPU work remains open.
