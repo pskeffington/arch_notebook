@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "source_commit": "9e47703d784d21a18b847b724354a1928ecefbb1",
+  "fixture": {
+    "classification": "synthetic generated chart",
+    "entities": 100000,
+    "relationships": 1000000
+  },
+  "test": "large_chart_pointer_pan_zoom_and_selection_remain_responsive",
+  "result": "PASS",
+  "exit_code": 0,
+  "test_elapsed_seconds": 1.89,
+  "interactions_ms": {
+    "pan_press": 4.228,
+    "pan_release": 3.717,
+    "zoom": 4.182,
+    "selection_press": 3.616,
+    "selection_release": 3.356,
+    "selection_settle": 4.493,
+    "drag_update": 1.823,
+    "dragged_entity_count": 1
+  },
+  "selected_item_expansion": {
+    "neighbors": 20,
+    "elapsed_ms": 41.306,
+    "frames": 10,
+    "max_frame_ms": 2.873
+  },
+  "limitations": [
+    "Synthetic headless CPU UI test, not physical input-to-display latency",
+    "Does not measure native GPU/compositor or Clinton mailbox processing"
+  ]
+}
