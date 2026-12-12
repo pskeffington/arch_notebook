@@ -125,3 +125,30 @@ The quotient force layout now weights community-to-community attraction by the n
 ### Phase diagnosis follow-up
 
 An additional optimized-binary run with chart diagnostics enabled reported **28.569 ms** at scan frame 163. Because per-frame diagnostic file output was enabled, this is an instrumented diagnostic sample and is not comparable to the 21.956 ms acceptance run above. Its sampled phases were 21.384 ms total app update, 15.466 ms central panel, and 5.896 ms background-worker polling; the maximum is outside the 64-sample chart-diagnostic cap. In those captured first 64 frames, relationship-type batches peaked at 0.894 ms and chart-canvas submission peaked at 8.111 ms. This points away from label deduplication as the main source of the peak but does not identify the exact late-frame chart cost. The stress harness now records chart-canvas submission duration in its per-frame peak snapshot; this additional instrumentation compiles and is covered by the test-target check, but a current-source release stress rerun could not be completed because its cargo/rustc process disappeared during code generation. **Next step remains a release stress rerun with phase capture, followed by a measured repair.**
+
+## Dense chart frame-budget follow-up — 2026-12-12
+
+The repeated cold-chart stress showed the chart-canvas and ranking snapshot could overlap while filter options were scanned. Two changes address that interaction:
+
+- Relationship-type construction now pauses any pending/active large “Most Connected” ranking snapshot and worker; ranking resumes after the option cache is ready. This avoids copying the million-link relationship set for ranking while the menu is already scanning it.
+- Spatial overview marks use 32 px cells below 50,000 chart entities and 256 px cells at or above that scale. Small-count labels are suppressed below 8 entities unless a mark carries focus, mixed-community, or proxy information. Hover still reports the exact aggregate entity count and any focus/community/proxy counts. Clinton-scale inputs (2,813 entities) stay at 32 px; the 100k stress case uses the coarser overview and remains zoomable.
+
+**Current-source verification:**
+
+- Focused regressions for marker LOD/hover counts, paused ranking snapshots, and subsequent ranking completion: **PASS**.
+- `cargo check --locked --offline --tests`, `cargo fmt --all -- --check`, and `git diff --check`: **PASS**.
+- Optimized 100k-entity/1m-record/105-option relationship-filter stress, repeated twice without diagnostic file output: **PASS** at **16.147 ms** (frame 82) and **16.467 ms** (frame 191), against **16.667 ms**. Both runs prepared all 105 options in 245 bounded scan frames. The margin is small; these are headless CPU timings, not native input-to-display or GPU measurements.
+- Full optimized suite: `CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1` — **PASS**, exit 0, 220 passed, 0 failed, 19 ignored, 25.21 seconds.
+- Native visual/GPU review and the retained Clinton mailbox run remain **NOT VERIFIED**. Synthetic Clinton-scale topology fixtures pass in the suite; they are not the real corpus.
+
+## Distinct-pair edge prioritization follow-up
+
+The graph quotient now uses distinct unordered entity endpoint pairs at both layout and display-prioritization stages. Community-to-community ties are ordered by distinct pair count first, then relationship-record count, then stable community IDs. This causes a tie spanning more unique entity pairs to appear before a duplicate-heavy tie when an analyst pages through the bounded 240-interaction view. Record volume and direction remain unchanged as separate edge attributes and hover evidence. Proxy summaries continue to expose distinct neighbor entities and distinct community contacts.
+
+- **Regression:** `community_interaction_pages_rank_distinct_pairs_before_record_volume` verifies that a six-pair/12-record tie ranks ahead of a one-pair/10,000-record tie.
+- **Regression:** `dense_quotient_edges_keep_direction_and_bound_visible_interactions` continues to verify direction, record totals, pair totals, and page bounds.
+- **Graph-theory limits:** node importance is not yet a formal centrality score; proxy status means an entity contacts multiple detected communities. The partition remains undirected/unweighted greedy modularity, and distinct-pair priority currently treats all unique pairs equally without temporal, confidence, or relationship-type weighting.
+- **Validation:** `cargo fmt --all -- --check` and `git diff --check` — **PASS**. `CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline community_ -- --test-threads=1` — **PASS**, 13 passed, 0 failed, 1 ignored (10.90 s). The new distinct-pair ordering regression and existing bounded-page/direction regression also passed individually.
+- **Full debug suite:** **INCOMPLETE**, exit 130 after the test process disappeared without a final summary while at `connections_overview_virtualizes_pairs_and_opens_pair_records`. It had started 240 tests; do not count this as a full-suite pass or assertion failure.
+- **Release relationship-filter stress:** **INCOMPLETE**, exit 130 after cargo/rustc disappeared during compilation with no test output. The exact command was `ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE=/tmp/arch-notebook-menu-100k-1m-105types.case.json CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline benchmark_dense_relationship_filter_opening_latency -- --ignored --nocapture`.
+- **Current-source overall:** graph-ordering semantics are verified by focused tests; full-suite and million-record timing acceptance remain open. A preceding candidate run recorded 22.982 ms against 16.667 ms, so the latest change does not erase that failure evidence.

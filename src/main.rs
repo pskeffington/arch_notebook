@@ -60,6 +60,10 @@ static APP_UPDATE_PHASE_SAMPLE: Mutex<Option<AppUpdatePhaseSample>> = Mutex::new
 struct AppUpdatePhaseSample {
     early_worker_poll_ns: u128,
     background_worker_poll_ns: u128,
+    community_layout_poll_ns: u128,
+    community_analysis_poll_ns: u128,
+    path_analysis_poll_ns: u128,
+    external_case_update_poll_ns: u128,
     state_prepare_ns: u128,
     chart_state_snapshot_ns: u128,
     chart_canvas_panel_ns: u128,
@@ -1002,6 +1006,22 @@ struct CommunityInteraction {
     link_indices: Vec<usize>,
 }
 
+fn community_interaction_topology_order(
+    first: &CommunityInteraction,
+    second: &CommunityInteraction,
+) -> std::cmp::Ordering {
+    second
+        .distinct_endpoint_pair_count
+        .cmp(&first.distinct_endpoint_pair_count)
+        .then_with(|| {
+            second
+                .relationship_record_count
+                .cmp(&first.relationship_record_count)
+        })
+        .then_with(|| first.first_community.cmp(&second.first_community))
+        .then_with(|| first.second_community.cmp(&second.second_community))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MostConnectedRankingEntry {
     entity_id: Uuid,
@@ -1105,6 +1125,7 @@ struct ChartRelationshipTypeBuildState {
     link_types: Vec<String>,
     seen_link_type_hashes: HashMap<u64, Vec<usize>>,
     accumulated_work: Duration,
+    defer_next_batch: bool,
 }
 
 fn push_unique_ascii_case_insensitive(
@@ -8439,6 +8460,7 @@ impl App {
                 link_types,
                 seen_link_type_hashes,
                 accumulated_work: Duration::ZERO,
+                defer_next_batch: false,
             });
         }
 
@@ -9698,6 +9720,33 @@ impl App {
             .filter(|cache| cache.key == key)
         {
             return (cache.clone(), false);
+        }
+
+        let relationship_types_are_building = self
+            .chart_relationship_type_build
+            .as_ref()
+            .is_some_and(|build| {
+                (build.chart_id, build.graph_revision, build.active_template)
+                    == (
+                        self.case.active_chart_id,
+                        self.most_connected_graph_revision,
+                        self.case.active_chart_template,
+                    )
+            });
+        if relationship_types_are_building {
+            if let Some(worker) = self.most_connected_analysis_worker.take() {
+                worker.cancel.store(true, Ordering::Release);
+            }
+            self.most_connected_analysis_snapshot = None;
+            context.request_repaint_after(Duration::from_millis(16));
+            return (
+                MostConnectedAnalysisCache {
+                    key,
+                    relationship_types,
+                    ranking: Arc::new(Vec::new()),
+                },
+                true,
+            );
         }
 
         let completed = self
@@ -21303,13 +21352,11 @@ fn detected_community_analysis_snapshot(
             interaction
         })
         .collect();
-    interactions.sort_by(|first, second| {
-        second
-            .relationship_record_count
-            .cmp(&first.relationship_record_count)
-            .then_with(|| first.first_community.cmp(&second.first_community))
-            .then_with(|| first.second_community.cmp(&second.second_community))
-    });
+    // Dense graph pages should retain structurally broad ties first. Record
+    // multiplicity remains available for edge styling and evidence, but many
+    // duplicate records for one entity pair must not outrank a tie supported
+    // by more distinct entity pairs.
+    interactions.sort_by(community_interaction_topology_order);
     let mut proxies: Vec<CommunityProxy> = communities_by_entity
         .into_iter()
         .filter_map(|(entity_id, communities)| {
@@ -25368,6 +25415,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let update_started = Instant::now();
         let mut update_phase_started = Instant::now();
+        let mut relationship_type_scan_batch_ran = false;
         #[cfg(test)]
         let mut measured_phases = AppUpdatePhaseSample::default();
         #[cfg(test)]
@@ -25426,19 +25474,47 @@ impl eframe::App for App {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
         } else if self.chart_relationship_type_build.is_some() {
-            let _ = self.chart_relationship_types_step(CHART_RELATIONSHIP_TYPE_BATCH_SIZE);
+            let defer_scan = self
+                .chart_relationship_type_build
+                .as_mut()
+                .is_some_and(|build| std::mem::take(&mut build.defer_next_batch));
+            if !defer_scan {
+                let _ = self.chart_relationship_types_step(CHART_RELATIONSHIP_TYPE_BATCH_SIZE);
+                relationship_type_scan_batch_ran = true;
+            }
             if self.chart_relationship_type_build.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
         }
         let worker_polling_elapsed = update_phase_started.elapsed();
         update_phase_started = Instant::now();
+        #[cfg(test)]
+        let poll_phase_started = Instant::now();
         self.poll_community_layout_worker(ctx);
+        #[cfg(test)]
+        {
+            measured_phases.community_layout_poll_ns = poll_phase_started.elapsed().as_nanos();
+        }
+        #[cfg(test)]
+        let poll_phase_started = Instant::now();
         self.poll_community_analysis_worker(ctx);
+        #[cfg(test)]
+        {
+            measured_phases.community_analysis_poll_ns = poll_phase_started.elapsed().as_nanos();
+        }
+        #[cfg(test)]
+        let poll_phase_started = Instant::now();
         self.poll_path_analysis_worker(ctx);
+        #[cfg(test)]
+        {
+            measured_phases.path_analysis_poll_ns = poll_phase_started.elapsed().as_nanos();
+        }
+        #[cfg(test)]
+        let poll_phase_started = Instant::now();
         self.poll_external_case_update();
         #[cfg(test)]
         {
+            measured_phases.external_case_update_poll_ns = poll_phase_started.elapsed().as_nanos();
             measured_phases.background_worker_poll_ns = measured_phase_started.elapsed().as_nanos();
             measured_phase_started = Instant::now();
         }
@@ -32531,6 +32607,7 @@ impl eframe::App for App {
                         }
                         let mut clicked_community_members = None;
                         let mut clicked_graph_cluster = None;
+                        let mut nearest_dense_marker_hover: Option<(f32, String)> = None;
                         if topology_quotient_mode {
                             let pointer = response.hover_pos();
                             let mut nearest_hover: Option<(f32, String)> = None;
@@ -33033,6 +33110,21 @@ impl eframe::App for App {
                                     };
                                     let radius = (1.35 + (marker.entity_count as f32).sqrt() * 0.55)
                                         .clamp(1.35, 6.0);
+                                    if let Some(pointer) = response.hover_pos()
+                                        && let Some(tooltip) =
+                                            dense_entity_marker_hover_text(marker)
+                                    {
+                                        let distance = pointer.distance_sq(c);
+                                        let hit_radius = (radius + 5.0).max(8.0);
+                                        if distance <= hit_radius * hit_radius
+                                            && nearest_dense_marker_hover
+                                                .as_ref()
+                                                .is_none_or(|(nearest, _)| distance < *nearest)
+                                        {
+                                            nearest_dense_marker_hover =
+                                                Some((distance, tooltip));
+                                        }
+                                    }
                                     let marker_color = if large_focus_group_overview {
                                         if marker.focused_entity_count > 0 {
                                             egui::Color32::from_rgb(161, 132, 218)
@@ -33226,6 +33318,9 @@ impl eframe::App for App {
                                     p.text(r.right_bottom() + egui::vec2(-7.0, -5.0) * self.chart_zoom, egui::Align2::RIGHT_BOTTOM, truncate_chart_label(date, 18), egui::FontId::proportional(8.0 * self.chart_zoom), muted);
                                 }
                             }
+                        }
+                        if let Some((_, tooltip)) = nearest_dense_marker_hover {
+                            response = response.on_hover_text(tooltip);
                         }
                         if topology_quotient_mode {
                             for node in &community_graph_overview.nodes {
@@ -35220,11 +35315,14 @@ impl eframe::App for App {
                         let degrees = Arc::clone(&ranking_summary.ranking);
                         let mut requested_contact_map = None;
                         if degrees.is_empty() {
-                            ui.label(egui::RichText::new(if ranking_pending {
+                            let ranking_status = if self.chart_relationship_type_build.is_some() {
+                                "Preparing relationship types before ranking…"
+                            } else if ranking_pending {
                                 "Calculating top connected entities…"
                             } else {
                                 "No connected entities match this measure and relationship type."
-                            })
+                            };
+                            ui.label(egui::RichText::new(ranking_status)
                             .small()
                             .color(muted));
                         }
@@ -39135,6 +39233,10 @@ impl eframe::App for App {
         // so result work is not combined with a cold dense-chart render.
         let topology_poll_started = Instant::now();
         self.poll_proximity_analysis_worker(ctx);
+        if let Some(build) = self.chart_relationship_type_build.as_mut() {
+            build.defer_next_batch = relationship_type_scan_batch_ran
+                && update_started.elapsed() >= Duration::from_millis(10);
+        }
         #[cfg(test)]
         {
             measured_phases.topology_poll_ns = topology_poll_started.elapsed().as_nanos();
@@ -39377,7 +39479,10 @@ const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
 const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
 const DENSE_CHART_GROUP_OVERVIEW_LIMIT: usize = 500;
 const DENSE_ENTITY_MARKER_CELL_SIZE: f32 = 32.0;
+const DENSE_ENTITY_MARKER_LARGE_CASE_THRESHOLD: usize = 50_000;
+const DENSE_ENTITY_MARKER_LARGE_CELL_SIZE: f32 = 256.0;
 const DENSE_ENTITY_COMMUNITY_MARKERS_PER_CELL: usize = 4;
+const DENSE_ENTITY_COUNT_LABEL_THRESHOLD: usize = 8;
 const DENSE_CHART_COMMUNITY_EDGE_LIMIT: usize = 240;
 
 fn chart_should_condense_focused_group(
@@ -39585,10 +39690,26 @@ fn dense_community_marker_color(community_id: usize) -> egui::Color32 {
 }
 
 fn dense_entity_marker_needs_annotation(marker: &DenseEntityMarker) -> bool {
-    marker.entity_count > 1
+    marker.entity_count >= DENSE_ENTITY_COUNT_LABEL_THRESHOLD
         || marker.focused_entity_count > 0
         || marker.community_count > 1
         || marker.proxy_count > 0
+}
+
+fn dense_entity_marker_hover_text(marker: &DenseEntityMarker) -> Option<String> {
+    (marker.entity_count > 1).then(|| {
+        let mut details = format!("{} entities in this overview mark", marker.entity_count);
+        if marker.focused_entity_count > 0 {
+            details.push_str(&format!(" · {} focused", marker.focused_entity_count));
+        }
+        if marker.community_count > 1 {
+            details.push_str(&format!(" · {} communities", marker.community_count));
+        }
+        if marker.proxy_count > 0 {
+            details.push_str(&format!(" · {} proxy entities", marker.proxy_count));
+        }
+        details
+    })
 }
 
 fn chart_dense_entity_overview(
@@ -39626,6 +39747,7 @@ fn chart_dense_entity_overview_from_positions(
     proxy_entity_ids: Option<&HashSet<Uuid>>,
     cross_community_relationship_count: usize,
 ) -> DenseEntityOverview {
+    let marker_cell_size = dense_entity_marker_cell_size(positions.len());
     let mut cells =
         HashMap::<(i32, i32), HashMap<Option<usize>, (usize, DenseEntityMarker)>>::new();
     let mut markers = HashMap::new();
@@ -39673,8 +39795,8 @@ fn chart_dense_entity_overview_from_positions(
             continue;
         }
         let cell = (
-            (position.x / DENSE_ENTITY_MARKER_CELL_SIZE).floor() as i32,
-            (position.y / DENSE_ENTITY_MARKER_CELL_SIZE).floor() as i32,
+            (position.x / marker_cell_size).floor() as i32,
+            (position.y / marker_cell_size).floor() as i32,
         );
         cells
             .entry(cell)
@@ -39739,6 +39861,14 @@ fn chart_dense_entity_overview_from_positions(
         cross_community_relationship_count,
         proxy_entity_count: visible_proxy_entity_ids.len(),
         community_centers,
+    }
+}
+
+fn dense_entity_marker_cell_size(chart_entity_count: usize) -> f32 {
+    if chart_entity_count >= DENSE_ENTITY_MARKER_LARGE_CASE_THRESHOLD {
+        DENSE_ENTITY_MARKER_LARGE_CELL_SIZE
+    } else {
+        DENSE_ENTITY_MARKER_CELL_SIZE
     }
 }
 
@@ -62153,6 +62283,39 @@ mod tests {
     }
 
     #[test]
+    fn most_connected_snapshot_pauses_while_dense_filter_options_build() {
+        let mut case = super::demo_case();
+        let first_link = case.links[0].clone();
+        case.links = vec![first_link; 70_000];
+        let mut app = App::automation_context(case, "/tmp/most-connected-filter-pause.case.json");
+        app.page = super::WorkspacePage::Chart;
+        let context = egui::Context::default();
+
+        let (_, pending) = app.most_connected_analysis_for_ui(&context);
+        assert!(pending);
+        assert!(app.most_connected_analysis_snapshot.is_some());
+
+        assert!(app.chart_relationship_types_step(0).is_none());
+        let (_, pending) = app.most_connected_analysis_for_ui(&context);
+
+        assert!(pending);
+        assert!(app.chart_relationship_type_build.is_some());
+        assert!(
+            app.most_connected_analysis_snapshot.is_none(),
+            "ranking snapshot should pause instead of competing with filter option scanning"
+        );
+        assert!(app.most_connected_analysis_worker.is_none());
+
+        let mut frame = eframe::Frame::_new_kittest();
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        assert!(
+            find_headless_text_point(&shapes, "Preparing relationship types before ranking…")
+                .is_some(),
+            "the UI explains why ranking is waiting"
+        );
+    }
+
+    #[test]
     #[ignore = "opt-in 400k-link relationship filter opening latency stress; set ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE"]
     fn benchmark_dense_relationship_filter_opening_latency() {
         let path = std::env::var("ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE")
@@ -62257,6 +62420,10 @@ mod tests {
                     "total_ms": app_phases.total_ns as f64 / 1_000_000.0,
                     "worker_polling_ms": app_phases.early_worker_poll_ns as f64 / 1_000_000.0,
                     "background_worker_poll_ms": app_phases.background_worker_poll_ns as f64 / 1_000_000.0,
+                    "community_layout_poll_ms": app_phases.community_layout_poll_ns as f64 / 1_000_000.0,
+                    "community_analysis_poll_ms": app_phases.community_analysis_poll_ns as f64 / 1_000_000.0,
+                    "path_analysis_poll_ms": app_phases.path_analysis_poll_ns as f64 / 1_000_000.0,
+                    "external_case_update_poll_ms": app_phases.external_case_update_poll_ns as f64 / 1_000_000.0,
                     "state_prepare_ms": app_phases.state_prepare_ns as f64 / 1_000_000.0,
                     "chart_state_snapshot_ms": app_phases.chart_state_snapshot_ns as f64 / 1_000_000.0,
                     "chart_canvas_panel_ms": app_phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
@@ -64721,6 +64888,12 @@ mod tests {
         assert!(super::chart_should_condense_visible_entities(
             super::DENSE_CHART_GROUP_OVERVIEW_LIMIT + 1
         ));
+        assert_eq!(super::dense_entity_marker_cell_size(2_813), 32.0);
+        assert_eq!(
+            super::dense_entity_marker_cell_size(100_000),
+            256.0,
+            "very large charts use a coarser overview mark budget"
+        );
     }
 
     #[test]
@@ -64823,7 +64996,7 @@ mod tests {
     }
 
     #[test]
-    fn dense_community_singletons_skip_redundant_count_labels() {
+    fn dense_overview_limits_small_count_labels_and_keeps_exact_hover_counts() {
         let singleton = super::DenseEntityMarker {
             entity_count: 1,
             community_id: Some(3),
@@ -64831,12 +65004,31 @@ mod tests {
             ..Default::default()
         };
         assert!(!super::dense_entity_marker_needs_annotation(&singleton));
+        assert!(super::dense_entity_marker_hover_text(&singleton).is_none());
+        let small_aggregate = super::DenseEntityMarker {
+            entity_count: 4,
+            community_id: Some(3),
+            community_count: 1,
+            ..Default::default()
+        };
+        assert!(!super::dense_entity_marker_needs_annotation(
+            &small_aggregate
+        ));
+        assert_eq!(
+            super::dense_entity_marker_hover_text(&small_aggregate).as_deref(),
+            Some("4 entities in this overview mark")
+        );
+        assert!(super::dense_entity_marker_needs_annotation(
+            &super::DenseEntityMarker {
+                entity_count: super::DENSE_ENTITY_COUNT_LABEL_THRESHOLD,
+                ..small_aggregate
+            }
+        ));
         assert!(super::dense_entity_marker_needs_annotation(
             &super::DenseEntityMarker {
                 entity_count: 4,
-                community_id: Some(3),
-                community_count: 1,
-                ..Default::default()
+                community_count: 2,
+                ..small_aggregate
             }
         ));
         assert!(super::dense_entity_marker_needs_annotation(
@@ -64848,6 +65040,17 @@ mod tests {
                 ..Default::default()
             }
         ));
+        let proxy_cluster = super::DenseEntityMarker {
+            entity_count: 4,
+            community_count: 2,
+            proxy_count: 2,
+            focused_entity_count: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::dense_entity_marker_hover_text(&proxy_cluster).as_deref(),
+            Some("4 entities in this overview mark · 1 focused · 2 communities · 2 proxy entities")
+        );
     }
 
     #[test]
@@ -64894,6 +65097,33 @@ mod tests {
         assert_eq!(later_page.len(), 61);
         assert_eq!(later_page[0].relationship_record_count, 61);
         assert_eq!(later_page.last().unwrap().relationship_record_count, 1);
+    }
+
+    #[test]
+    fn community_interaction_pages_rank_distinct_pairs_before_record_volume() {
+        let single_pair_with_many_records = super::CommunityInteraction {
+            first_community: 0,
+            second_community: 1,
+            relationship_record_count: 10_000,
+            distinct_endpoint_pair_count: 1,
+            ..Default::default()
+        };
+        let broader_tie = super::CommunityInteraction {
+            first_community: 0,
+            second_community: 2,
+            relationship_record_count: 12,
+            distinct_endpoint_pair_count: 6,
+            ..Default::default()
+        };
+        let mut interactions = vec![single_pair_with_many_records, broader_tie];
+
+        interactions.sort_by(super::community_interaction_topology_order);
+
+        assert_eq!(interactions[0].second_community, 2);
+        assert_eq!(interactions[0].distinct_endpoint_pair_count, 6);
+        assert_eq!(interactions[0].relationship_record_count, 12);
+        assert_eq!(interactions[1].distinct_endpoint_pair_count, 1);
+        assert_eq!(interactions[1].relationship_record_count, 10_000);
     }
 
     #[test]
