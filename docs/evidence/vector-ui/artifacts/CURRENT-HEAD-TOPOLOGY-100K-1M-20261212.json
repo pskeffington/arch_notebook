@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "source_commit": "ab296d822ca5ae2ff6fc3b0afe9e52c931700ab4",
+  "fixture": {
+    "classification": "synthetic generated topology",
+    "entities": 100000,
+    "relationship_records": 1000000
+  },
+  "test": "million_link_topology_analysis_runs_in_worker_and_renders_bounded_map",
+  "result": "PASS",
+  "exit_code": 0,
+  "test_elapsed_seconds": 7.19,
+  "proximity_analysis_elapsed_ms": 4523.847,
+  "worker_launch_frame_ms": 0.040,
+  "topology_poll_max_ms": 4.474,
+  "complete_update_plus_tessellation_frame_max_ms": 7.519970,
+  "frame_budget_ms": 16.667,
+  "analysis": {
+    "reachable_entities": 100000,
+    "groups": 88959,
+    "interactions": 866169,
+    "proxies": 100000,
+    "displayed_group_sample": 48,
+    "displayed_interaction_sample": 48
+  },
+  "command": "CARGO_TARGET_DIR=/tmp/arch-notebook-target CARGO_PROFILE_TEST_LTO=false CARGO_PROFILE_TEST_CODEGEN_UNITS=64 CARGO_BUILD_JOBS=1 cargo test --release --locked --offline million_link_topology_analysis_runs_in_worker_and_renders_bounded_map -- --ignored --nocapture --test-threads=1",
+  "limitations": [
+    "Synthetic headless CPU evidence; native GPU/compositor/presentation and physical input are not measured",
+    "Does not use the Clinton mailbox corpus and does not measure extraction or Qwen performance"
+  ]
+}
