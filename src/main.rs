@@ -67,6 +67,7 @@ struct AppUpdatePhaseSample {
     external_case_update_poll_ns: u128,
     state_prepare_ns: u128,
     chart_state_snapshot_ns: u128,
+    chart_tab_toolbar_ns: u128,
     chart_left_panel_ns: u128,
     chart_analysis_panel_ns: u128,
     chart_prepare_ns: u128,
@@ -27397,6 +27398,8 @@ impl eframe::App for App {
                     });
                 });
                 let mut requested_chart = None;
+                #[cfg(test)]
+                let chart_tab_toolbar_started = Instant::now();
                 let mut requested_chart_delete = None;
                 let mut duplicate_chart_request = None;
                 let mut create_chart_request = None;
@@ -27527,6 +27530,11 @@ impl eframe::App for App {
                     self.create_chart(copy_selection);
                 }
                 ui.separator();
+                #[cfg(test)]
+                {
+                    measured_phases.chart_tab_toolbar_ns =
+                        chart_tab_toolbar_started.elapsed().as_nanos();
+                }
                 let avail=ui.available_size();
                 ui.horizontal(|ui| {
                     let left: f32 = 190.0;
@@ -62482,6 +62490,7 @@ mod tests {
                     "chart_scene_setup_ms": app_phases.chart_scene_setup_ns as f64 / 1_000_000.0,
                     "chart_dense_overview_ms": app_phases.chart_dense_overview_ns as f64 / 1_000_000.0,
                     "chart_state_snapshot_ms": app_phases.chart_state_snapshot_ns as f64 / 1_000_000.0,
+                    "chart_tab_toolbar_ms": app_phases.chart_tab_toolbar_ns as f64 / 1_000_000.0,
                     "chart_left_panel_ms": app_phases.chart_left_panel_ns as f64 / 1_000_000.0,
                     "chart_analysis_panel_ms": app_phases.chart_analysis_panel_ns as f64 / 1_000_000.0,
                     "chart_canvas_panel_ms": app_phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
