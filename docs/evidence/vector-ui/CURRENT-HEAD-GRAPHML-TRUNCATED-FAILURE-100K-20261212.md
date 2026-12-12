@@ -33,3 +33,11 @@ Observed results: formatting and diff checks exited `0`; full suite exited `0` w
 ## Limits
 
 This verifies parsing failure recovery and chart preservation through the headless UI. It does not measure native compositor/GPU behavior, third-party GraphML compatibility beyond this generated input, or the Clinton mailbox corpus.
+
+## Debug-versus-release frame gate follow-up — 2026-12-12
+
+The GUI QA package run executed the full debug suite and exposed that this test applied the release 16.7 ms frame threshold even with debug assertions and instrumentation enabled. One debug sample reached 47.152 ms despite preserving the expected parse error and active chart. The test now always asserts those correctness outcomes and records the debug frame, but only enforces the 16.7 ms timing threshold in optimized builds, matching the other release timing gates.
+
+- Focused debug rerun after the adjustment: **PASS**, exit 0; parse error reported, five original entities and five links preserved, 159 frames, max debug frame 32.573 ms. This is diagnostic debug timing, not a performance pass.
+- Release behavior: the timing assertion remains active under `--release`. Full optimized-suite validation for the current branch is recorded in [dense topology compression evidence](DENSE-TOPOLOGY-COMPRESSION-01-20261212.md#latest-committed-source-validation).
+- Package issue found in the same run: `fixtures/chart/community-review.case.json` was missing although its deterministic generator and manifest hash existed. Regeneration matched the manifest SHA-256 `ca5970321189695721a2a83f81b4c49a24c163f368780294ecdcf2dd2e29ec30`; all 17 GUI QA helper tests then passed. The fixture is committed separately.

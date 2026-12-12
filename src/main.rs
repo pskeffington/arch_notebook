@@ -75259,11 +75259,13 @@ mod tests {
         assert_eq!(app.case.active_chart_id, original_chart_id);
         assert_eq!(app.case.entities.len(), original_entity_count);
         assert_eq!(app.case.links.len(), original_link_count);
-        assert!(
-            max_ui_frame_ns < 16_700_000,
-            "failed GraphML import UI frame took {} ns",
-            max_ui_frame_ns
-        );
+        if !cfg!(debug_assertions) {
+            assert!(
+                max_ui_frame_ns < 16_700_000,
+                "failed GraphML import UI frame took {} ns",
+                max_ui_frame_ns
+            );
+        }
         eprintln!(
             "GRAPHML_UI_TRUNCATED_100K input_bytes={input_bytes} preserved_entities={} preserved_links={} elapsed_ms={} ui_frames={ui_frames} max_ui_frame_ms={:.3} error={}",
             app.case.entities.len(),
