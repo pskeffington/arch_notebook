@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "source_commit": "a29eb50d0990e9abe1fe35e7d61bb0318da2d34e",
+  "fixture": {
+    "classification": "synthetic CSV generated and removed by the test",
+    "bytes": 29427833,
+    "entity_rows": 50000,
+    "relationship_rows": 500000,
+    "total_rows": 550000
+  },
+  "test": "desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker",
+  "result": "PASS",
+  "exit_code": 0,
+  "worker_plus_ui_apply_ms": 2665,
+  "max_progress_rows": 550000,
+  "max_ui_poll_frame_ms": 9.215,
+  "frame_budget_ms": 16.667,
+  "command": "CARGO_TARGET_DIR=/tmp/arch-notebook-target CARGO_PROFILE_TEST_LTO=false CARGO_PROFILE_TEST_CODEGEN_UNITS=64 CARGO_BUILD_JOBS=1 cargo test --release --locked --offline desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker -- --ignored --nocapture --test-threads=1",
+  "limits": [
+    "Synthetic input, not a retained real corpus",
+    "Does not validate IBM import compatibility",
+    "Native GPU/compositor and input-to-display latency are not measured"
+  ]
+}
