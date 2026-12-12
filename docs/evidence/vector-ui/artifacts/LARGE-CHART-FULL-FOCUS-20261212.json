@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "source_commit": "d35c660e89990b045ba68994a78998f69fc0033d",
+  "fixture": {
+    "kind": "generated synthetic 100k entity / 1m link",
+    "sha256": "e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97",
+    "entities": 100000,
+    "relationship_records": 1000000
+  },
+  "command": "ARCH_NOTEBOOK_CHART_RENDER_BENCH_ITERATIONS=20 ARCH_NOTEBOOK_CHART_RENDER_BENCH_WARMUPS=5 ARCH_NOTEBOOK_CHART_RENDER_BENCH_SHOW_ALL_LABELS=1 ARCH_NOTEBOOK_CHART_RENDER_BENCH_SHOW_TIMELINE=1 ARCH_NOTEBOOK_CHART_RENDER_BENCH_FOCUS_MODE=all-entities-group ARCH_NOTEBOOK_CHART_RENDER_BENCH_DATASET_LABEL=synthetic-100k-1m-full-focus-high-detail CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline benchmark_headless_chart_ui_and_tessellation_cpu -- --ignored --nocapture",
+  "result": "PASS; test exit 0",
+  "viewport_points": [1440, 900],
+  "zoom": 2.0,
+  "focus_mode": "all-entities-group",
+  "focused_entities": 100000,
+  "show_all_relationship_labels": true,
+  "timeline_visible": true,
+  "visible_route_candidates": 96,
+  "clipped_shapes": 4676,
+  "mesh_vertices": 88313,
+  "mesh_indices": 291114,
+  "variants": [
+    {
+      "route_culling_enabled": true,
+      "first_frame_update_ms": 9.624,
+      "warm_update_ms": {
+        "samples": 20,
+        "median": 4.633,
+        "p95": 5.018,
+        "max": 5.446
+      },
+      "tessellation_ms": {
+        "samples": 20,
+        "median": 1.695,
+        "p95": 2.481,
+        "max": 2.547
+      }
+    },
+    {
+      "route_culling_enabled": false,
+      "first_frame_update_ms": 12.595,
+      "warm_update_ms": {
+        "samples": 20,
+        "median": 4.569,
+        "p95": 5.404,
+        "max": 5.631
+      },
+      "tessellation_ms": {
+        "samples": 20,
+        "median": 1.692,
+        "p95": 2.156,
+        "max": 2.508
+      }
+    }
+  ],
+  "scope": "Headless CPU only. This fixture does not contain detected community quotient state. Measures source-chart rendering while the full 100k entity group is focused, all labels are enabled, and the timeline is visible; excludes GPU/compositor presentation and native display behavior."
+}

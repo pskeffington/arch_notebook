@@ -97,3 +97,10 @@ A current-source release stress repeat with `ARCH_NOTEBOOK_CHART_DIAGNOSTICS` en
 - **Observed:** 96 visible route candidates, 4,004 clipped shapes, 87,417 mesh vertices. Culling-enabled max first-frame update was 10.138 ms, warmed update median/p95/max 3.476/3.785/4.125 ms, and tessellation median/p95/max 1.117/1.336/1.494 ms. Culling-disabled control max first-frame update was 12.296 ms, warmed update max 4.381 ms, tessellation max 1.373 ms. No speedup claim is made from these results; this run tests bounded all-label behavior alongside the timeline.
 - **Evidence:** [`LARGE-CHART-HIGH-DETAIL-20261212.json`](artifacts/LARGE-CHART-HIGH-DETAIL-20261212.json), fixture SHA-256 `e5a0b8f51a96d3ba83f82a68373ef75991d6417c9d7d09d66e1e03a7bb63ba97`.
 - **Boundary:** this is the dense source-chart detail path without detected quotient graph state, headless CPU timing only. It does not replace topology-view, native visual, or real-corpus acceptance.
+
+## Full-chart focus with high detail
+
+- **Result:** **PASS**, exit 0 — `benchmark_headless_chart_ui_and_tessellation_cpu` with the entire 100,000-entity group focused, all relationship labels enabled, timeline visible, at 2× zoom.
+- **Observed:** 96 visible route candidates, 4,676 clipped shapes, and 88,313 mesh vertices. With route culling, first-frame update was 9.624 ms; over 20 warm samples update median/p95/max was 4.633/5.018/5.446 ms, and tessellation median/p95/max was 1.695/2.481/2.547 ms. The no-culling control first frame was 12.595 ms, with 5.631 ms max warm update and 2.508 ms max tessellation. No culling speedup is inferred from this run.
+- **Evidence:** [`LARGE-CHART-FULL-FOCUS-20261212.json`](artifacts/LARGE-CHART-FULL-FOCUS-20261212.json), using the same generated fixture digest as the high-detail test.
+- **Boundary:** headless CPU source-chart detail path without detected quotient graph state; no GPU, compositor, visual quality, or Clinton-corpus claim.
