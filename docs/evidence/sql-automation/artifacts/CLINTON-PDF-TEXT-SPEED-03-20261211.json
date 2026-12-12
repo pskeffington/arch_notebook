@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "result": "PASS",
+  "suite": "clinton_doj_oig_pdf_text_extraction_speed_run_03",
+  "input": {
+    "filename": "clinton-email-server-doj-oig-2018.pdf",
+    "classification": "2018 DOJ OIG investigative report; not the Clinton mailbox export",
+    "bytes": 8681862,
+    "sha256": "b8a52e6077e1a31b28890b3e73a575c7c28e4eba1276c657c13d324bfa414501",
+    "pdf_pages": 568
+  },
+  "operation": "pdftotext -layout -enc UTF-8 INPUT.pdf /dev/null",
+  "tool": "Poppler pdftotext 26.11.0",
+  "timing_method": "Python time.perf_counter_ns around subprocess.run; elapsed time includes process startup",
+  "runs": [
+    {
+      "run": 1,
+      "exit_code": 0,
+      "elapsed_ms": 1448.619,
+      "stderr_bytes": 0
+    },
+    {
+      "run": 2,
+      "exit_code": 0,
+      "elapsed_ms": 1482.228,
+      "stderr_bytes": 0
+    },
+    {
+      "run": 3,
+      "exit_code": 0,
+      "elapsed_ms": 1609.325,
+      "stderr_bytes": 0
+    },
+    {
+      "run": 4,
+      "exit_code": 0,
+      "elapsed_ms": 1310.582,
+      "stderr_bytes": 0
+    },
+    {
+      "run": 5,
+      "exit_code": 0,
+      "elapsed_ms": 1476.99,
+      "stderr_bytes": 0
+    }
+  ],
+  "elapsed_ms_min": 1310.582,
+  "elapsed_ms_median": 1476.99,
+  "elapsed_ms_max": 1609.325,
+  "mailbox_case_speed_test": "BLOCKED: the 7,000-email mailbox export/case file is not present in mounted inputs",
+  "limitations": [
+    "Measures PDF text-layer extraction only, not notebook import, topology, OCR, TRANS, Qwen, GPU, or analyst review",
+    "Repeated runs include process startup and may be affected by filesystem cache",
+    "The PDF is investigative context, not the source mailbox"
+  ]
+}
