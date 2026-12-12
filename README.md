@@ -8,6 +8,8 @@
 
 **Current-head CSV desktop import at 50k/500k (2026-12-12):** the 29.4 MB generated CSV imported through the UI in 2.665 s, progress reached all 550k rows, and the maximum UI poll frame was 9.215 ms. Synthetic headless CPU evidence; external format interoperability is not established. See [CSV import evidence](docs/evidence/vector-ui/CURRENT-HEAD-CSV-IMPORT-50K-500K-20261212.md).
 
+**Current-head zoom refresh at 100k/1m (2026-12-12):** 20 zoom steps peaked at 6.351 ms per update; latest geometry was ready in 9.954 ms at zoom 3.0 with 34,998 entities in view. Synthetic headless CPU evidence; see [zoom refresh report](docs/evidence/vector-ui/CURRENT-HEAD-ZOOM-REFRESH-100K-1M-20261212.md).
+
 **Current-head existing-chart merge at 50k/500k (2026-12-12):** immutable import snapshot completed in 245 bounded frames, with 10.564 ms maximum frame; the merge completed in 1.343 s and preserved the existing graph while adding one relationship. Synthetic headless CPU evidence; see [merge snapshot report](docs/evidence/vector-ui/CURRENT-HEAD-MERGE-50K-500K-20261212.md).
 
 **Current-head pointer interaction at 100k/1m (2026-12-12):** pan/zoom/selection action frames measured 3.356–4.493 ms, one-entity drag 1.823 ms, and expansion of 20 neighbors took 41.306 ms over 10 frames (2.873 ms max frame). Synthetic headless CPU evidence; see [pointer stress report](docs/evidence/vector-ui/CURRENT-HEAD-POINTER-100K-1M-20261212.md).

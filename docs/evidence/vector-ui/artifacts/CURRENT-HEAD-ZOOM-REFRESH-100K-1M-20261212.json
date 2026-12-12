@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "source_commit": "fbfce9c2841a29a05e0d2aabece60e849a356655",
+  "fixture": {
+    "classification": "synthetic generated chart",
+    "entities": 100000,
+    "relationships": 1000000
+  },
+  "test": "large_chart_zoom_refresh_frames_remain_responsive",
+  "result": "PASS",
+  "exit_code": 0,
+  "test_elapsed_seconds": 1.74,
+  "zoom_steps": 20,
+  "final_zoom": 3.0,
+  "zoom_update_frames_ms": {
+    "min": 2.247919,
+    "median": 4.128313,
+    "mean": 4.060756,
+    "p95": 6.023413,
+    "max": 6.350740,
+    "samples": 20
+  },
+  "latest_geometry_ready_ms": 9.954,
+  "visible_entities": 34998,
+  "total_entities": 100000,
+  "rendered_shapes": 4174,
+  "limits": [
+    "Synthetic headless CPU UI evidence",
+    "Native GPU/compositor presentation and physical input are not measured",
+    "Does not measure Clinton mailbox processing"
+  ]
+}
