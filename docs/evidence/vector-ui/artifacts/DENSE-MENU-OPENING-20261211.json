@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "fixture": {
+    "classification": "fictional synthetic stress case; excluded from Git",
+    "entities": 40000,
+    "relationships": 400000,
+    "distinct_relationship_types": 100
+  },
+  "baseline": {
+    "relationship_filter_activation_frame_ms": 45.541,
+    "relationship_filter_cache_build_ms": 40.275,
+    "link_creation_activation_frame_ms": 67.947
+  },
+  "post_fix_app_update_only": {
+    "preparation_frames": 98,
+    "relationship_type_options": 105,
+    "relationship_filter_max_frame_ms": 4.441,
+    "link_creation_entity_options": 40000,
+    "link_creation_relationship_type_options": 105,
+    "link_creation_max_frame_ms": 14.415,
+    "frame_budget_ms": 16.667,
+    "preparation_indicator_seen": true,
+    "result": "PASS"
+  },
+  "previous_full_release_suite": {
+    "passed": 207,
+    "failed": 0,
+    "ignored": 16,
+    "result": "PASS"
+  },
+  "current_combined_app_update_and_egui_tessellation_run": {
+    "result": "BLOCKED",
+    "reason": "optimized stress-test command did not return an exit status; no Cargo/rustc process remained active",
+    "test_target_check_exit_code": 0
+  },
+  "limits": [
+    "App::update-only historical measurements do not include egui tessellation",
+    "Headless CPU measurements do not establish native GPU/compositor performance",
+    "Synthetic fixture measurements are not Clinton mailbox processing results"
+  ]
+}

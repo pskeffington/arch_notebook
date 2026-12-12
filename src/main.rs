@@ -1078,6 +1078,28 @@ struct ChartCreationOptionsCache {
     entity_label_indices: Arc<HashMap<Uuid, usize>>,
 }
 
+struct ChartCreationOptionsBuildState {
+    chart_id: Uuid,
+    graph_revision: u64,
+    next_entity: usize,
+    entity_types: Vec<String>,
+    seen_entity_types: HashSet<String>,
+    link_entities: Vec<ChartEntityOption>,
+    entity_ids: HashSet<Uuid>,
+    entity_label_indices: HashMap<Uuid, usize>,
+    accumulated_work: Duration,
+}
+
+struct ChartRelationshipTypeBuildState {
+    chart_id: Uuid,
+    graph_revision: u64,
+    active_template: Option<Uuid>,
+    next_link: usize,
+    link_types: Vec<String>,
+    seen_link_types: HashSet<String>,
+    accumulated_work: Duration,
+}
+
 struct PathEntityCandidateCache {
     chart_id: Uuid,
     graph_revision: u64,
@@ -3615,6 +3637,8 @@ struct App {
     chart_entity_position_worker: Option<ChartEntityPositionWorker>,
     dense_entity_overview_worker: Option<DenseEntityOverviewWorker>,
     chart_relationship_type_cache: Option<(Uuid, u64, Option<Uuid>, Arc<Vec<String>>)>,
+    chart_relationship_type_build: Option<ChartRelationshipTypeBuildState>,
+    chart_creation_options_build: Option<ChartCreationOptionsBuildState>,
     path_entity_candidate_cache: Option<PathEntityCandidateCache>,
     most_connected_analysis_cache: Option<MostConnectedAnalysisCache>,
     most_connected_analysis_snapshot: Option<MostConnectedAnalysisSnapshot>,
@@ -4395,6 +4419,8 @@ impl Default for App {
             chart_entity_position_worker: None,
             dense_entity_overview_worker: None,
             chart_relationship_type_cache: None,
+            chart_relationship_type_build: None,
+            chart_creation_options_build: None,
             path_entity_candidate_cache: None,
             most_connected_analysis_cache: None,
             most_connected_analysis_snapshot: None,
@@ -7620,6 +7646,8 @@ impl App {
         }
         self.invalidate_chart_entity_position_cache();
         self.chart_relationship_type_cache = None;
+        self.chart_relationship_type_build = None;
+        self.chart_creation_options_build = None;
         self.path_entity_candidate_cache = None;
         self.most_connected_analysis_snapshot = None;
         if let Some(worker) = self.most_connected_analysis_worker.take() {
@@ -8240,7 +8268,13 @@ impl App {
         )
     }
 
+    #[cfg(test)]
     fn chart_relationship_types(&mut self) -> Arc<Vec<String>> {
+        self.chart_relationship_types_step(usize::MAX)
+            .expect("unbounded relationship type scan completes in one step")
+    }
+
+    fn chart_relationship_types_step(&mut self, link_limit: usize) -> Option<Arc<Vec<String>>> {
         let chart_id = self.case.active_chart_id;
         let graph_revision = self.most_connected_graph_revision;
         let active_template = self.case.active_chart_template;
@@ -8249,10 +8283,9 @@ impl App {
             && (*cached_chart, *cached_revision, *cached_template)
                 == (chart_id, graph_revision, active_template)
         {
-            return Arc::clone(types);
+            return Some(Arc::clone(types));
         }
 
-        let started = Instant::now();
         let default_link_types = [
             "ASSOCIATED WITH",
             "TRANSACTED WITH",
@@ -8260,40 +8293,92 @@ impl App {
             "TRAVELED TO",
             "OWNS",
         ];
-        let mut link_types = default_link_types
-            .iter()
-            .map(|label| (*label).to_owned())
-            .collect::<Vec<_>>();
-        let mut seen_link_types = default_link_types
-            .iter()
-            .map(|label| AsciiCaseInsensitive(label))
-            .collect::<HashSet<_>>();
-        let mut seen_exact_link_types = HashSet::new();
-        for link in &self.case.links {
+        let state_is_current = self
+            .chart_relationship_type_build
+            .as_ref()
+            .is_some_and(|state| {
+                (state.chart_id, state.graph_revision, state.active_template)
+                    == (chart_id, graph_revision, active_template)
+            });
+        if !state_is_current {
+            let link_types = default_link_types
+                .iter()
+                .map(|label| (*label).to_owned())
+                .collect::<Vec<_>>();
+            let seen_link_types = default_link_types
+                .iter()
+                .map(|label| label.to_ascii_lowercase())
+                .collect::<HashSet<_>>();
+            self.chart_relationship_type_build = Some(ChartRelationshipTypeBuildState {
+                chart_id,
+                graph_revision,
+                active_template,
+                next_link: 0,
+                link_types,
+                seen_link_types,
+                accumulated_work: Duration::ZERO,
+            });
+        }
+
+        let started = Instant::now();
+        let link_count = self.case.links.len();
+        let scan_start = self
+            .chart_relationship_type_build
+            .as_ref()
+            .expect("relationship type build state is current")
+            .next_link;
+        let scan_end = self
+            .chart_relationship_type_build
+            .as_ref()
+            .expect("relationship type build state is current")
+            .next_link
+            .saturating_add(link_limit)
+            .min(link_count);
+        let state = self
+            .chart_relationship_type_build
+            .as_mut()
+            .expect("relationship type build state is current");
+        for link in &self.case.links[scan_start..scan_end] {
             let label = link.label.trim();
-            if !label.is_empty()
-                && seen_exact_link_types.insert(label)
-                && seen_link_types.insert(AsciiCaseInsensitive(label))
-            {
-                link_types.push(label.to_owned());
+            if !label.is_empty() && state.seen_link_types.insert(label.to_ascii_lowercase()) {
+                state.link_types.push(label.to_owned());
             }
         }
+        state.next_link = scan_end;
+        state.accumulated_work += started.elapsed();
+        record_chart_diagnostic(
+            "chart_relationship_type_cache_batch",
+            started.elapsed(),
+            self.case.entities.len(),
+            scan_end.saturating_sub(scan_start),
+            state.link_types.len(),
+        );
+        if scan_end < link_count {
+            return None;
+        }
+
+        let mut state = self
+            .chart_relationship_type_build
+            .take()
+            .expect("completed relationship type build state is present");
         if let Some(template) = active_template
             .and_then(|id| self.case.chart_templates.iter().find(|item| item.id == id))
         {
             for label in &template.relationship_types {
-                if seen_link_types.insert(AsciiCaseInsensitive(label)) {
-                    link_types.push(label.clone());
+                if state.seen_link_types.insert(label.to_ascii_lowercase()) {
+                    state.link_types.push(label.clone());
                 }
             }
         }
-        link_types.sort_by_cached_key(|label| label.to_ascii_lowercase());
-        let link_types = Arc::new(link_types);
+        state
+            .link_types
+            .sort_by_cached_key(|label| label.to_ascii_lowercase());
+        let link_types = Arc::new(state.link_types);
         record_chart_diagnostic(
             "chart_relationship_type_cache_build",
-            started.elapsed(),
+            state.accumulated_work,
             self.case.entities.len(),
-            self.case.links.len(),
+            link_count,
             link_types.len(),
         );
         self.chart_relationship_type_cache = Some((
@@ -8302,20 +8387,54 @@ impl App {
             active_template,
             Arc::clone(&link_types),
         ));
-        link_types
+        Some(link_types)
     }
 
+    #[cfg(test)]
     fn chart_creation_options(&mut self) -> &ChartCreationOptionsCache {
+        let _ = self.chart_creation_options_step(usize::MAX);
+        self.chart_creation_options_cache
+            .as_ref()
+            .expect("chart creation options cache was populated")
+    }
+
+    fn chart_creation_options_for_ui(&mut self) -> Option<&ChartCreationOptionsCache> {
+        let entity_count = self.case.entities.len();
+        let link_count = self.case.links.len();
+        let entity_limit = if entity_count <= CHART_CREATION_OPTIONS_BATCH_SIZE
+            && link_count <= CHART_RELATIONSHIP_TYPE_BATCH_SIZE
+        {
+            usize::MAX
+        } else {
+            0
+        };
+        self.chart_creation_options_step(entity_limit)
+    }
+
+    fn chart_creation_options_step(
+        &mut self,
+        entity_limit: usize,
+    ) -> Option<&ChartCreationOptionsCache> {
         let chart_id = self.case.active_chart_id;
         let graph_revision = self.most_connected_graph_revision;
-        let stale = self
+        let cache_is_current = self
             .chart_creation_options_cache
             .as_ref()
-            .is_none_or(|cache| {
-                cache.chart_id != chart_id || cache.graph_revision != graph_revision
+            .is_some_and(|cache| {
+                cache.chart_id == chart_id && cache.graph_revision == graph_revision
             });
-        if stale {
-            let mut entity_types = [
+        if cache_is_current {
+            return self.chart_creation_options_cache.as_ref();
+        }
+
+        let build_is_current = self
+            .chart_creation_options_build
+            .as_ref()
+            .is_some_and(|build| {
+                build.chart_id == chart_id && build.graph_revision == graph_revision
+            });
+        if !build_is_current {
+            let entity_types = [
                 "PERSON",
                 "ORGANIZATION",
                 "LOCATION",
@@ -8326,51 +8445,92 @@ impl App {
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<_>>();
-            let mut seen_entity_types = entity_types
+            let seen_entity_types = entity_types
                 .iter()
                 .map(|kind| kind.to_ascii_lowercase())
                 .collect::<HashSet<_>>();
-            for entity in &self.case.entities {
-                let kind = entity.kind.trim();
-                if !kind.is_empty() && seen_entity_types.insert(kind.to_ascii_lowercase()) {
-                    entity_types.push(kind.to_owned());
-                }
-            }
-            entity_types.sort_by_key(|kind| kind.to_ascii_lowercase());
-
-            let link_types = self.chart_relationship_types();
-            let link_entities = self
-                .case
-                .entities
-                .iter()
-                .map(|entity| {
-                    let label = format!("{} · {}", entity.name, entity.kind);
-                    ChartEntityOption {
-                        id: entity.id,
-                        search_key: label.to_lowercase(),
-                        label,
-                    }
-                })
-                .collect::<Vec<_>>();
-            let entity_ids = link_entities.iter().map(|option| option.id).collect();
-            let entity_label_indices = link_entities
-                .iter()
-                .enumerate()
-                .map(|(index, option)| (option.id, index))
-                .collect();
-            self.chart_creation_options_cache = Some(ChartCreationOptionsCache {
+            self.chart_creation_options_build = Some(ChartCreationOptionsBuildState {
                 chart_id,
                 graph_revision,
-                entity_types: Arc::new(entity_types),
-                link_types,
-                link_entities: Arc::new(link_entities),
-                entity_ids: Arc::new(entity_ids),
-                entity_label_indices: Arc::new(entity_label_indices),
+                next_entity: 0,
+                entity_types,
+                seen_entity_types,
+                link_entities: Vec::new(),
+                entity_ids: HashSet::new(),
+                entity_label_indices: HashMap::new(),
+                accumulated_work: Duration::ZERO,
             });
         }
-        self.chart_creation_options_cache
+
+        let started = Instant::now();
+        let entity_count = self.case.entities.len();
+        let scan_start = self
+            .chart_creation_options_build
             .as_ref()
-            .expect("chart creation options cache was populated")
+            .expect("chart creation options build state is current")
+            .next_entity;
+        let scan_end = scan_start.saturating_add(entity_limit).min(entity_count);
+        {
+            let build = self
+                .chart_creation_options_build
+                .as_mut()
+                .expect("chart creation options build state is current");
+            for entity in &self.case.entities[scan_start..scan_end] {
+                let kind = entity.kind.trim();
+                if !kind.is_empty() && build.seen_entity_types.insert(kind.to_ascii_lowercase()) {
+                    build.entity_types.push(kind.to_owned());
+                }
+                let label = format!("{} · {}", entity.name, entity.kind);
+                let index = build.link_entities.len();
+                build.entity_ids.insert(entity.id);
+                build.entity_label_indices.insert(entity.id, index);
+                build.link_entities.push(ChartEntityOption {
+                    id: entity.id,
+                    search_key: label.to_lowercase(),
+                    label,
+                });
+            }
+            build.next_entity = scan_end;
+            build.accumulated_work += started.elapsed();
+        }
+        record_chart_diagnostic(
+            "chart_creation_options_entity_batch",
+            started.elapsed(),
+            entity_count,
+            self.case.links.len(),
+            self.chart_creation_options_build
+                .as_ref()
+                .map_or(0, |build| build.entity_types.len()),
+        );
+        let link_types = self.chart_relationship_types_step(entity_limit);
+        if scan_end < entity_count || link_types.is_none() {
+            return None;
+        }
+
+        let mut build = self
+            .chart_creation_options_build
+            .take()
+            .expect("completed chart creation options state is present");
+        build
+            .entity_types
+            .sort_by_key(|kind| kind.to_ascii_lowercase());
+        record_chart_diagnostic(
+            "chart_creation_options_cache_build",
+            build.accumulated_work,
+            entity_count,
+            self.case.links.len(),
+            build.entity_types.len(),
+        );
+        self.chart_creation_options_cache = Some(ChartCreationOptionsCache {
+            chart_id,
+            graph_revision,
+            entity_types: Arc::new(build.entity_types),
+            link_types: link_types.expect("relationship type options completed"),
+            link_entities: Arc::new(build.link_entities),
+            entity_ids: Arc::new(build.entity_ids),
+            entity_label_indices: Arc::new(build.entity_label_indices),
+        });
+        self.chart_creation_options_cache.as_ref()
     }
 
     fn connected_entity_counts(&mut self) -> std::sync::Arc<HashMap<Uuid, usize>> {
@@ -9681,6 +9841,8 @@ impl App {
             chart_entity_position_worker: None,
             dense_entity_overview_worker: None,
             chart_relationship_type_cache: None,
+            chart_relationship_type_build: None,
+            chart_creation_options_build: None,
             path_entity_candidate_cache: None,
             most_connected_analysis_cache: None,
             most_connected_analysis_snapshot: None,
@@ -25046,6 +25208,17 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(125));
             return;
         }
+        if self.chart_creation_options_build.is_some() {
+            let _ = self.chart_creation_options_step(CHART_CREATION_OPTIONS_BATCH_SIZE);
+            if self.chart_creation_options_build.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        } else if self.chart_relationship_type_build.is_some() {
+            let _ = self.chart_relationship_types_step(CHART_RELATIONSHIP_TYPE_BATCH_SIZE);
+            if self.chart_relationship_type_build.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        }
         let worker_polling_elapsed = update_phase_started.elapsed();
         update_phase_started = Instant::now();
         self.poll_community_layout_worker(ctx);
@@ -26225,7 +26398,17 @@ impl eframe::App for App {
                         self.status = "CHART LEGEND ADDED · EDIT ITS ENTRIES IN THE ANALYSIS PANE".into();
                     }
                     ui.menu_button("＋ Entity", |ui| {
-                        let entity_types = Arc::clone(&self.chart_creation_options().entity_types);
+                        let Some(entity_types) = self
+                            .chart_creation_options_for_ui()
+                            .map(|options| Arc::clone(&options.entity_types))
+                        else {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Preparing entity types…");
+                            });
+                            ui.ctx().request_repaint_after(Duration::from_millis(16));
+                            return;
+                        };
                         ui.add(
                             egui::TextEdit::singleline(&mut self.new_entity_type_text)
                                 .hint_text("Search or add entity type"),
@@ -26259,14 +26442,22 @@ impl eframe::App for App {
                         }
                     });
                     ui.menu_button("＋ Link", |ui| {
-                        let (link_types, link_entities, entity_ids, entity_label_indices) = {
-                            let options = self.chart_creation_options();
-                            (
+                        let Some((link_types, link_entities, entity_ids, entity_label_indices)) =
+                            self.chart_creation_options_for_ui().map(|options| {
+                                (
                                 Arc::clone(&options.link_types),
                                 Arc::clone(&options.link_entities),
                                 Arc::clone(&options.entity_ids),
                                 Arc::clone(&options.entity_label_indices),
-                            )
+                                )
+                            })
+                        else {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Preparing link options…");
+                            });
+                            ui.ctx().request_repaint_after(Duration::from_millis(16));
+                            return;
                         };
                         if self.new_link_from.is_none_or(|id| !entity_ids.contains(&id)) {
                             self.new_link_from = self
@@ -34383,33 +34574,43 @@ impl eframe::App for App {
                                     analysis_filter_visible_chars(right),
                                 ))
                                 .show_ui(ui, |ui| {
-                                    let relationship_types = self.chart_relationship_types();
-                                    if self
-                                        .most_connected_relationship
-                                        .as_deref()
-                                        .is_some_and(|filter| {
-                                            !relationship_types.iter().any(|label| {
-                                                label.eq_ignore_ascii_case(filter)
-                                            })
-                                        })
-                                    {
-                                        self.most_connected_relationship = None;
-                                    }
                                     ui.selectable_value(
                                         &mut self.most_connected_relationship,
                                         None,
                                         "Any relationship",
                                     );
-                                    for relationship_type in relationship_types.iter() {
-                                        ui.selectable_value(
-                                            &mut self.most_connected_relationship,
-                                            Some(relationship_type.clone()),
-                                            if relationship_type.is_empty() {
-                                                "(Unlabeled)"
-                                            } else {
-                                                relationship_type
-                                            },
-                                        );
+                                    if let Some(relationship_types) = self
+                                        .chart_relationship_types_step(0)
+                                    {
+                                        if self
+                                            .most_connected_relationship
+                                            .as_deref()
+                                            .is_some_and(|filter| {
+                                                !relationship_types.iter().any(|label| {
+                                                    label.eq_ignore_ascii_case(filter)
+                                                })
+                                            })
+                                        {
+                                            self.most_connected_relationship = None;
+                                        }
+                                        for relationship_type in relationship_types.iter() {
+                                            ui.selectable_value(
+                                                &mut self.most_connected_relationship,
+                                                Some(relationship_type.clone()),
+                                                if relationship_type.is_empty() {
+                                                    "(Unlabeled)"
+                                                } else {
+                                                    relationship_type
+                                                },
+                                            );
+                                        }
+                                    } else {
+                                        ui.horizontal(|ui| {
+                                            ui.spinner();
+                                            ui.label("Preparing relationship types…");
+                                        });
+                                        ui.ctx()
+                                            .request_repaint_after(Duration::from_millis(16));
                                     }
                                 });
                         relationship_filter_response
@@ -38599,6 +38800,8 @@ const DENSE_CHART_ENTITY_LIMIT: usize = 1_000;
 const DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD: usize = 10_000;
 const DENSE_CHART_SNAPSHOT_BATCH_SIZE: usize = 8_192;
 const DENSE_CHART_RANKING_SNAPSHOT_BATCH_SIZE: usize = 32_768;
+const CHART_RELATIONSHIP_TYPE_BATCH_SIZE: usize = 4_096;
+const CHART_CREATION_OPTIONS_BATCH_SIZE: usize = 4_096;
 const TOPOLOGY_SNAPSHOT_BATCH_SIZE: usize = 32_768;
 const DENSE_CHART_PATH_ENTITY_CANDIDATE_LIMIT: usize = 250;
 const DENSE_CHART_PATH_ENTITY_EMPTY_QUERY_LIMIT: usize = 100;
@@ -56939,6 +57142,15 @@ mod tests {
         render_headless_app_frame_at(context, app, frame, time, events, egui::vec2(1440.0, 900.0))
     }
 
+    fn tessellate_headless_shapes(
+        context: &egui::Context,
+        shapes: &[egui::epaint::ClippedShape],
+    ) -> f64 {
+        let started = std::time::Instant::now();
+        let _ = context.tessellate(shapes.to_vec(), context.pixels_per_point());
+        started.elapsed().as_secs_f64() * 1_000.0
+    }
+
     fn render_until_connections_ready(
         context: &egui::Context,
         app: &mut super::App,
@@ -61025,9 +61237,253 @@ mod tests {
             &mut time,
             "Any relationship",
         );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.chart_relationship_type_cache.is_none() && std::time::Instant::now() < deadline {
+            time += 1.0 / 60.0;
+            let _ = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        }
         assert!(
             app.chart_relationship_type_cache.is_some(),
-            "opening the relationship filter prepares its options on demand"
+            "the open relationship filter eventually prepares its options in bounded frame batches"
+        );
+    }
+
+    #[test]
+    #[ignore = "opt-in 400k-link relationship filter opening latency stress; set ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE"]
+    fn benchmark_dense_relationship_filter_opening_latency() {
+        let path = std::env::var("ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE")
+            .expect("set ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE to a large case JSON");
+        let contents =
+            std::fs::read_to_string(&path).expect("read relationship filter stress case");
+        let case = serde_json::from_str::<CaseFile>(&contents)
+            .expect("relationship filter stress case is valid");
+        let entities = case.entities.len();
+        let links = case.links.len();
+        assert!(
+            entities >= 10_000,
+            "stress case contains a large entity set"
+        );
+        assert!(
+            links >= 100_000,
+            "stress case contains a large relationship set"
+        );
+
+        let mut app = App::automation_context(case, &path);
+        app.page = super::WorkspacePage::Chart;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let initial = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let point = find_headless_text_point(&initial, "Any relationship")
+            .expect("relationship filter control is visible");
+        assert!(
+            app.chart_relationship_type_cache.is_none(),
+            "opening latency starts with the relationship type cache cold"
+        );
+
+        time += 1.0 / 60.0;
+        let press_started = std::time::Instant::now();
+        let press_shapes = render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        let press_update_ms = press_started.elapsed().as_secs_f64() * 1_000.0;
+        let press_tessellation_ms = tessellate_headless_shapes(&context, &press_shapes);
+        let press_ms = press_update_ms + press_tessellation_ms;
+
+        time += 1.0 / 60.0;
+        let release_started = std::time::Instant::now();
+        let opened = render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        let release_ms = release_started.elapsed().as_secs_f64() * 1_000.0;
+        let release_tessellation_ms = tessellate_headless_shapes(&context, &opened);
+        let release_total_ms = release_ms + release_tessellation_ms;
+
+        assert!(
+            app.chart_relationship_type_cache.is_none(),
+            "large relationship type scans remain incomplete after the activation frame"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut scan_frames = 0usize;
+        let mut max_scan_frame_ms = press_ms.max(release_total_ms);
+        let mut saw_preparing_indicator = false;
+        while app.chart_relationship_type_cache.is_none() && std::time::Instant::now() < deadline {
+            time += 1.0 / 60.0;
+            let scan_started = std::time::Instant::now();
+            let scan_shapes =
+                render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            let update_ms = scan_started.elapsed().as_secs_f64() * 1_000.0;
+            let tessellation_ms = tessellate_headless_shapes(&context, &scan_shapes);
+            let frame_ms = update_ms + tessellation_ms;
+            max_scan_frame_ms = max_scan_frame_ms.max(frame_ms);
+            saw_preparing_indicator |=
+                find_headless_text_point(&scan_shapes, "Preparing relationship types…").is_some();
+            scan_frames += 1;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        let relationship_types = app
+            .chart_relationship_type_cache
+            .as_ref()
+            .expect("opening the menu builds the relationship type cache")
+            .3
+            .clone();
+        assert_eq!(relationship_types.len(), 105);
+        assert!(find_headless_text_point(&opened, "Any relationship").is_some());
+        println!(
+            "{}",
+            serde_json::json!({
+                "benchmark": "dense_relationship_filter_opening_latency",
+                "case_path": path,
+                "entities": entities,
+                "relationship_records": links,
+                "relationship_type_options": relationship_types.len(),
+                "press_frame_ms": press_ms,
+                "release_frame_ms": release_total_ms,
+                "relationship_type_scan_frames": scan_frames,
+                "max_scan_frame_ms": max_scan_frame_ms,
+                "preparing_indicator_seen": saw_preparing_indicator,
+                "frame_budget_ms": 16.667,
+                "result": if max_scan_frame_ms <= 16.667 { "PASS" } else { "FAIL" }
+            })
+        );
+        assert!(
+            app.chart_relationship_type_cache.is_some(),
+            "relationship type options complete within ten seconds"
+        );
+        assert!(
+            max_scan_frame_ms <= 16.667,
+            "relationship filter opening and option preparation stay within the 16.667 ms frame budget; observed {max_scan_frame_ms:.3} ms"
+        );
+    }
+
+    #[test]
+    #[ignore = "opt-in dense Link creation menu latency benchmark; set ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE"]
+    fn benchmark_dense_link_creation_menu_opening_latency() {
+        let path = std::env::var("ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE")
+            .expect("set ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE to a large case JSON");
+        let contents = std::fs::read_to_string(&path).expect("read Link menu stress case");
+        let case = serde_json::from_str::<CaseFile>(&contents).expect("stress case is valid");
+        let entities = case.entities.len();
+        let links = case.links.len();
+        let mut app = App::automation_context(case, &path);
+        app.page = super::WorkspacePage::Chart;
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let initial = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let point =
+            find_headless_text_point(&initial, "＋ Link").expect("Link creation menu is visible");
+
+        time += 1.0 / 60.0;
+        let press_started = std::time::Instant::now();
+        let press_shapes = render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        let press_update_ms = press_started.elapsed().as_secs_f64() * 1_000.0;
+        let press_tessellation_ms = tessellate_headless_shapes(&context, &press_shapes);
+        let press_ms = press_update_ms + press_tessellation_ms;
+
+        time += 1.0 / 60.0;
+        let release_started = std::time::Instant::now();
+        let release_shapes = render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        let release_update_ms = release_started.elapsed().as_secs_f64() * 1_000.0;
+        let release_tessellation_ms = tessellate_headless_shapes(&context, &release_shapes);
+        let release_ms = release_update_ms + release_tessellation_ms;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut scan_frames = 0usize;
+        let mut max_scan_frame_ms = press_ms.max(release_ms);
+        let mut saw_preparing_indicator = false;
+        while app.chart_creation_options_cache.is_none() && std::time::Instant::now() < deadline {
+            time += 1.0 / 60.0;
+            let scan_started = std::time::Instant::now();
+            let scan_shapes =
+                render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            let update_ms = scan_started.elapsed().as_secs_f64() * 1_000.0;
+            let tessellation_ms = tessellate_headless_shapes(&context, &scan_shapes);
+            let frame_ms = update_ms + tessellation_ms;
+            max_scan_frame_ms = max_scan_frame_ms.max(frame_ms);
+            saw_preparing_indicator |=
+                find_headless_text_point(&scan_shapes, "Preparing link options…").is_some();
+            scan_frames += 1;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let option_entities = app
+            .chart_creation_options_cache
+            .as_ref()
+            .map(|options| options.link_entities.len());
+        let relationship_types = app
+            .chart_creation_options_cache
+            .as_ref()
+            .map(|options| options.link_types.len());
+        println!(
+            "{}",
+            serde_json::json!({
+                "benchmark": "dense_link_creation_menu_opening_latency",
+                "case_path": path,
+                "entities": entities,
+                "relationship_records": links,
+                "link_entity_options": option_entities,
+                "relationship_type_options": relationship_types,
+                "press_frame_ms": press_ms,
+                "release_frame_ms": release_ms,
+                "options_scan_frames": scan_frames,
+                "max_scan_frame_ms": max_scan_frame_ms,
+                "preparing_indicator_seen": saw_preparing_indicator,
+                "frame_budget_ms": 16.667,
+                "result": if max_scan_frame_ms <= 16.667 { "PASS" } else { "FAIL" }
+            })
+        );
+        assert!(app.chart_creation_options_cache.is_some());
+        assert_eq!(option_entities, Some(entities));
+        assert_eq!(relationship_types, Some(105));
+        assert!(
+            max_scan_frame_ms <= 16.667,
+            "dense Link menu opening and options preparation stay within the 16.667 ms frame budget; observed {max_scan_frame_ms:.3} ms"
         );
     }
 
@@ -61409,10 +61865,30 @@ mod tests {
             &context, &mut app, &mut frame, &mut time, &initial, "＋ Link",
         );
         time += 1.0 / 60.0;
-        let menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let mut menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(
+            app.chart_creation_options_cache.is_none(),
+            "large endpoint options remain pending after the first menu frame"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut preparing_seen = collect_headless_texts(&menu)
+            .iter()
+            .any(|text| text == "Preparing link options…");
+        while app.chart_creation_options_cache.is_none() && std::time::Instant::now() < deadline {
+            time += 1.0 / 60.0;
+            menu = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            preparing_seen |= collect_headless_texts(&menu)
+                .iter()
+                .any(|text| text == "Preparing link options…");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert!(
             app.chart_creation_options_cache.is_some(),
-            "opening the link menu builds its endpoint options on demand"
+            "opening the link menu builds its endpoint options in bounded frame batches"
+        );
+        assert!(
+            preparing_seen,
+            "large link menu discloses option preparation"
         );
         let texts = collect_headless_texts(&menu);
         assert_eq!(
