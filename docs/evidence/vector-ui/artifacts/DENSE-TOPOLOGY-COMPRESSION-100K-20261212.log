@@ -1,0 +1,26 @@
+Task: Dense community quotient chart rendering stress
+Branch: codex/ui-00-chart-nested-conditions
+Baseline commit: 68e80ef0062e487c7ee0c91b2f67cc1651efdde2
+Input: generated 100,000 entity / 1,000,000 relationship fixture; synthetic 10,000-community ring for paint workload
+Target: /tmp/arch-notebook-target
+
+Command, repeated four times on the final shape-consolidated source:
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --nocapture
+
+Run 1: exit 0; entities=100000 links=1000000 communities=10000 visible_communities=3968 visible_edges=240 edge_shape_count=240 max_prepare_frame_ms=13.881 max_warmed_frame_ms=10.634
+Run 2: exit 0; entities=100000 links=1000000 communities=10000 visible_communities=3968 visible_edges=240 edge_shape_count=240 max_prepare_frame_ms=13.747 max_warmed_frame_ms=10.015
+Run 3: exit 0; entities=100000 links=1000000 communities=10000 visible_communities=3968 visible_edges=240 edge_shape_count=240 max_prepare_frame_ms=13.442 max_warmed_frame_ms=9.022
+Run 4: exit 0; entities=100000 links=1000000 communities=10000 visible_communities=3968 visible_edges=240 edge_shape_count=240 max_prepare_frame_ms=13.724 max_warmed_frame_ms=9.767
+
+Each run passes the 16.7 ms preparation-frame and warmed-frame assertions. The reported edge_shape_count counts main edge strokes; each displayed directed interaction also paints one arrow path, with community vertex circles capped to the endpoints of the 240 displayed interactions.
+
+Final optimized suite command:
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline
+Result: exit 0; 215 passed, 0 failed, 19 ignored; 17.13 s.
+
+Formatter and whitespace checks:
+cargo fmt --all -- --check
+git diff --check
+Both exited 0.
+
+The graph-scale fixture and injected community ring are synthetic. This run validates rendering workload and frame cost; it does not establish that the detector discovered these 10,000 groups from the million source links. Headless CPU only; native display/GPU and Clinton-corpus review were not performed.

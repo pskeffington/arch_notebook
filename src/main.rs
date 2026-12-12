@@ -8047,6 +8047,9 @@ impl App {
                         if index % 512 == 0 && worker_cancel.load(Ordering::Acquire) {
                             return;
                         }
+                        if index > 0 && index % 4_096 == 0 {
+                            thread::yield_now();
+                        }
                         positions.insert(*id, transform.normalized_to_screen(*x, *y));
                         entity_indices.insert(*id, index);
                     }
@@ -8246,7 +8249,12 @@ impl App {
                         .take_while(|(index, _)| {
                             index % 512 != 0 || !cancel.load(Ordering::Acquire)
                         })
-                        .map(|(_, entity)| entity);
+                        .map(|(index, entity)| {
+                            if index > 0 && index % 2_048 == 0 {
+                                thread::yield_now();
+                            }
+                            entity
+                        });
                     let overview = chart_dense_entity_overview_from_positions(
                         cancellable_entities,
                         &worker_positions,
@@ -32229,12 +32237,18 @@ impl eframe::App for App {
                             let dense_chart_hint = if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
-                                if dense_entity_overview.community_aware {
+                                if dense_entity_overview.community_aware
+                                    && !large_focus_group_overview
+                                {
                                     format!(
-                                        "TOPOLOGY OVERVIEW · {} groups · {} cross-group links · {} proxy entities · {visible_entities} nodes condensed to {visible_marks} marks",
+                                        "COMMUNITY GRAPH · {} groups · weighted ties shown · {} cross-group records · {} proxy entities · {visible_entities} nodes condensed to {visible_marks} marks",
                                         dense_entity_overview.community_count,
                                         dense_entity_overview.cross_community_relationship_count,
                                         dense_entity_overview.proxy_entity_count,
+                                    )
+                                } else if dense_entity_overview.community_aware {
+                                    format!(
+                                        "FOCUSED GROUP OVERVIEW · {visible_entities} nodes condensed to {visible_marks} marks · community colors and proxy rings retained"
                                     )
                                 } else {
                                     format!(
@@ -32257,13 +32271,79 @@ impl eframe::App for App {
                                 egui::Color32::from_rgb(183, 137, 63),
                             );
                         }
+                        let topology_quotient_mode = dense_node_overview
+                            && dense_entity_overview.community_aware
+                            && !large_focus_group_overview;
+                        let mut quotient_vertex_ids = HashSet::new();
+                        if topology_quotient_mode
+                            && let Some(analysis) = self.community_analysis.as_deref()
+                        {
+                            let pointer = response.hover_pos();
+                            let mut nearest_hover: Option<(f32, String)> = None;
+                            for interaction in dense_visible_community_interactions(
+                                &analysis.interactions,
+                                &dense_entity_overview.community_centers,
+                            ) {
+                                quotient_vertex_ids.insert(interaction.first_community);
+                                quotient_vertex_ids.insert(interaction.second_community);
+                                let Some(&from) = dense_entity_overview
+                                    .community_centers
+                                    .get(&interaction.first_community)
+                                else {
+                                    continue;
+                                };
+                                let Some(&to) = dense_entity_overview
+                                    .community_centers
+                                    .get(&interaction.second_community)
+                                else {
+                                    continue;
+                                };
+                                let records = interaction.relationship_record_count.max(1);
+                                let weight = (0.8 + (records as f32).log2() * 0.34).clamp(0.8, 4.0);
+                                let alpha = (95.0 + (records as f32).log2() * 18.0)
+                                    .clamp(95.0, 210.0) as u8;
+                                let color = egui::Color32::from_rgba_unmultiplied(111, 184, 211, alpha);
+                                p.line_segment([from, to], egui::Stroke::new(weight, color));
+                                if interaction.first_to_second_record_count > 0 {
+                                    paint_dense_community_arrow(&p, from, to, color, weight);
+                                }
+                                if interaction.second_to_first_record_count > 0 {
+                                    paint_dense_community_arrow(&p, to, from, color, weight);
+                                }
+                                if let Some(pointer) = pointer {
+                                    let distance = point_segment_distance_sq(pointer, from, to);
+                                    if distance <= 64.0
+                                        && nearest_hover
+                                            .as_ref()
+                                            .is_none_or(|(nearest, _)| distance < *nearest)
+                                    {
+                                        nearest_hover = Some((distance, format!(
+                                            "Community {} ↔ {} · {} relationship records · {} distinct entity pairs · {} forward / {} reverse / {} undirected. Exact records are available in Analysis.",
+                                            interaction.first_community + 1,
+                                            interaction.second_community + 1,
+                                            interaction.relationship_record_count,
+                                            interaction.distinct_endpoint_pair_count,
+                                            interaction.first_to_second_record_count,
+                                            interaction.second_to_first_record_count,
+                                            interaction.undirected_record_count,
+                                        )));
+                                    }
+                                }
+                            }
+                            if let Some((_, tooltip)) = nearest_hover {
+                                response = response.on_hover_text(tooltip);
+                            }
+                        }
                         let mut link_label_geometry = Vec::with_capacity(if dense_chart_detail_mode {
                             self.case.links.len()
                         } else {
                             AUTO_RELATIONSHIP_LABEL_LIMIT + 1
                         });
                         let chart_relationship_paint_started = Instant::now();
-                        for &link_index in &visible_link_indices {
+                        for &link_index in visible_link_indices
+                            .iter()
+                            .filter(|_| !topology_quotient_mode)
+                        {
                             let Some(link) = self.case.links.get(link_index) else {
                                 continue;
                             };
@@ -32708,11 +32788,7 @@ impl eframe::App for App {
                                         border
                                     };
                                     p.circle_filled(c, radius, marker_color);
-                                    if marker.entity_count > 1
-                                        || marker.focused_entity_count > 0
-                                        || marker.community_id.is_some()
-                                        || marker.proxy_count > 0
-                                    {
+                                    if dense_entity_marker_needs_annotation(marker) {
                                         p.circle_stroke(
                                             c,
                                             radius,
@@ -32892,6 +32968,26 @@ impl eframe::App for App {
                                 }) {
                                     p.text(r.right_bottom() + egui::vec2(-7.0, -5.0) * self.chart_zoom, egui::Align2::RIGHT_BOTTOM, truncate_chart_label(date, 18), egui::FontId::proportional(8.0 * self.chart_zoom), muted);
                                 }
+                            }
+                        }
+                        if topology_quotient_mode {
+                            for community_id in &quotient_vertex_ids {
+                                let Some(&center) = dense_entity_overview
+                                    .community_centers
+                                    .get(community_id)
+                                else {
+                                    continue;
+                                };
+                                let radius = 4.0;
+                                p.circle(
+                                    center,
+                                    radius,
+                                    dense_community_marker_color(*community_id),
+                                    egui::Stroke::new(
+                                        1.0_f32,
+                                        egui::Color32::from_gray(225),
+                                    ),
+                                );
                             }
                         }
                         record_chart_diagnostic(
@@ -38934,6 +39030,7 @@ const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
 const DENSE_CHART_GROUP_OVERVIEW_LIMIT: usize = 500;
 const DENSE_ENTITY_MARKER_CELL_SIZE: f32 = 32.0;
 const DENSE_ENTITY_COMMUNITY_MARKERS_PER_CELL: usize = 4;
+const DENSE_CHART_COMMUNITY_EDGE_LIMIT: usize = 240;
 
 fn chart_should_condense_focused_group(
     group_entity_count: usize,
@@ -38971,6 +39068,7 @@ struct DenseEntityOverview {
     community_count: usize,
     cross_community_relationship_count: usize,
     proxy_entity_count: usize,
+    community_centers: HashMap<usize, egui::Pos2>,
 }
 
 fn dense_community_marker_color(community_id: usize) -> egui::Color32 {
@@ -38990,6 +39088,13 @@ fn dense_community_marker_color(community_id: usize) -> egui::Color32 {
     ];
     let color = PALETTE[community_id % PALETTE.len()];
     egui::Color32::from_rgb(color[0], color[1], color[2])
+}
+
+fn dense_entity_marker_needs_annotation(marker: &DenseEntityMarker) -> bool {
+    marker.entity_count > 1
+        || marker.focused_entity_count > 0
+        || marker.community_count > 1
+        || marker.proxy_count > 0
 }
 
 fn chart_dense_entity_overview(
@@ -39033,6 +39138,7 @@ fn chart_dense_entity_overview_from_positions(
     let mut visible_entity_count = 0;
     let mut visible_communities = HashSet::new();
     let mut visible_proxy_entity_ids = HashSet::new();
+    let mut community_position_sums = HashMap::<usize, (f32, f32, usize)>::new();
     for (entity_index, entity_id) in entities {
         let Some(&position) = positions.get(&entity_id) else {
             continue;
@@ -39049,6 +39155,12 @@ fn chart_dense_entity_overview_from_positions(
         let is_proxy = proxy_entity_ids.is_some_and(|proxies| proxies.contains(&entity_id));
         if let Some(community_id) = community_id {
             visible_communities.insert(community_id);
+            let sum = community_position_sums
+                .entry(community_id)
+                .or_insert((0.0, 0.0, 0));
+            sum.0 += position.x;
+            sum.1 += position.y;
+            sum.2 += 1;
         }
         if is_proxy {
             visible_proxy_entity_ids.insert(entity_id);
@@ -39118,6 +39230,12 @@ fn chart_dense_entity_overview_from_positions(
     }
     let mut hit_test_indices: Vec<_> = markers.keys().copied().collect();
     hit_test_indices.sort_unstable();
+    let community_centers = community_position_sums
+        .into_iter()
+        .filter_map(|(community_id, (x, y, count))| {
+            (count > 0).then(|| (community_id, egui::pos2(x / count as f32, y / count as f32)))
+        })
+        .collect();
     DenseEntityOverview {
         visible_entity_count,
         markers,
@@ -39126,7 +39244,52 @@ fn chart_dense_entity_overview_from_positions(
         community_count: visible_communities.len(),
         cross_community_relationship_count,
         proxy_entity_count: visible_proxy_entity_ids.len(),
+        community_centers,
     }
+}
+
+fn dense_visible_community_interactions<'a>(
+    interactions: &'a [CommunityInteraction],
+    centers: &HashMap<usize, egui::Pos2>,
+) -> impl Iterator<Item = &'a CommunityInteraction> {
+    interactions
+        .iter()
+        .filter(|interaction| {
+            centers.contains_key(&interaction.first_community)
+                && centers.contains_key(&interaction.second_community)
+        })
+        .take(DENSE_CHART_COMMUNITY_EDGE_LIMIT)
+}
+
+fn paint_dense_community_arrow(
+    painter: &egui::Painter,
+    from: egui::Pos2,
+    to: egui::Pos2,
+    color: egui::Color32,
+    width: f32,
+) {
+    let delta = to - from;
+    if delta.length_sq() <= f32::EPSILON {
+        return;
+    }
+    let tangent = delta.normalized();
+    let normal = egui::vec2(-tangent.y, tangent.x);
+    let tip = from.lerp(to, 0.56);
+    let base = tip - tangent * 7.0;
+    painter.add(egui::Shape::line(
+        vec![base + normal * 3.5, tip, base - normal * 3.5],
+        egui::Stroke::new(width, color),
+    ));
+}
+
+fn point_segment_distance_sq(point: egui::Pos2, start: egui::Pos2, end: egui::Pos2) -> f32 {
+    let segment = end - start;
+    let length_sq = segment.length_sq();
+    if length_sq <= f32::EPSILON {
+        return point.distance_sq(start);
+    }
+    let projection = ((point - start).dot(segment) / length_sq).clamp(0.0, 1.0);
+    point.distance_sq(start + segment * projection)
 }
 
 fn chart_should_simplify_relationship_routes(link_count: usize) -> bool {
@@ -62045,6 +62208,300 @@ mod tests {
     }
 
     #[test]
+    fn dense_chart_paints_community_quotient_edges_instead_of_sampled_routes() {
+        let mut case = super::demo_case();
+        case.entities = (0..1_500)
+            .map(|index| {
+                let mut entity =
+                    layout_entity(&format!("Quotient entity {index:04}"), "PERSON", false);
+                entity.id = Uuid::from_u128(index as u128 + 1);
+                entity.x = (index % 50) as f32 / 49.0;
+                entity.y = (index / 50) as f32 / 29.0;
+                entity
+            })
+            .collect();
+        let make_link = |from, to, directed| super::Link {
+            from,
+            to,
+            connection_id: Uuid::new_v4().to_string(),
+            label: "CONTACTS".into(),
+            date: String::new(),
+            confidence: 2,
+            directed,
+            notes: String::new(),
+            source_notes: String::new(),
+            source_reference: String::new(),
+            ingest_source: None,
+            attributes: Vec::new(),
+        };
+        case.links = vec![
+            make_link(case.entities[0].id, case.entities[750].id, true),
+            make_link(case.entities[750].id, case.entities[1].id, true),
+            make_link(case.entities[2].id, case.entities[751].id, false),
+        ];
+        let community_by_entity = case
+            .entities
+            .iter()
+            .enumerate()
+            .map(|(index, entity)| (entity.id, usize::from(index >= 750)))
+            .collect();
+        let interaction = super::CommunityInteraction {
+            first_community: 0,
+            second_community: 1,
+            relationship_record_count: 3,
+            first_to_second_record_count: 1,
+            second_to_first_record_count: 1,
+            undirected_record_count: 1,
+            distinct_endpoint_pair_count: 3,
+            link_indices: vec![0, 1, 2],
+        };
+        let mut app = App::automation_context(case, "/tmp/dense-community-quotient.case.json");
+        app.page = super::WorkspacePage::Chart;
+        app.community_analysis = Some(std::sync::Arc::new(super::CommunityAnalysis {
+            groups: vec![
+                app.case.entities[..750]
+                    .iter()
+                    .map(|entity| entity.id)
+                    .collect(),
+                app.case.entities[750..]
+                    .iter()
+                    .map(|entity| entity.id)
+                    .collect(),
+            ],
+            community_by_entity,
+            interactions: vec![interaction],
+            ..Default::default()
+        }));
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let shapes = loop {
+            time += 1.0 / 60.0;
+            let shapes =
+                render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            let overview_ready = app
+                .chart_entity_position_cache
+                .as_ref()
+                .and_then(|cache| cache.dense_overview.as_ref())
+                .is_some_and(|overview| overview.overview.community_aware);
+            if overview_ready {
+                break shapes;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "community-aware dense overview completes within five seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        let texts = collect_headless_texts(&shapes);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.starts_with("COMMUNITY GRAPH ·")),
+            "dense chart identifies its quotient graph: {texts:?}"
+        );
+        let expected_edge_color = egui::Color32::from_rgba_unmultiplied(111, 184, 211, 123);
+        assert!(
+            shapes.iter().any(|clipped| matches!(
+                clipped.shape,
+                egui::Shape::LineSegment { stroke, .. } if stroke.color == expected_edge_color
+            )),
+            "chart painter emits the weighted quotient edge"
+        );
+        assert!(
+            shapes.iter().any(|clipped| matches!(
+                &clipped.shape,
+                egui::Shape::Path(path)
+                    if path.stroke.color == egui::epaint::ColorMode::Solid(expected_edge_color)
+            )),
+            "chart painter emits a direction arrow on the quotient edge"
+        );
+    }
+
+    #[test]
+    #[ignore = "opt-in quotient graph paint stress for 100k entities / 1m links and 10k communities"]
+    fn dense_community_quotient_overview_bounds_100k_nodes_and_million_links() {
+        use std::time::Instant;
+
+        const ENTITY_COUNT: usize = 100_000;
+        const COMMUNITY_SIZE: usize = 10;
+        const COMMUNITY_COUNT: usize = ENTITY_COUNT / COMMUNITY_SIZE;
+        let case = synthetic_100k_entity_1m_link_case();
+        let mut groups = Vec::with_capacity(COMMUNITY_COUNT);
+        let mut community_by_entity = std::collections::HashMap::with_capacity(ENTITY_COUNT);
+        for community_id in 0..COMMUNITY_COUNT {
+            let start = community_id * COMMUNITY_SIZE;
+            let ids = case.entities[start..start + COMMUNITY_SIZE]
+                .iter()
+                .map(|entity| {
+                    community_by_entity.insert(entity.id, community_id);
+                    entity.id
+                })
+                .collect();
+            groups.push(ids);
+        }
+        let interactions = (0..COMMUNITY_COUNT)
+            .map(|community_id| super::CommunityInteraction {
+                first_community: community_id,
+                second_community: (community_id + 1) % COMMUNITY_COUNT,
+                relationship_record_count: COMMUNITY_COUNT - community_id,
+                first_to_second_record_count: COMMUNITY_COUNT - community_id,
+                distinct_endpoint_pair_count: 10,
+                ..Default::default()
+            })
+            .collect();
+        let mut app = App::automation_context(case, "/tmp/dense-community-quotient-100k.case.json");
+        app.page = super::WorkspacePage::Chart;
+        app.community_analysis = Some(std::sync::Arc::new(super::CommunityAnalysis {
+            groups,
+            community_by_entity,
+            interactions,
+            ..Default::default()
+        }));
+
+        let context = egui::Context::default();
+        let viewport = egui::vec2(1_440.0, 900.0);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let mut max_prepare_frame_ns = 0u128;
+        let shapes = loop {
+            let started = Instant::now();
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            max_prepare_frame_ns = max_prepare_frame_ns.max(started.elapsed().as_nanos());
+            let overview_ready = app
+                .chart_entity_position_cache
+                .as_ref()
+                .is_some_and(|cache| {
+                    cache.zoom == app.chart_zoom
+                        && cache.pan == app.chart_pan
+                        && cache
+                            .dense_overview
+                            .as_ref()
+                            .is_some_and(|overview| overview.overview.community_aware)
+                });
+            if overview_ready {
+                break shapes;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "dense quotient graph workers settle within 60 seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            time += 1.0 / 60.0;
+        };
+        assert!(
+            collect_headless_texts(&shapes)
+                .iter()
+                .any(|text| text.starts_with("COMMUNITY GRAPH ·"))
+        );
+        let centers = &app
+            .chart_entity_position_cache
+            .as_ref()
+            .and_then(|cache| cache.dense_overview.as_ref())
+            .expect("community-aware summary is cached")
+            .overview
+            .community_centers;
+        let visible_community_ids: Vec<_> = centers.keys().copied().collect();
+        assert!(visible_community_ids.len() > 1);
+        let stress_interactions = (0..visible_community_ids.len())
+            .map(|index| super::CommunityInteraction {
+                first_community: visible_community_ids[index],
+                second_community: visible_community_ids[(index + 1) % visible_community_ids.len()],
+                relationship_record_count: visible_community_ids.len() - index,
+                first_to_second_record_count: visible_community_ids.len() - index,
+                distinct_endpoint_pair_count: 10,
+                ..Default::default()
+            })
+            .collect();
+        std::sync::Arc::make_mut(app.community_analysis.as_mut().unwrap()).interactions =
+            stress_interactions;
+
+        let mut max_warmed_frame_ns = 0u128;
+        let mut quotient_edge_shapes = 0usize;
+        let expected_edge_color = egui::Color32::from_rgba_unmultiplied(111, 184, 211, 210);
+        fn count_quotient_lines(shape: &egui::Shape, expected_color: egui::Color32) -> usize {
+            match shape {
+                egui::Shape::LineSegment { stroke, .. } if stroke.color == expected_color => 1,
+                egui::Shape::Vec(shapes) => shapes
+                    .iter()
+                    .map(|shape| count_quotient_lines(shape, expected_color))
+                    .sum(),
+                _ => 0,
+            }
+        }
+        for _ in 0..20 {
+            time += 1.0 / 60.0;
+            let started = Instant::now();
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            let _ = context.tessellate(shapes.clone(), context.pixels_per_point());
+            max_warmed_frame_ns = max_warmed_frame_ns.max(started.elapsed().as_nanos());
+            quotient_edge_shapes = shapes
+                .iter()
+                .map(|clipped| count_quotient_lines(&clipped.shape, expected_edge_color))
+                .sum();
+        }
+        let overview = app
+            .chart_entity_position_cache
+            .as_ref()
+            .and_then(|cache| cache.dense_overview.as_ref())
+            .map(|overview| &overview.overview)
+            .expect("topology-aware overview remains cached after the warm frames");
+        let visible_quotient_edges = super::dense_visible_community_interactions(
+            &app.community_analysis.as_ref().unwrap().interactions,
+            &overview.community_centers,
+        )
+        .count();
+        assert!(
+            quotient_edge_shapes > 0,
+            "quotient interactions are painted; visible communities={}, visible edges={visible_quotient_edges}",
+            overview.community_centers.len(),
+        );
+        assert!(
+            quotient_edge_shapes <= super::DENSE_CHART_COMMUNITY_EDGE_LIMIT * 3,
+            "edge/arrow shapes remain bounded, observed {quotient_edge_shapes}"
+        );
+        assert_eq!(
+            visible_quotient_edges,
+            super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
+            "the overview paints the complete configured edge budget"
+        );
+        if !cfg!(debug_assertions) {
+            assert!(
+                max_prepare_frame_ns < 16_700_000,
+                "quotient overview preparation frame took {max_prepare_frame_ns} ns"
+            );
+            assert!(
+                max_warmed_frame_ns < 16_700_000,
+                "quotient graph warmed frame took {max_warmed_frame_ns} ns"
+            );
+        }
+        eprintln!(
+            "DENSE_QUOTIENT_100K entities={ENTITY_COUNT} links=1000000 communities={COMMUNITY_COUNT} visible_communities={} visible_edges={visible_quotient_edges} edge_shape_count={quotient_edge_shapes} max_prepare_frame_ms={:.3} max_warmed_frame_ms={:.3}",
+            overview.community_centers.len(),
+            max_prepare_frame_ns as f64 / 1_000_000.0,
+            max_warmed_frame_ns as f64 / 1_000_000.0,
+        );
+    }
+
+    #[test]
     fn large_chart_link_menu_exposes_searchable_endpoints() {
         let mut case = super::demo_case();
         case.entities = (0..10_000)
@@ -63750,6 +64207,15 @@ mod tests {
         assert_eq!(overview.proxy_entity_count, 2);
         assert_eq!(overview.visible_entity_count, 8);
         assert_eq!(overview.markers.len(), 2);
+        assert_eq!(
+            overview.community_centers.get(&0),
+            Some(&egui::pos2(20.75, 20.75)),
+            "quotient vertices are anchored at the visible member centroid"
+        );
+        assert_eq!(
+            overview.community_centers.get(&1),
+            Some(&egui::pos2(22.75, 22.75))
+        );
         let mut grouped_markers: Vec<_> = overview
             .markers
             .values()
@@ -63762,6 +64228,88 @@ mod tests {
             "entities sharing one screen cell remain split by detected community"
         );
         assert_eq!(overview.hit_test_indices.len(), 2);
+    }
+
+    #[test]
+    fn dense_community_singletons_skip_redundant_count_labels() {
+        let singleton = super::DenseEntityMarker {
+            entity_count: 1,
+            community_id: Some(3),
+            community_count: 1,
+            ..Default::default()
+        };
+        assert!(!super::dense_entity_marker_needs_annotation(&singleton));
+        assert!(super::dense_entity_marker_needs_annotation(
+            &super::DenseEntityMarker {
+                entity_count: 4,
+                community_id: Some(3),
+                community_count: 1,
+                ..Default::default()
+            }
+        ));
+        assert!(super::dense_entity_marker_needs_annotation(
+            &super::DenseEntityMarker {
+                entity_count: 1,
+                community_id: Some(3),
+                community_count: 1,
+                proxy_count: 1,
+                ..Default::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn dense_quotient_edges_keep_direction_and_bound_visible_interactions() {
+        let centers = std::collections::HashMap::from([
+            (0, egui::pos2(10.0, 10.0)),
+            (1, egui::pos2(20.0, 20.0)),
+            (2, egui::pos2(30.0, 30.0)),
+        ]);
+        let mut interactions = vec![super::CommunityInteraction {
+            first_community: 99,
+            second_community: 100,
+            relationship_record_count: 10_000,
+            ..Default::default()
+        }];
+        interactions.extend((0..300).map(|index| super::CommunityInteraction {
+            first_community: 0,
+            second_community: if index % 2 == 0 { 1 } else { 2 },
+            relationship_record_count: 300 - index,
+            first_to_second_record_count: 200 - index.min(200),
+            second_to_first_record_count: index.min(100),
+            undirected_record_count: 7,
+            distinct_endpoint_pair_count: 19,
+            ..Default::default()
+        }));
+
+        let visible = super::dense_visible_community_interactions(&interactions, &centers)
+            .collect::<Vec<_>>();
+
+        assert_eq!(visible.len(), super::DENSE_CHART_COMMUNITY_EDGE_LIMIT);
+        assert_eq!(visible[0].relationship_record_count, 300);
+        assert_eq!(visible[0].first_to_second_record_count, 200);
+        assert_eq!(visible[0].second_to_first_record_count, 0);
+        assert_eq!(visible[0].undirected_record_count, 7);
+        assert_eq!(visible[0].distinct_endpoint_pair_count, 19);
+        assert_eq!(visible.last().unwrap().relationship_record_count, 61);
+    }
+
+    #[test]
+    fn dense_quotient_edge_hover_uses_distance_to_the_rendered_segment() {
+        let start = egui::pos2(10.0, 10.0);
+        let end = egui::pos2(30.0, 10.0);
+        assert_eq!(
+            super::point_segment_distance_sq(egui::pos2(20.0, 10.0), start, end),
+            0.0
+        );
+        assert_eq!(
+            super::point_segment_distance_sq(egui::pos2(20.0, 14.0), start, end),
+            16.0
+        );
+        assert_eq!(
+            super::point_segment_distance_sq(egui::pos2(40.0, 10.0), start, end),
+            100.0
+        );
     }
 
     #[test]
