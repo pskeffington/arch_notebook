@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "result": "PASS",
+  "suite": "clinton_doj_oig_pdf_text_extraction_speed",
+  "input": {
+    "filename": "clinton-email-server-doj-oig-2018.pdf",
+    "classification": "2018 DOJ OIG investigative report; not the Clinton mailbox export",
+    "bytes": 8681862,
+    "pages": 568,
+    "pdf_version": "1.7",
+    "sha256": "b8a52e6077e1a31b28890b3e73a575c7c28e4eba1276c657c13d324bfa414501"
+  },
+  "operation": "pdftotext -layout -enc UTF-8 INPUT.pdf /dev/null",
+  "tool": "Poppler pdftotext 26.11.0",
+  "runs": [
+    {"exit_code": 0, "elapsed_ms": 1485.981, "stderr_bytes": 0},
+    {"exit_code": 0, "elapsed_ms": 1522.204, "stderr_bytes": 0},
+    {"exit_code": 0, "elapsed_ms": 1347.640, "stderr_bytes": 0},
+    {"exit_code": 0, "elapsed_ms": 1248.725, "stderr_bytes": 0},
+    {"exit_code": 0, "elapsed_ms": 1344.417, "stderr_bytes": 0}
+  ],
+  "elapsed_ms_min": 1248.725,
+  "elapsed_ms_median": 1347.640,
+  "elapsed_ms_max": 1522.204,
+  "full_extraction_check": {
+    "result": "PASS",
+    "text_bytes": 1772280,
+    "form_feed_page_boundaries": 568,
+    "text_sha256": "e36d7b98015f4be5ec7ba923e376f2a4cc77a91451974de1b5c47145ada9a41d",
+    "temporary_output_removed": true
+  },
+  "limitations": [
+    "Not the Clinton mailbox export",
+    "Does not measure Arch Notebook case loading or topology analysis",
+    "Does not establish extraction completeness, OCR, TRANS, Qwen, or human review",
+    "Repeated timings include process startup and use a warm filesystem page cache"
+  ],
+  "related_34_116_ms_result": "synthetic 100k-entity/1m-link chart frame; not Clinton data"
+}
