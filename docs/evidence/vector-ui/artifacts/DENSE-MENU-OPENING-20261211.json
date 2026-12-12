@@ -6,36 +6,48 @@
     "relationships": 400000,
     "distinct_relationship_types": 100
   },
-  "baseline": {
+  "pre_fix_baseline": {
     "relationship_filter_activation_frame_ms": 45.541,
-    "relationship_filter_cache_build_ms": 40.275,
+    "relationship_filter_eager_cache_build_ms": 40.275,
     "link_creation_activation_frame_ms": 67.947
   },
-  "post_fix_app_update_only": {
-    "preparation_frames": 98,
-    "relationship_type_options": 105,
-    "relationship_filter_max_frame_ms": 4.441,
-    "link_creation_entity_options": 40000,
-    "link_creation_relationship_type_options": 105,
-    "link_creation_max_frame_ms": 14.415,
+  "first_batched_combined_measurement": {
+    "link_creation_max_app_update_plus_egui_tessellation_ms": 18.996664,
     "frame_budget_ms": 16.667,
-    "preparation_indicator_seen": true,
+    "result": "FAIL"
+  },
+  "final_combined_app_update_and_egui_tessellation": {
+    "relationship_filter": {
+      "relationship_type_options": 105,
+      "preparation_frames": 98,
+      "max_frame_ms": 6.069848,
+      "preparation_indicator_seen": true,
+      "result": "PASS"
+    },
+    "link_creation_menu": {
+      "link_entity_options": 40000,
+      "relationship_type_options": 105,
+      "preparation_frames": 196,
+      "max_frame_ms": 12.567894,
+      "preparation_indicator_seen": true,
+      "entity_batch_size": 2048,
+      "result": "PASS"
+    },
+    "frame_budget_ms": 16.667,
+    "test_command_exit_code": 0,
+    "tests_passed": 2,
+    "tests_failed": 0,
+    "optimized_test_binary_build_seconds": 220,
+    "test_execution_seconds": 4.88
+  },
+  "other_checks": {
+    "cargo_fmt_all_check": "PASS",
+    "git_diff_check": "PASS",
+    "cargo_check_tests_release_locked_offline_exit_code": 0,
     "result": "PASS"
   },
-  "previous_full_release_suite": {
-    "passed": 207,
-    "failed": 0,
-    "ignored": 16,
-    "result": "PASS"
-  },
-  "current_combined_app_update_and_egui_tessellation_run": {
-    "result": "BLOCKED",
-    "reason": "optimized stress-test command did not return an exit status; no Cargo/rustc process remained active",
-    "test_target_check_exit_code": 0
-  },
-  "limits": [
-    "App::update-only historical measurements do not include egui tessellation",
-    "Headless CPU measurements do not establish native GPU/compositor performance",
-    "Synthetic fixture measurements are not Clinton mailbox processing results"
+  "limitations": [
+    "Headless CPU timings include app update and egui tessellation, not native GPU/compositor or hardware input latency",
+    "Fixture is synthetic and does not measure Clinton mailbox processing"
   ]
 }
