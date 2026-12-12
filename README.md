@@ -24,6 +24,8 @@
 
 **Current-head chart and selected-node expansion at 1m records (2026-12-12):** exact sampled-route selection, zoom, label disclosure, and full expansion to 1,000,000 inspectable records passed; maximum expansion UI update was 4.945 ms across 245 progress frames. See [million-record graph interaction evidence](docs/evidence/vector-ui/CURRENT-HEAD-CHART-AND-EXPANSION-1M-20261212.md).
 
+**Current-head topology proxy label reachability at 100k entities (2026-12-12):** the production analysis pane exposed the last proxy label at the tail of a 100,000-entity chart; 20 warm frame samples had a 5.397 ms maximum. See [proxy label visibility evidence](docs/evidence/vector-ui/CURRENT-HEAD-TOPOLOGY-PROXY-TAIL-100K-20261212.md).
+
 **Current-head zoom refresh at 100k/1m (2026-12-12):** 20 zoom steps peaked at 6.351 ms per update; latest geometry was ready in 9.954 ms at zoom 3.0 with 34,998 entities in view. Synthetic headless CPU evidence; see [zoom refresh report](docs/evidence/vector-ui/CURRENT-HEAD-ZOOM-REFRESH-100K-1M-20261212.md).
 
 **Current-head existing-chart merge at 50k/500k (2026-12-12):** immutable import snapshot completed in 245 bounded frames, with 10.564 ms maximum frame; the merge completed in 1.343 s and preserved the existing graph while adding one relationship. Synthetic headless CPU evidence; see [merge snapshot report](docs/evidence/vector-ui/CURRENT-HEAD-MERGE-50K-500K-20261212.md).
