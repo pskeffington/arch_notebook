@@ -18,6 +18,8 @@
 
 **Current-head malformed GraphML recovery at 100k items (2026-12-12):** a truncated 10k-node/90k-edge import was rejected with a parse error, preserved the original chart unchanged, and kept the maximum UI frame to 9.784 ms. The new regression test passes; full release suite now passes 208/0/16. See [failure recovery evidence](docs/evidence/vector-ui/CURRENT-HEAD-GRAPHML-TRUNCATED-FAILURE-100K-20261212.md).
 
+**Current-head CSV import UI cancellation at 500k rows (2026-12-12):** the test now waits for ≥10k rows of worker progress, clicks the visible Cancel import control, and verifies the worker stops before completion with the active chart unchanged. See [CSV cancellation evidence](docs/evidence/vector-ui/CURRENT-HEAD-CSV-IMPORT-UI-CANCEL-500K-20261212.md).
+
 **Current-head zoom refresh at 100k/1m (2026-12-12):** 20 zoom steps peaked at 6.351 ms per update; latest geometry was ready in 9.954 ms at zoom 3.0 with 34,998 entities in view. Synthetic headless CPU evidence; see [zoom refresh report](docs/evidence/vector-ui/CURRENT-HEAD-ZOOM-REFRESH-100K-1M-20261212.md).
 
 **Current-head existing-chart merge at 50k/500k (2026-12-12):** immutable import snapshot completed in 245 bounded frames, with 10.564 ms maximum frame; the merge completed in 1.343 s and preserved the existing graph while adding one relationship. Synthetic headless CPU evidence; see [merge snapshot report](docs/evidence/vector-ui/CURRENT-HEAD-MERGE-50K-500K-20261212.md).

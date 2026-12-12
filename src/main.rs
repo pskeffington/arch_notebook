@@ -72525,7 +72525,7 @@ mod tests {
         writer
             .write_all(b"source,target,relationship,connection_id\n")
             .expect("write CSV header");
-        for index in 0..100_000usize {
+        for index in 0..500_000usize {
             writeln!(writer, "Cancel Alpha,Cancel Beta,EMAIL,record-{index}")
                 .expect("write CSV relationship");
         }
@@ -72544,11 +72544,44 @@ mod tests {
             .as_ref()
             .expect("worker exposes cancellation")
             .clone();
-        cancel.store(true, super::Ordering::Relaxed);
+        let progress = app
+            .delimited_import_progress
+            .as_ref()
+            .expect("worker exposes progress")
+            .clone();
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut time = 0.0;
+        let mut shapes =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        while progress.load(super::Ordering::Relaxed) < 10_000
+            && app.delimited_import_worker.is_some()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "CSV import reports progress before cancellation"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            time += 1.0 / 60.0;
+            shapes = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        }
+        let rows_at_cancel = progress.load(super::Ordering::Relaxed);
+        assert!(rows_at_cancel >= 10_000, "progress was {rows_at_cancel}");
+        assert!(
+            rows_at_cancel < 500_000,
+            "import completed before cancellation"
+        );
+        assert!(find_headless_text_point(&shapes, "Cancel import").is_some());
+        let _cancel_clicked = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &shapes,
+            "Cancel import",
+        );
+        assert!(cancel.load(super::Ordering::Relaxed));
         while app.delimited_import_worker.is_some() {
             assert!(
                 std::time::Instant::now() < deadline,
