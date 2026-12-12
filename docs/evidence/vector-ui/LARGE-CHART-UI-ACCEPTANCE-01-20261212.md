@@ -78,3 +78,10 @@ The expected local inputs were checked without opening their contents:
 - `findmnt -t nfs,nfs4,cifs`: no matching mount in this runtime.
 
 Therefore current-head Clinton-case chart testing is **BLOCKED / NOT RUN**; older Clinton acceptance reports remain historical evidence only. Resume the real-corpus test once the TRANSCRIBE share is mounted in this runtime.
+
+## Native startup probe
+
+- Generated a fictional 10,000-entity / 30,000-link sparse case at `/tmp/arch-notebook-native-10k.case.json` (SHA-256 `be06fe7d72b1df3704e26a9b3cf0e792aa3de39e5b36066c7175b66f49fbebbe`).
+- Launching with Wayland failed: `WinitEventLoop ... WaylandError(Connection(NoCompositor))`.
+- Launching through X11 fallback with temporary `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `XDG_STATE_HOME` succeeded; `xwininfo` observed an `Arch Notebook · Link Analysis` 1440×900 window.
+- **Visual review: BLOCKED / NOT PASS.** `spectacle` aborted and ImageMagick/FFmpeg could not capture the X display. The app instance was closed after the probe; no screenshot or visual rendering claim is made.
