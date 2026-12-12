@@ -18,6 +18,8 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offli
 
 Result: exit `0`; 1 passed, 0 failed, 223 filtered; test execution 0.15 s after fixture setup. The regression requires progress to reach at least 10,000 rows and strictly less than 500,000 before the UI button is clicked.
 
+Three additional consecutive runs on commit `0fb5deaf68f3c026dcdc66d77f0860f53d742624` also exited `0` (test durations 0.26 s, 0.07 s, and 0.10 s). Each run independently regenerated the 500,000-row input and exercised the visible button after the progress gate, checking cancellation before completion and chart preservation.
+
 The full suite after this change:
 
 ```sh
