@@ -35,6 +35,17 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offli
 
 **Exit code 0 — 209 passed, 0 failed, 17 ignored**, finished in 15.16 seconds. Ignored tests are not counted as passing in this suite; the three above were invoked separately.
 
+Two additional 500k-row cancellation/recovery tests were run separately and each exited 0:
+
+```sh
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline \
+  desktop_delimited_import_cancel_keeps_large_case_unchanged -- --nocapture
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline \
+  desktop_delimited_inspection_cancel_clears_stale_preview_on_large_csv -- --nocapture
+```
+
+**PASS:** canceling the 500,000-row desktop import preserved the active chart; canceling 500,000-row inspection cleared the stale preview. Both fixtures were temporary synthetic CSVs and removed by their test cleanup.
+
 ## Boundaries
 
 - Headless UI frame timings do not measure a native GPU, display compositor, or physical pointer interaction.
