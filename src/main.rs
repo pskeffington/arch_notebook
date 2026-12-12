@@ -62,6 +62,7 @@ struct AppUpdatePhaseSample {
     background_worker_poll_ns: u128,
     state_prepare_ns: u128,
     chart_state_snapshot_ns: u128,
+    chart_canvas_panel_ns: u128,
     central_panel_ns: u128,
     topology_poll_ns: u128,
     total_ns: u128,
@@ -34277,6 +34278,11 @@ impl eframe::App for App {
                         self.case.links.len(),
                         self.case.labels.len(),
                     );
+                    #[cfg(test)]
+                    {
+                        measured_phases.chart_canvas_panel_ns =
+                            chart_canvas_panel_started.elapsed().as_nanos();
+                    }
                     let chart_analysis_panel_started = Instant::now();
                     // Reuse the chart index across topology labels; dense builds stay off the UI thread.
                     let (analysis_entity_indices, analysis_entity_index_pending) =
@@ -62253,6 +62259,7 @@ mod tests {
                     "background_worker_poll_ms": app_phases.background_worker_poll_ns as f64 / 1_000_000.0,
                     "state_prepare_ms": app_phases.state_prepare_ns as f64 / 1_000_000.0,
                     "chart_state_snapshot_ms": app_phases.chart_state_snapshot_ns as f64 / 1_000_000.0,
+                    "chart_canvas_panel_ms": app_phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
                     "central_panel_ms": app_phases.central_panel_ns as f64 / 1_000_000.0,
                     "topology_poll_ms": app_phases.topology_poll_ns as f64 / 1_000_000.0,
                 });
