@@ -76,6 +76,7 @@ struct AppUpdatePhaseSample {
     chart_canvas_render_ns: u128,
     chart_canvas_panel_ns: u128,
     chart_most_connected_ns: u128,
+    chart_navigator_ns: u128,
     chart_relationship_paint_ns: u128,
     chart_entity_paint_ns: u128,
     central_panel_ns: u128,
@@ -33621,15 +33622,31 @@ impl eframe::App for App {
                             navigator_rect.min + egui::vec2(8.0, 26.0),
                             navigator_rect.max - egui::vec2(8.0, 8.0),
                         );
+                        let navigator_graph_overview = if topology_quotient_mode {
+                            self.community_analysis.as_deref().map(|analysis| {
+                                dense_community_graph_overview(
+                                    analysis,
+                                    navigator_map,
+                                    1.0,
+                                    egui::Vec2::ZERO,
+                                    self.community_graph_edge_offset,
+                                )
+                            })
+                        } else {
+                            None
+                        };
                         let navigator_sample_started = Instant::now();
-                        let navigator_entity_indices =
+                        let navigator_entity_indices = if topology_quotient_mode {
+                            Vec::new()
+                        } else {
                             chart_navigator_entity_sample_indices_from_entity_indices(
-                            self.case.entities.len(),
-                            &entity_indices,
-                            &self.selected_entities,
-                            self.selected,
-                            self.chart_focus_group.as_ref(),
-                        );
+                                self.case.entities.len(),
+                                &entity_indices,
+                                &self.selected_entities,
+                                self.selected,
+                                self.chart_focus_group.as_ref(),
+                            )
+                        };
                         record_chart_diagnostic(
                             "navigator_entity_sample",
                             navigator_sample_started.elapsed(),
@@ -33637,8 +33654,8 @@ impl eframe::App for App {
                             self.case.links.len(),
                             navigator_entity_indices.len(),
                         );
-                        let navigator_is_sampled =
-                            navigator_entity_indices.len() < self.case.entities.len();
+                        let navigator_is_sampled = !topology_quotient_mode
+                            && navigator_entity_indices.len() < self.case.entities.len();
                         p.rect_filled(
                             navigator_rect,
                             6.0,
@@ -33653,7 +33670,9 @@ impl eframe::App for App {
                         p.text(
                             navigator_rect.left_top() + egui::vec2(9.0, 8.0),
                             egui::Align2::LEFT_TOP,
-                            if navigator_is_sampled {
+                            if topology_quotient_mode {
+                                "NAVIGATOR · QUOTIENT GRAPH · CLICK OR DRAG"
+                            } else if navigator_is_sampled {
                                 "NAVIGATOR · SAMPLED · CLICK OR DRAG"
                             } else {
                                 "NAVIGATOR · CLICK OR DRAG"
@@ -33663,56 +33682,115 @@ impl eframe::App for App {
                         );
                         let navigator_started = Instant::now();
                         let map_point = |entity: &Entity| chart_navigator_map_point(entity, navigator_map, coordinates);
-                        let navigator_link_indices = if dense_chart_mode {
-                            chart_dense_relationship_sample_indices(
-                                self.case.links.len(),
-                                chart_zoom,
-                            )
-                        } else {
-                            (0..self.case.links.len()).collect()
-                        };
-                        for link_index in navigator_link_indices {
-                            let Some(link) = self.case.links.get(link_index) else {
-                                continue;
-                            };
-                            if let (Some(from), Some(to)) = (
-                                entity_indices
-                                    .get(&link.from)
-                                    .and_then(|index| self.case.entities.get(*index)),
-                                entity_indices
-                                    .get(&link.to)
-                                    .and_then(|index| self.case.entities.get(*index)),
-                            ) {
+                        if let Some(overview) = navigator_graph_overview.as_ref() {
+                            for edge in &overview.edges {
+                                let (Some(from), Some(to)) = (
+                                    overview.nodes.get(edge.first_node),
+                                    overview.nodes.get(edge.second_node),
+                                ) else {
+                                    continue;
+                                };
+                                let color = egui::Color32::from_rgba_unmultiplied(
+                                    111, 184, 211, 150,
+                                );
                                 p.line_segment(
-                                    [map_point(from), map_point(to)],
-                                    (0.7, egui::Color32::from_rgba_unmultiplied(87, 112, 129, 120)),
+                                    [from.center, to.center],
+                                    egui::Stroke::new(0.65_f32, color),
+                                );
+                                if edge.first_to_second_record_count > 0 {
+                                    paint_dense_community_arrow(
+                                        &p,
+                                        from.center,
+                                        to.center,
+                                        color,
+                                        0.55,
+                                    );
+                                }
+                                if edge.second_to_first_record_count > 0 {
+                                    paint_dense_community_arrow(
+                                        &p,
+                                        to.center,
+                                        from.center,
+                                        color,
+                                        0.55,
+                                    );
+                                }
+                            }
+                            for node in &overview.nodes {
+                                let radius = (2.0
+                                    + (node.communities.len() as f32).sqrt() * 0.4)
+                                    .clamp(2.0, 5.0);
+                                let color = node
+                                    .communities
+                                    .first()
+                                    .map_or(cyan, |id| dense_community_marker_color(*id));
+                                p.circle_filled(node.center, radius, color);
+                                if node.proxy_count > 0 {
+                                    p.circle_stroke(
+                                        node.center,
+                                        radius + 1.0,
+                                        egui::Stroke::new(
+                                        0.8_f32,
+                                            egui::Color32::from_rgb(236, 174, 83),
+                                        ),
+                                    );
+                                }
+                            }
+                        } else {
+                            let navigator_link_indices = if dense_chart_mode {
+                                chart_dense_relationship_sample_indices(
+                                    self.case.links.len(),
+                                    chart_zoom,
+                                )
+                            } else {
+                                (0..self.case.links.len()).collect()
+                            };
+                            for link_index in navigator_link_indices {
+                                let Some(link) = self.case.links.get(link_index) else {
+                                    continue;
+                                };
+                                if let (Some(from), Some(to)) = (
+                                    entity_indices
+                                        .get(&link.from)
+                                        .and_then(|index| self.case.entities.get(*index)),
+                                    entity_indices
+                                        .get(&link.to)
+                                        .and_then(|index| self.case.entities.get(*index)),
+                                ) {
+                                    p.line_segment(
+                                        [map_point(from), map_point(to)],
+                                        (
+                                            0.7,
+                                            egui::Color32::from_rgba_unmultiplied(87, 112, 129, 120),
+                                        ),
+                                    );
+                                }
+                            }
+                            for entity_index in navigator_entity_indices {
+                                let Some(entity) = self.case.entities.get(entity_index) else {
+                                    continue;
+                                };
+                                let selected = self.selected_entities.contains(&entity.id);
+                                let in_group = self
+                                    .chart_focus_group
+                                    .as_ref()
+                                    .is_some_and(|group| group.contains(&entity.id));
+                                p.circle_filled(
+                                    map_point(entity),
+                                    if selected { 3.2 } else { 2.2 },
+                                    if in_group {
+                                        egui::Color32::from_rgb(184, 151, 232)
+                                    } else if selected {
+                                        cyan
+                                    } else {
+                                        egui::Color32::from_rgb(
+                                            entity.color[0],
+                                            entity.color[1],
+                                            entity.color[2],
+                                        )
+                                    },
                                 );
                             }
-                        }
-                        for entity_index in navigator_entity_indices {
-                            let Some(entity) = self.case.entities.get(entity_index) else {
-                                continue;
-                            };
-                            let selected = self.selected_entities.contains(&entity.id);
-                            let in_group = self
-                                .chart_focus_group
-                                .as_ref()
-                                .is_some_and(|group| group.contains(&entity.id));
-                            p.circle_filled(
-                                map_point(entity),
-                                if selected { 3.2 } else { 2.2 },
-                                if in_group {
-                                    egui::Color32::from_rgb(184, 151, 232)
-                                } else if selected {
-                                    cyan
-                                } else {
-                                    egui::Color32::from_rgb(
-                                        entity.color[0],
-                                        entity.color[1],
-                                        entity.color[2],
-                                    )
-                                },
-                            );
                         }
                         let visible_min = rect.center()
                             + (rect.min - rect.center() - self.chart_pan) / self.chart_zoom;
@@ -33736,6 +33814,11 @@ impl eframe::App for App {
                             self.case.links.len(),
                             self.case.labels.len(),
                         );
+                        #[cfg(test)]
+                        {
+                            measured_phases.chart_navigator_ns =
+                                navigator_started.elapsed().as_nanos();
+                        }
                         if response.clicked()
                             && let Some(pos) = response.interact_pointer_pos()
                         {
@@ -62510,6 +62593,7 @@ mod tests {
                     "chart_analysis_panel_ms": app_phases.chart_analysis_panel_ns as f64 / 1_000_000.0,
                     "chart_canvas_panel_ms": app_phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
                     "chart_most_connected_ms": app_phases.chart_most_connected_ns as f64 / 1_000_000.0,
+                    "chart_navigator_ms": app_phases.chart_navigator_ns as f64 / 1_000_000.0,
                     "chart_relationship_paint_ms": app_phases.chart_relationship_paint_ns as f64 / 1_000_000.0,
                     "chart_entity_paint_ms": app_phases.chart_entity_paint_ns as f64 / 1_000_000.0,
                     "central_panel_ms": app_phases.central_panel_ns as f64 / 1_000_000.0,
@@ -63122,6 +63206,116 @@ mod tests {
                 .iter()
                 .any(|text| text.starts_with("TOPOLOGY GRAPH ·")),
             "dense chart identifies its quotient graph: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "NAVIGATOR · QUOTIENT GRAPH · CLICK OR DRAG"),
+            "the navigator should show the compressed topology rather than sampled source entities: {texts:?}"
+        );
+        fn navigator_background_rect(shape: &egui::Shape) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == egui::Color32::from_rgba_unmultiplied(15, 25, 34, 238) =>
+                {
+                    Some(rect.rect)
+                }
+                egui::Shape::Vec(children) => children.iter().find_map(navigator_background_rect),
+                _ => None,
+            }
+        }
+        let navigator_rect = shapes
+            .iter()
+            .find_map(|clipped| navigator_background_rect(&clipped.shape))
+            .expect("quotient navigator background is painted");
+        let navigator_map = egui::Rect::from_min_max(
+            navigator_rect.min + egui::vec2(8.0, 26.0),
+            navigator_rect.max - egui::vec2(8.0, 8.0),
+        );
+        let navigator_target = egui::pos2(
+            navigator_map.left() + navigator_map.width() * 0.22,
+            navigator_map.top() + navigator_map.height() * 0.28,
+        );
+        let pan_before_navigator_click = app.chart_pan;
+        time += 1.0 / 60.0;
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(navigator_target),
+                egui::Event::PointerButton {
+                    pos: navigator_target,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: navigator_target,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        assert!(
+            (app.chart_pan - pan_before_navigator_click).length() > 1.0,
+            "clicking the quotient navigator should pan the quotient graph"
+        );
+        let pan_before_navigator_drag = app.chart_pan;
+        let drag_start = egui::pos2(
+            navigator_map.left() + navigator_map.width() * 0.58,
+            navigator_map.top() + navigator_map.height() * 0.62,
+        );
+        let drag_end = drag_start + egui::vec2(18.0, 14.0);
+        time += 1.0 / 60.0;
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(drag_start),
+                egui::Event::PointerButton {
+                    pos: drag_start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerMoved(drag_end)],
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: drag_end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        assert!(
+            (app.chart_pan - pan_before_navigator_drag).length() > 1.0,
+            "dragging the quotient navigator should pan the quotient graph"
         );
         assert!(
             texts
