@@ -8,6 +8,8 @@
 
 **Current-head CSV desktop import at 50k/500k (2026-12-12):** the 29.4 MB generated CSV imported through the UI in 2.665 s, progress reached all 550k rows, and the maximum UI poll frame was 9.215 ms. Synthetic headless CPU evidence; external format interoperability is not established. See [CSV import evidence](docs/evidence/vector-ui/CURRENT-HEAD-CSV-IMPORT-50K-500K-20261212.md).
 
+**Current-head timeline-filter latency fix (2026-12-12):** on the 40k/400k case at zoom 3 with a date range active, repeated full-link date-label scans caused 62.9–63.4 ms median update frames. An ordinal index now resolves range labels from cache; five-sample app-update maxima are 7.688–7.848 ms and tessellation maxima 2.713–2.716 ms, within the 16.667 ms budget. Full release suite: 207 passed, 0 failed, 16 ignored. See [timeline-filter evidence](docs/evidence/vector-ui/CURRENT-HEAD-TIMELINE-FILTER-40K-400K-20261212.md).
+
 **Current-head GraphML UI import at 100k items (2026-12-12):** 10k entities and 90k links imported in 5.991 s across 2,440 UI frames; the maximum frame was 10.555 ms against a 16.667 ms target. This is synthetic headless CPU evidence and does not establish IBM interoperability. See [GraphML UI import evidence](docs/evidence/vector-ui/CURRENT-HEAD-GRAPHML-IMPORT-100K-20261212.md).
 
 **Current-head File → Open at 100k/1m (2026-12-12):** the 455.6 MB synthetic case loaded in 2.304 s; 442 loading UI frames peaked at 0.500 ms and the first complete chart frame measured 4.638 ms. Cancellation followed by an immediate replacement load passed. See [File → Open scale evidence](docs/evidence/vector-ui/CURRENT-HEAD-FILE-OPEN-100K-1M-20261212.md).

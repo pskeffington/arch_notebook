@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "source_commit": "9979aa13a39b10109aece86e8c1533743896d4b3",
+  "fixture": {
+    "classification": "fictional synthetic temporary case",
+    "sha256": "68308c5e09ea41527bea8169ed1fa842410632642925b0e3e2289a1dd699c2ab",
+    "entities": 40000,
+    "relationships": 400000
+  },
+  "scenario": {
+    "show_timeline": true,
+    "timeline_range_enabled": true,
+    "zoom": 3.0,
+    "iterations": 5,
+    "warmups": 5,
+    "viewport_points": [
+      1440,
+      900
+    ]
+  },
+  "before_fix": {
+    "cause": "visible timeline range labels each scanned and reparsed the full link list twice per frame",
+    "variants": [
+      {
+        "culling_enabled": true,
+        "app_update_median_ms": 63.407308,
+        "app_update_max_ms": 67.596458,
+        "tessellation_median_ms": 0.771712,
+        "tessellation_max_ms": 0.920894,
+        "conservative_separate_max_sum_ms": 68.517352
+      },
+      {
+        "culling_enabled": false,
+        "app_update_median_ms": 62.890105,
+        "app_update_max_ms": 65.628658,
+        "tessellation_median_ms": 0.9384,
+        "tessellation_max_ms": 1.184913,
+        "conservative_separate_max_sum_ms": 66.813571
+      }
+    ],
+    "result": "FAIL"
+  },
+  "after_fix": {
+    "fix": "build first-link-by-date-ordinal index with timeline date cache; use indexed endpoint labels",
+    "variants": [
+      {
+        "culling_enabled": true,
+        "first_update_frame_ms": 9.166237,
+        "app_update_median_ms": 6.944545,
+        "app_update_max_ms": 7.688432,
+        "tessellation_median_ms": 2.054612,
+        "tessellation_max_ms": 2.71291,
+        "conservative_separate_max_sum_ms": 10.401342,
+        "route_pick_probe": "PASS"
+      },
+      {
+        "culling_enabled": false,
+        "first_update_frame_ms": 8.074188,
+        "app_update_median_ms": 7.033328,
+        "app_update_max_ms": 7.847831,
+        "tessellation_median_ms": 2.202788,
+        "tessellation_max_ms": 2.715988,
+        "conservative_separate_max_sum_ms": 10.563819,
+        "route_pick_probe": "PASS"
+      }
+    ],
+    "frame_budget_ms": 16.667,
+    "result": "PASS"
+  },
+  "checks": {
+    "timeline_cache_regression_test": {
+      "result": "PASS",
+      "exit_code": 0
+    },
+    "full_release_suite": {
+      "result": "PASS",
+      "passed": 207,
+      "failed": 0,
+      "ignored": 16,
+      "elapsed_seconds": 25.43
+    },
+    "cargo_fmt_check": "PASS",
+    "git_diff_check": "PASS",
+    "cargo_check_tests_release_locked_offline_exit_code": 0
+  },
+  "limits": [
+    "Headless CPU measurements do not include native GPU/compositor or physical input latency",
+    "Synthetic case is not the Clinton mailbox or a corpus processing benchmark"
+  ]
+}
