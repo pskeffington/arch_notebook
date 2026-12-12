@@ -1,0 +1,66 @@
+{
+  "application": {
+    "name": "arch-notebook",
+    "schema_version": 1,
+    "version": "0.1.0"
+  },
+  "checks": {
+    "application_version": {
+      "status": "PASS",
+      "version": {
+        "name": "arch-notebook",
+        "schema_version": 1,
+        "version": "0.1.0"
+      }
+    },
+    "binary_digest": {
+      "sha256": "e979b59320eabe57162130478739d70f375fa1e0e4744abc2d736c29f12429b3",
+      "status": "PASS"
+    },
+    "candidate_source": {
+      "source_inputs_dirty": false,
+      "status": "PASS"
+    },
+    "community_fixture_integrity": {
+      "entity_count": 12,
+      "relationship_count": 22,
+      "sha256": "ca5970321189695721a2a83f81b4c49a24c163f368780294ecdcf2dd2e29ec30",
+      "status": "PASS"
+    },
+    "correctness_fixture_integrity": {
+      "sha256": "3170844fdc9db636dcb8dc9505075e486ec060790692bf6dc76cc9b32afe7f5f",
+      "status": "PASS"
+    },
+    "fixture_digest": {
+      "sha256": "3170844fdc9db636dcb8dc9505075e486ec060790692bf6dc76cc9b32afe7f5f",
+      "status": "PASS"
+    },
+    "fixture_structure": {
+      "entity_count": 8,
+      "relationship_count": 8,
+      "status": "PASS"
+    },
+    "qa_tool_integrity": {
+      "files_checked": 8,
+      "status": "PASS"
+    },
+    "sandbox": {
+      "message": "bubblewrap probes passed",
+      "network_isolated": false,
+      "status": "PASS"
+    }
+  },
+  "created_at_utc": "2026-12-12T22:07:29.787706+00:00",
+  "fixture_kind": "correctness",
+  "gui": {
+    "native_review": "PENDING",
+    "status": "NOT_RUN"
+  },
+  "package_sha256": null,
+  "qwen_review": {
+    "status": "NOT_RUN"
+  },
+  "schema": "arch-notebook-gui-qa-run/v1",
+  "source_commit": "9b19d70de4d632286eb49a7a08937661b57f3b4c",
+  "status": "PASS"
+}
