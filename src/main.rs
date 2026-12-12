@@ -63115,6 +63115,10 @@ mod tests {
             groups,
             community_by_entity,
             interactions,
+            // Production analysis precomputes this vector. Supplying exact
+            // zero counts here keeps the stress case on that hot path instead
+            // of measuring the compatibility fallback's 100k member scan.
+            proxy_counts_by_community: vec![0; COMMUNITY_COUNT],
             quotient_positions,
             ..Default::default()
         }));
