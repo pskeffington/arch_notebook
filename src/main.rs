@@ -971,8 +971,10 @@ struct NetworkAnalysisMethodCard {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct CommunityAnalysis {
     groups: Vec<Vec<Uuid>>,
+    community_by_entity: HashMap<Uuid, usize>,
     interactions: Vec<CommunityInteraction>,
     proxies: Vec<CommunityProxy>,
+    proxy_entity_ids: HashSet<Uuid>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1204,6 +1206,7 @@ struct DenseEntityOverviewWorker {
     graph_revision: u64,
     selected_entity: Option<Uuid>,
     focus_group_revision: u64,
+    community_aware: bool,
     positions: Arc<HashMap<Uuid, egui::Pos2>>,
     cancel: Arc<AtomicBool>,
     receiver: Receiver<DenseEntityOverview>,
@@ -6825,6 +6828,12 @@ impl App {
                     return;
                 }
                 self.community_analysis = Some(std::sync::Arc::new(result.analysis));
+                if let Some(worker) = self.dense_entity_overview_worker.take() {
+                    worker.cancel.store(true, Ordering::Release);
+                }
+                if let Some(cache) = self.chart_entity_position_cache.as_mut() {
+                    cache.dense_overview = None;
+                }
                 self.status = "COMMUNITY DETECTION COMPLETE".into();
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
@@ -8066,6 +8075,9 @@ impl App {
                                     worker_key.viewport,
                                     &individually_painted,
                                     focus_group.as_ref(),
+                                    None,
+                                    None,
+                                    0,
                                 );
                                 (selected, focus_group, overview)
                             });
@@ -8127,10 +8139,13 @@ impl App {
         context: &egui::Context,
         individually_painted_entity: Option<Uuid>,
     ) -> Arc<DenseEntityOverview> {
+        let community_analysis = self.community_analysis.clone();
+        let community_aware = community_analysis.is_some();
         if let Some(cache) = self.chart_entity_position_cache.as_ref()
             && let Some(overview) = &cache.dense_overview
             && overview.selected_entity == individually_painted_entity
             && overview.focus_group_revision == self.chart_focus_group_revision
+            && overview.overview.community_aware == community_aware
         {
             return Arc::clone(&overview.overview);
         }
@@ -8145,6 +8160,7 @@ impl App {
         let stale_overview = cache
             .dense_overview
             .as_ref()
+            .filter(|overview| overview.overview.community_aware == community_aware)
             .map(|overview| Arc::clone(&overview.overview));
         let focus_group = self.chart_focus_group.clone();
 
@@ -8156,6 +8172,7 @@ impl App {
                     && worker.graph_revision == graph_revision
                     && worker.selected_entity == individually_painted_entity
                     && worker.focus_group_revision == focus_group_revision
+                    && worker.community_aware == community_aware
                     && Arc::ptr_eq(&worker.positions, &positions)
             });
         if !worker_matches && let Some(worker) = self.dense_entity_overview_worker.take() {
@@ -8203,6 +8220,20 @@ impl App {
             let worker_positions = Arc::clone(&positions);
             let worker_focus_group = focus_group.clone();
             let worker_individually_painted = individually_painted.clone();
+            let worker_community_by_entity = community_analysis
+                .as_ref()
+                .map(|analysis| analysis.community_by_entity.clone());
+            let worker_proxy_entity_ids = community_analysis
+                .as_ref()
+                .map(|analysis| analysis.proxy_entity_ids.clone());
+            let worker_cross_community_relationship_count =
+                community_analysis.as_ref().map_or(0, |analysis| {
+                    analysis
+                        .interactions
+                        .iter()
+                        .map(|interaction| interaction.relationship_record_count)
+                        .sum()
+                });
             let worker_cancel = Arc::new(AtomicBool::new(false));
             let cancel = Arc::clone(&worker_cancel);
             let (sender, receiver) = mpsc::channel();
@@ -8222,6 +8253,9 @@ impl App {
                         rect,
                         &worker_individually_painted,
                         worker_focus_group.as_ref(),
+                        worker_community_by_entity.as_ref(),
+                        worker_proxy_entity_ids.as_ref(),
+                        worker_cross_community_relationship_count,
                     );
                     if !cancel.load(Ordering::Acquire) {
                         let _ = sender.send(overview);
@@ -8233,6 +8267,7 @@ impl App {
                     graph_revision,
                     selected_entity: individually_painted_entity,
                     focus_group_revision,
+                    community_aware,
                     positions,
                     cancel: worker_cancel,
                     receiver,
@@ -8248,6 +8283,19 @@ impl App {
             rect,
             &individually_painted,
             focus_group.as_ref(),
+            community_analysis
+                .as_ref()
+                .map(|analysis| &analysis.community_by_entity),
+            community_analysis
+                .as_ref()
+                .map(|analysis| &analysis.proxy_entity_ids),
+            community_analysis.as_ref().map_or(0, |analysis| {
+                analysis
+                    .interactions
+                    .iter()
+                    .map(|interaction| interaction.relationship_record_count)
+                    .sum()
+            }),
         ));
         if let Some(cache) = self.chart_entity_position_cache.as_mut() {
             cache.dense_overview = Some(DenseEntityOverviewCache {
@@ -21162,10 +21210,13 @@ fn detected_community_analysis_snapshot(
             })
             .then_with(|| first.entity_id.cmp(&second.entity_id))
     });
+    let proxy_entity_ids = proxies.iter().map(|proxy| proxy.entity_id).collect();
     CommunityAnalysis {
         groups,
+        community_by_entity,
         interactions,
         proxies,
+        proxy_entity_ids,
     }
 }
 
@@ -27776,7 +27827,11 @@ impl eframe::App for App {
                         self.case.labels.len(),
                     );
                     let canvas_w=(ui.available_width()-right-8.0).max(320.0);
-                    self.chart_canvas_aspect = (canvas_w / avail.y.max(1.0)).clamp(0.75, 2.5);
+                    let topology_toolbar = self.page == WorkspacePage::Chart
+                        && (self.case.entities.len() > DENSE_CHART_ENTITY_LIMIT
+                            || chart_should_simplify_relationship_routes(self.case.links.len()));
+                    let canvas_height = (avail.y - if topology_toolbar { 24.0 } else { 0.0 }).max(1.0);
+                    self.chart_canvas_aspect = (canvas_w / canvas_height).clamp(0.75, 2.5);
                     let chart_canvas_panel_started = Instant::now();
                     ui.allocate_ui_with_layout(egui::vec2(canvas_w,avail.y),egui::Layout::top_down(egui::Align::Min),|ui|{
                         ui.set_min_size(egui::vec2(canvas_w,avail.y));
@@ -31790,7 +31845,24 @@ impl eframe::App for App {
                             );
                             return;
                         }
-                        let (rect, mut response)=ui.allocate_exact_size(egui::vec2(canvas_w,avail.y),egui::Sense::click_and_drag());
+                        if topology_toolbar {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("TOPOLOGY COMPRESSION").small().strong().color(cyan));
+                                if let Some(analysis) = self.community_analysis.as_deref() {
+                                    ui.label(format!(
+                                        "{} communities · {} cross-community links",
+                                        analysis.groups.len(),
+                                        analysis.interactions.iter().map(|item| item.relationship_record_count).sum::<usize>(),
+                                    ));
+                                } else if self.community_analysis_worker.is_some() {
+                                    ui.add_enabled(false, egui::Button::new("Detecting communities…"));
+                                } else if ui.small_button("Detect communities").clicked() {
+                                    self.start_community_analysis(ctx);
+                                }
+                                ui.label(egui::RichText::new("Exploratory link partition; not a real-world affiliation claim.").small().color(muted));
+                            });
+                        }
+                        let (rect, mut response)=ui.allocate_exact_size(egui::vec2(canvas_w,canvas_height),egui::Sense::click_and_drag());
                         let p=ui.painter_at(rect);
                         let mut coordinates = ChartCoordinateMap::for_case(&self.case);
                         if response.hovered() {
@@ -32157,9 +32229,18 @@ impl eframe::App for App {
                             let dense_chart_hint = if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
-                                format!(
-                                    "DENSE OVERVIEW · {visible_entities} visible entities condensed to {visible_marks} screen-space marks · select or zoom for detail · all records remain in Connections"
-                                )
+                                if dense_entity_overview.community_aware {
+                                    format!(
+                                        "TOPOLOGY OVERVIEW · {} groups · {} cross-group links · {} proxy entities · {visible_entities} nodes condensed to {visible_marks} marks",
+                                        dense_entity_overview.community_count,
+                                        dense_entity_overview.cross_community_relationship_count,
+                                        dense_entity_overview.proxy_entity_count,
+                                    )
+                                } else {
+                                    format!(
+                                        "DENSE OVERVIEW · {visible_entities} nodes condensed to {visible_marks} spatial marks · detect communities for group colors and proxy rings"
+                                    )
+                                }
                             } else if !focused_route_indices.is_empty() {
                                 "DENSE CHART · focused route sample shown · all records remain in Connections"
                                     .to_owned()
@@ -32621,19 +32702,39 @@ impl eframe::App for App {
                                         } else {
                                             egui::Color32::from_rgb(48, 58, 67)
                                         }
+                                    } else if let Some(community_id) = marker.community_id {
+                                        dense_community_marker_color(community_id)
                                     } else {
                                         border
                                     };
                                     p.circle_filled(c, radius, marker_color);
-                                    if marker.entity_count > 1 || marker.focused_entity_count > 0 {
+                                    if marker.entity_count > 1
+                                        || marker.focused_entity_count > 0
+                                        || marker.community_id.is_some()
+                                        || marker.proxy_count > 0
+                                    {
                                         p.circle_stroke(
                                             c,
                                             radius,
                                             egui::Stroke::new(
                                                 0.8_f32,
-                                                egui::Color32::from_rgba_unmultiplied(220, 236, 242, 210),
+                                                if marker.proxy_count > 0 {
+                                                    egui::Color32::from_rgb(255, 204, 102)
+                                                } else {
+                                                    egui::Color32::from_rgba_unmultiplied(220, 236, 242, 210)
+                                                },
                                             ),
                                         );
+                                        if marker.proxy_count > 0 {
+                                            p.circle_stroke(
+                                                c,
+                                                radius + 1.7,
+                                                egui::Stroke::new(
+                                                1.0_f32,
+                                                    egui::Color32::from_rgb(255, 204, 102),
+                                                ),
+                                            );
+                                        }
                                         p.text(
                                             c,
                                             egui::Align2::CENTER_CENTER,
@@ -38832,6 +38933,7 @@ const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
 const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
 const DENSE_CHART_GROUP_OVERVIEW_LIMIT: usize = 500;
 const DENSE_ENTITY_MARKER_CELL_SIZE: f32 = 32.0;
+const DENSE_ENTITY_COMMUNITY_MARKERS_PER_CELL: usize = 4;
 
 fn chart_should_condense_focused_group(
     group_entity_count: usize,
@@ -38855,6 +38957,9 @@ fn chart_focus_group_representative(group_entities: &[Uuid]) -> Option<Uuid> {
 struct DenseEntityMarker {
     entity_count: usize,
     focused_entity_count: usize,
+    community_id: Option<usize>,
+    community_count: usize,
+    proxy_count: usize,
 }
 
 #[derive(Debug, Default)]
@@ -38862,6 +38967,29 @@ struct DenseEntityOverview {
     visible_entity_count: usize,
     markers: HashMap<usize, DenseEntityMarker>,
     hit_test_indices: Vec<usize>,
+    community_aware: bool,
+    community_count: usize,
+    cross_community_relationship_count: usize,
+    proxy_entity_count: usize,
+}
+
+fn dense_community_marker_color(community_id: usize) -> egui::Color32 {
+    const PALETTE: [[u8; 3]; 12] = [
+        [74, 172, 213],
+        [225, 153, 67],
+        [160, 132, 218],
+        [92, 190, 152],
+        [218, 112, 131],
+        [194, 185, 88],
+        [95, 161, 206],
+        [197, 128, 205],
+        [125, 190, 181],
+        [220, 132, 82],
+        [136, 157, 221],
+        [166, 185, 92],
+    ];
+    let color = PALETTE[community_id % PALETTE.len()];
+    egui::Color32::from_rgb(color[0], color[1], color[2])
 }
 
 fn chart_dense_entity_overview(
@@ -38870,6 +38998,9 @@ fn chart_dense_entity_overview(
     viewport: egui::Rect,
     individually_painted: &HashSet<Uuid>,
     focus_group: Option<&HashSet<Uuid>>,
+    community_by_entity: Option<&HashMap<Uuid, usize>>,
+    proxy_entity_ids: Option<&HashSet<Uuid>>,
+    cross_community_relationship_count: usize,
 ) -> DenseEntityOverview {
     chart_dense_entity_overview_from_positions(
         entities
@@ -38880,6 +39011,9 @@ fn chart_dense_entity_overview(
         viewport,
         individually_painted,
         focus_group,
+        community_by_entity,
+        proxy_entity_ids,
+        cross_community_relationship_count,
     )
 }
 
@@ -38889,10 +39023,16 @@ fn chart_dense_entity_overview_from_positions(
     viewport: egui::Rect,
     individually_painted: &HashSet<Uuid>,
     focus_group: Option<&HashSet<Uuid>>,
+    community_by_entity: Option<&HashMap<Uuid, usize>>,
+    proxy_entity_ids: Option<&HashSet<Uuid>>,
+    cross_community_relationship_count: usize,
 ) -> DenseEntityOverview {
-    let mut cells = HashMap::<(i32, i32), (usize, DenseEntityMarker)>::new();
+    let mut cells =
+        HashMap::<(i32, i32), HashMap<Option<usize>, (usize, DenseEntityMarker)>>::new();
     let mut markers = HashMap::new();
     let mut visible_entity_count = 0;
+    let mut visible_communities = HashSet::new();
+    let mut visible_proxy_entity_ids = HashSet::new();
     for (entity_index, entity_id) in entities {
         let Some(&position) = positions.get(&entity_id) else {
             continue;
@@ -38905,12 +39045,23 @@ fn chart_dense_entity_overview_from_positions(
         }
         visible_entity_count += 1;
         let focused = usize::from(focus_group.is_some_and(|group| group.contains(&entity_id)));
+        let community_id = community_by_entity.and_then(|groups| groups.get(&entity_id).copied());
+        let is_proxy = proxy_entity_ids.is_some_and(|proxies| proxies.contains(&entity_id));
+        if let Some(community_id) = community_id {
+            visible_communities.insert(community_id);
+        }
+        if is_proxy {
+            visible_proxy_entity_ids.insert(entity_id);
+        }
         if individually_painted.contains(&entity_id) {
             markers.insert(
                 entity_index,
                 DenseEntityMarker {
                     entity_count: 1,
                     focused_entity_count: focused,
+                    community_id,
+                    community_count: usize::from(community_id.is_some()),
+                    proxy_count: usize::from(is_proxy),
                 },
             );
             continue;
@@ -38921,20 +39072,49 @@ fn chart_dense_entity_overview_from_positions(
         );
         cells
             .entry(cell)
+            .or_default()
+            .entry(community_id)
             .and_modify(|(_, marker)| {
                 marker.entity_count += 1;
                 marker.focused_entity_count += focused;
+                marker.proxy_count += usize::from(is_proxy);
             })
             .or_insert((
                 entity_index,
                 DenseEntityMarker {
                     entity_count: 1,
                     focused_entity_count: focused,
+                    community_id,
+                    community_count: usize::from(community_id.is_some()),
+                    proxy_count: usize::from(is_proxy),
                 },
             ));
     }
-    for (anchor, marker) in cells.into_values() {
-        markers.insert(anchor, marker);
+    for community_buckets in cells.into_values() {
+        let mut buckets: Vec<_> = community_buckets.into_values().collect();
+        buckets.sort_by(|left, right| {
+            right
+                .1
+                .entity_count
+                .cmp(&left.1.entity_count)
+                .then_with(|| left.1.community_id.cmp(&right.1.community_id))
+        });
+        if buckets.len() <= DENSE_ENTITY_COMMUNITY_MARKERS_PER_CELL {
+            markers.extend(buckets);
+            continue;
+        }
+        let retained_count = DENSE_ENTITY_COMMUNITY_MARKERS_PER_CELL - 1;
+        markers.extend(buckets.drain(..retained_count));
+        let mut mixed = DenseEntityMarker::default();
+        mixed.community_count = buckets.len();
+        let mut anchor = usize::MAX;
+        for (index, marker) in buckets {
+            anchor = anchor.min(index);
+            mixed.entity_count += marker.entity_count;
+            mixed.focused_entity_count += marker.focused_entity_count;
+            mixed.proxy_count += marker.proxy_count;
+        }
+        markers.insert(anchor, mixed);
     }
     let mut hit_test_indices: Vec<_> = markers.keys().copied().collect();
     hit_test_indices.sort_unstable();
@@ -38942,6 +39122,10 @@ fn chart_dense_entity_overview_from_positions(
         visible_entity_count,
         markers,
         hit_test_indices,
+        community_aware: community_by_entity.is_some(),
+        community_count: visible_communities.len(),
+        cross_community_relationship_count,
+        proxy_entity_count: visible_proxy_entity_ids.len(),
     }
 }
 
@@ -61837,6 +62021,12 @@ mod tests {
             "large entity-only imports should disclose their condensed overview"
         );
         assert!(
+            overview_text
+                .iter()
+                .any(|text| text == "Detect communities"),
+            "large charts should expose topology analysis at the chart itself"
+        );
+        assert!(
             !overview_text
                 .iter()
                 .any(|text| text.starts_with("Scale entity ")),
@@ -63453,6 +63643,9 @@ mod tests {
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 130.0)),
             &individually_painted,
             None,
+            None,
+            None,
+            0,
         );
 
         assert_eq!(overview.visible_entity_count, 1_000);
@@ -63504,6 +63697,9 @@ mod tests {
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0)),
             &std::collections::HashSet::new(),
             Some(&focused),
+            None,
+            None,
+            0,
         );
 
         assert_eq!(overview.visible_entity_count, entities.len());
@@ -63514,6 +63710,105 @@ mod tests {
         assert!(super::chart_should_condense_focused_group(100_000, 43_000));
         assert!(!super::chart_should_condense_focused_group(500, 1_000));
         assert!(!super::chart_should_condense_focused_group(1_000, 500));
+    }
+
+    #[test]
+    fn dense_entity_markers_preserve_detected_communities_and_proxy_entities() {
+        let entities: Vec<_> = (0..8)
+            .map(|index| layout_entity(&format!("Topology entity {index}"), "PERSON", false))
+            .collect();
+        let positions: std::collections::HashMap<_, _> = entities
+            .iter()
+            .enumerate()
+            .map(|(index, entity)| {
+                (
+                    entity.id,
+                    egui::pos2(20.0 + index as f32 * 0.5, 20.0 + index as f32 * 0.5),
+                )
+            })
+            .collect();
+        let community_by_entity: std::collections::HashMap<_, _> = entities
+            .iter()
+            .enumerate()
+            .map(|(index, entity)| (entity.id, usize::from(index >= 4)))
+            .collect();
+        let proxies = HashSet::from([entities[0].id, entities[7].id]);
+        let overview = super::chart_dense_entity_overview(
+            &entities,
+            &positions,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0)),
+            &HashSet::new(),
+            None,
+            Some(&community_by_entity),
+            Some(&proxies),
+            13,
+        );
+
+        assert!(overview.community_aware);
+        assert_eq!(overview.community_count, 2);
+        assert_eq!(overview.cross_community_relationship_count, 13);
+        assert_eq!(overview.proxy_entity_count, 2);
+        assert_eq!(overview.visible_entity_count, 8);
+        assert_eq!(overview.markers.len(), 2);
+        let mut grouped_markers: Vec<_> = overview
+            .markers
+            .values()
+            .map(|marker| (marker.community_id, marker.entity_count, marker.proxy_count))
+            .collect();
+        grouped_markers.sort_unstable();
+        assert_eq!(
+            grouped_markers,
+            vec![(Some(0), 4, 1), (Some(1), 4, 1)],
+            "entities sharing one screen cell remain split by detected community"
+        );
+        assert_eq!(overview.hit_test_indices.len(), 2);
+    }
+
+    #[test]
+    fn dense_entity_community_markers_cap_mixed_groups_per_screen_cell() {
+        let entities: Vec<_> = (0..10)
+            .map(|index| layout_entity(&format!("Group entity {index}"), "PERSON", false))
+            .collect();
+        let positions: std::collections::HashMap<_, _> = entities
+            .iter()
+            .map(|entity| (entity.id, egui::pos2(20.0, 20.0)))
+            .collect();
+        let community_by_entity: std::collections::HashMap<_, _> = entities
+            .iter()
+            .enumerate()
+            .map(|(community, entity)| (entity.id, community))
+            .collect();
+        let overview = super::chart_dense_entity_overview(
+            &entities,
+            &positions,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0)),
+            &HashSet::new(),
+            None,
+            Some(&community_by_entity),
+            Some(&HashSet::new()),
+            0,
+        );
+
+        assert_eq!(
+            overview.markers.len(),
+            super::DENSE_ENTITY_COMMUNITY_MARKERS_PER_CELL
+        );
+        assert_eq!(
+            overview
+                .markers
+                .values()
+                .map(|marker| marker.entity_count)
+                .sum::<usize>(),
+            entities.len(),
+            "mixed-group fallback preserves every represented node"
+        );
+        let mixed = overview
+            .markers
+            .values()
+            .find(|marker| marker.community_id.is_none())
+            .expect("overflow communities share a bounded mixed-group marker");
+        assert_eq!(mixed.community_count, 7);
+        assert_eq!(mixed.entity_count, 7);
     }
 
     #[test]
@@ -70663,6 +70958,7 @@ mod tests {
             groups: vec![vec![Uuid::new_v4()]],
             interactions: Vec::new(),
             proxies: Vec::new(),
+            ..Default::default()
         }));
         app.network_proximity_analysis = Some((
             app.case.active_chart_id,
