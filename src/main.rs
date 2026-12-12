@@ -7700,11 +7700,19 @@ impl App {
         {
             return (cache.domain, std::sync::Arc::clone(&cache.ordinals));
         }
+        let mut first_link_by_ordinal = HashMap::new();
         let ordinals = std::sync::Arc::new(
             self.case
                 .links
                 .iter()
-                .map(|link| parse_iso_date_ordinal(&link.date))
+                .enumerate()
+                .map(|(index, link)| {
+                    let ordinal = parse_iso_date_ordinal(&link.date);
+                    if let Some(ordinal) = ordinal {
+                        first_link_by_ordinal.entry(ordinal).or_insert(index);
+                    }
+                    ordinal
+                })
                 .collect::<Vec<_>>(),
         );
         let domain = timeline_ordinal_domain(&ordinals);
@@ -7713,8 +7721,21 @@ impl App {
             graph_revision: key.1,
             domain,
             ordinals: std::sync::Arc::clone(&ordinals),
+            first_link_by_ordinal,
         });
         (domain, ordinals)
+    }
+
+    fn cached_timeline_date_text(&self, ordinal: i64) -> Option<&str> {
+        let link_index = *self
+            .timeline_domain_cache
+            .as_ref()?
+            .first_link_by_ordinal
+            .get(&ordinal)?;
+        self.case
+            .links
+            .get(link_index)
+            .map(|link| link.date.as_str())
     }
 
     fn cached_timeline_buckets(
@@ -33480,8 +33501,8 @@ impl eframe::App for App {
                             let range_label = self.timeline_range.and_then(|(start, end)| {
                                 Some(format!(
                                     "TIME FILTER · {} → {}",
-                                    timeline_date_text(&self.case.links, start)?,
-                                    timeline_date_text(&self.case.links, end)?
+                                    self.cached_timeline_date_text(start)?,
+                                    self.cached_timeline_date_text(end)?
                                 ))
                             });
                             let timeline_events = self.cached_timeline_buckets(tr, self.selected_link);
@@ -36016,8 +36037,8 @@ impl eframe::App for App {
                         }
                         let timeline_filter_label = self.timeline_range.and_then(|(start, end)| {
                             Some((
-                                timeline_date_text(&self.case.links, start)?.to_owned(),
-                                timeline_date_text(&self.case.links, end)?.to_owned(),
+                                self.cached_timeline_date_text(start)?.to_owned(),
+                                self.cached_timeline_date_text(end)?.to_owned(),
                             ))
                         });
                         ui.add_enabled_ui(timeline_filter_label.is_some(), |ui| {
@@ -39945,6 +39966,7 @@ struct TimelineDateCache {
     graph_revision: u64,
     domain: Option<(i64, i64)>,
     ordinals: std::sync::Arc<Vec<Option<i64>>>,
+    first_link_by_ordinal: HashMap<i64, usize>,
 }
 
 fn timeline_bucket_hover_text(bucket: &TimelineEventBucket, link: &Link) -> String {
@@ -40185,13 +40207,6 @@ fn timeline_date_at_x(domain: Option<(i64, i64)>, rect: egui::Rect, x: f32) -> O
     let width = (rect.width() - 50.0).max(1.0);
     let fraction = ((x - rect.left() - 25.0) / width).clamp(0.0, 1.0);
     Some(first + ((last - first) as f32 * fraction).round() as i64)
-}
-
-fn timeline_date_text(links: &[Link], ordinal: i64) -> Option<&str> {
-    links
-        .iter()
-        .find(|link| parse_iso_date_ordinal(&link.date) == Some(ordinal))
-        .map(|link| link.date.as_str())
 }
 
 fn save_case_atomically(path: &Path, case: &CaseFile) -> Result<(), String> {
@@ -63739,12 +63754,19 @@ mod tests {
         let (repeated_domain, repeated_ordinals) = app.cached_timeline_date_data();
         assert_eq!(first_domain, repeated_domain);
         assert!(std::sync::Arc::ptr_eq(&first_ordinals, &repeated_ordinals));
+        let (first, last) = first_domain.expect("fixture dates define a timeline domain");
+        assert_eq!(app.cached_timeline_date_text(first), Some("2024-02-29"));
+        assert_eq!(app.cached_timeline_date_text(last), Some("2025-01-03"));
 
         app.case.links[1].date = "2026-01-01".into();
         app.invalidate_network_groups();
         let (updated_domain, updated_ordinals) = app.cached_timeline_date_data();
         assert_ne!(first_domain, updated_domain);
         assert!(!std::sync::Arc::ptr_eq(&first_ordinals, &updated_ordinals));
+        assert_eq!(
+            app.cached_timeline_date_text(updated_domain.unwrap().1),
+            Some("2026-01-01")
+        );
     }
 
     #[test]
