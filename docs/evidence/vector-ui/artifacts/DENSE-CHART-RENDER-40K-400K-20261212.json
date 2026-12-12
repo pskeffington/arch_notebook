@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "fixture": {
+    "classification": "fictional synthetic case; temporary, not committed",
+    "path": "/tmp/arch-notebook-qa-40k-400k-varied.case.json",
+    "sha256": "68308c5e09ea41527bea8169ed1fa842410632642925b0e3e2289a1dd699c2ab",
+    "entities": 40000,
+    "relationships": 400000,
+    "distinct_relationship_types": 100
+  },
+  "method": {
+    "viewport_points": [
+      1440,
+      900
+    ],
+    "zoom": 2.0,
+    "iterations": 5,
+    "warmup_runs": 5,
+    "benchmark": "production App::update followed by egui Context::tessellate",
+    "culling_variants": [
+      true,
+      false
+    ]
+  },
+  "variants": [
+    {
+      "mode": "default labels; no focus",
+      "culling_enabled": true,
+      "first_update_frame_ms": 8.184052,
+      "steady_app_update_ms": {
+        "median": 2.083775,
+        "min": 1.78215,
+        "max": 2.161784
+      },
+      "egui_cpu_tessellation_ms": {
+        "median": 0.839834,
+        "min": 0.722456,
+        "max": 0.904838
+      },
+      "shapes": 3805,
+      "mesh_vertices": 58893,
+      "mesh_indices": 182484,
+      "route_pick_probe": "PASS"
+    },
+    {
+      "mode": "default labels; no focus",
+      "culling_enabled": false,
+      "first_update_frame_ms": 8.551507,
+      "steady_app_update_ms": {
+        "median": 1.932895,
+        "min": 1.725768,
+        "max": 2.074605
+      },
+      "egui_cpu_tessellation_ms": {
+        "median": 0.856485,
+        "min": 0.588642,
+        "max": 0.933188
+      },
+      "shapes": 3805,
+      "mesh_vertices": 58893,
+      "mesh_indices": 182484,
+      "route_pick_probe": "PASS"
+    },
+    {
+      "mode": "show all labels; all-entity focus",
+      "culling_enabled": true,
+      "first_update_frame_ms": 8.621717,
+      "steady_app_update_ms": {
+        "median": 2.080482,
+        "min": 1.811441,
+        "max": 2.283063
+      },
+      "egui_cpu_tessellation_ms": {
+        "median": 0.752647,
+        "min": 0.660256,
+        "max": 1.062292
+      },
+      "shapes": 4011,
+      "mesh_vertices": 63957,
+      "mesh_indices": 195906,
+      "route_pick_probe": "PASS"
+    },
+    {
+      "mode": "show all labels; all-entity focus",
+      "culling_enabled": false,
+      "first_update_frame_ms": 8.875854,
+      "steady_app_update_ms": {
+        "median": 1.975952,
+        "min": 1.823994,
+        "max": 2.305311
+      },
+      "egui_cpu_tessellation_ms": {
+        "median": 0.675016,
+        "min": 0.655633,
+        "max": 0.938296
+      },
+      "shapes": 4011,
+      "mesh_vertices": 63957,
+      "mesh_indices": 195906,
+      "route_pick_probe": "PASS"
+    }
+  ],
+  "full_release_suite": {
+    "passed": 207,
+    "failed": 0,
+    "ignored": 16,
+    "exit_code": 0
+  },
+  "preliminary_invalid_warmup_attempt": {
+    "warmup_runs": 1,
+    "exit_code": 101,
+    "cause": "steady-state shape-count assertion fired before asynchronous chart caches had settled"
+  },
+  "limits": [
+    "Headless CPU only; excludes GPU/compositor/presentation/input-to-display/FPS",
+    "Culling on/off emitted equal shapes and mesh counts at neutral pan; no culling speedup claim",
+    "Synthetic fixture is not Clinton data"
+  ]
+}
