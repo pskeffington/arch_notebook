@@ -1,0 +1,60 @@
+# Large-scale UI stress results — 2026-12-11
+
+## Run context
+
+Repository branch: `codex/ui-00-chart-nested-conditions`. Tests ran against the optimized release test profile with `CARGO_PROFILE_TEST_LTO=false` and `CARGO_PROFILE_TEST_CODEGEN_UNITS=64`; artifacts stayed in `/tmp/arch-notebook-target`. These are headless CPU/UI-build measurements, not native GPU, compositor, or presentation measurements.
+
+## PASS — 100k/1m chart interaction and one-million-record inspection
+
+Command:
+
+```sh
+CARGO_PROFILE_TEST_LTO=false CARGO_PROFILE_TEST_CODEGEN_UNITS=64 \
+CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target \
+cargo test --release --locked --offline \
+  large_chart_pointer_pan_zoom_and_selection_remain_responsive \
+  -- --ignored --nocapture --test-threads=1
+```
+
+Observed values:
+
+- 100k-entity drag update: 6.993 ms; exactly one selected entity moved.
+- Navigator pan down frame: 8.041 ms; release frame: 8.339 ms.
+- Pointer-anchored zoom frame: 9.327 ms.
+- Entity selection press/release/settle frames: 8.183 / 9.384 / 8.798 ms.
+- Million-record linked-row expansion: 1.429 s total; 275 progress frames; maximum progress frame 10.987 ms; all 1,000,000 relationship rows exposed for the selected neighbor.
+- Test result: 1 passed, exit 0, 2.85 s.
+
+The previous `pan_ms` timing wrapped a helper that rendered both pointer-down and pointer-up frames. It measured the combined click (18.233 ms in one run), not one frame. The test now times those frames separately; neither measured frame exceeded 16.7 ms in this run.
+
+## PASS — repeated high-zoom refresh
+
+`large_chart_zoom_refresh_frames_remain_responsive` ran 20 zoom steps on 100k entities / 1m links. Frame-build distribution: min 7.646 ms, median 9.893 ms, mean 10.383 ms, p95 13.282 ms, max 13.443 ms. Latest geometry was ready in 9.179 ms; 34,998 entities were visible and 4,174 shapes were rendered. Result: 1 passed, exit 0, 1.82 s.
+
+## PASS — 50k/500k chart merge and delimited import
+
+- Existing-chart merge snapshot: 50,000 entities, 500,000 links; 245 Chart-page frames; maximum frame 12.518 ms; snapshot plus merge 1.910 s. Test: `existing_chart_import_snapshots_50k_entities_and_500k_links_in_bounded_steps`; 1 passed, exit 0, 3.61 s.
+- Desktop CSV import: 29,427,833 input bytes; 50,000 entities, 500,000 links; worker plus UI apply 2.156 s; 550,000 progress rows; maximum poll frame 10.165 ms. Test: `desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker`; 1 passed, exit 0, 2.33 s.
+
+## PASS — 100k-item GraphML UI import
+
+`graphml_import_applies_100k_items_without_blocking_the_ui` imported 10,000 entities and 90,000 links from a 5,066,856-byte GraphML file. It rendered 2,512 UI frames during 6.205 s of processing; maximum frame was 9.103 ms. Result: 1 passed, exit 0, 6.25 s.
+
+## PASS — topology pane tail labels
+
+`topology_analysis_panel_resolves_tail_proxy_labels_at_scale` resolved eight tail proxy labels from a 100,000-entity case at 1440×1600. Across 20 frame builds: min 6.922 ms, median 7.132 ms, mean 7.688 ms, p95 9.741 ms, max 9.742 ms. Result: 1 passed, exit 0, 0.44 s.
+
+## PASS — full release suite and source checks
+
+- `cargo fmt --all -- --check`: exit 0.
+- `git diff --check`: exit 0.
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline`: exit 0.
+- Full optimized release test suite: 206 passed, 0 failed, 14 ignored, 18.79 s.
+
+## Open performance and environment items
+
+- The 100k/1m topology worker and panel test passed its worker-poll budget, but complete headless app frames peaked at 26.002 ms and 32.542 ms across two runs. Full-frame tail latency remains open.
+- The 100k/1m File → Open test passed twice for its first complete overview (9.56 ms and 10.83 ms; load 2.015 s and 1.993 s, with 386 and 381 loading frames). One earlier run exceeded the single-frame budget at 33.735 ms; no cause was established.
+- Cancellation of a 100k/1m load completed in 0 ms at worker stage 3, and the replacement case loaded successfully.
+- Native display, GPU/compositor presentation, and live Trans/Kubernetes processing were not verified in this sandbox. The local Kube API socket remained inaccessible.
+- The local Clinton PDF speed report is separate; it covers PDF text extraction, not Clinton mailbox case loading or graph analysis.
