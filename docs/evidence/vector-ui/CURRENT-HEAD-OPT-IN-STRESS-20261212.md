@@ -80,6 +80,29 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offli
 
 These are generated graph fixtures and headless CPU frame measurements. They do not measure physical input latency, display compositing, or GPU rendering.
 
+## Dense relationship menus and topology-panel tail access
+
+The menu benchmarks used the existing `/tmp/arch-notebook-qa-40k-400k-varied.case.json` fixture. Its verified aggregate shape was 40,000 entities, 400,000 links, and 100 distinct record labels; the UI contributes five default relationship types, so the expected menu total is 105 options.
+
+```sh
+ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE=/tmp/arch-notebook-qa-40k-400k-varied.case.json \
+  CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline \
+  benchmark_dense_relationship_filter_opening_latency -- --ignored --nocapture
+ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE=/tmp/arch-notebook-qa-40k-400k-varied.case.json \
+  CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline \
+  benchmark_dense_link_creation_menu_opening_latency -- --ignored --nocapture
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline \
+  topology_analysis_panel_resolves_tail_proxy_labels_at_scale -- --ignored --nocapture
+```
+
+Each command exited 0:
+
+- **Relationship filter:** 105 options prepared over 98 frames; preparation indicator appeared; maximum combined app-update/tessellation frame was **10.737 ms** (16.667 ms target).
+- **Link creation menu:** 40,000 entity options and 105 relationship types prepared over 196 frames; preparation indicator appeared; maximum combined frame was **12.939 ms**.
+- **Topology panel:** reached all 8 proxy labels at the tail of a 100,000-entity index; 20 warmed frame samples had **2.752 ms median**, **4.527 ms max**, and **4.229 ms p95**.
+
+The first menu attempt used the generic `dense` fixture (16 distinct labels), which did not meet the benchmark's 105-option fixture contract and failed its fixture-shape assertion before measuring the menu. It was rerun successfully with the verified varied 40k/400k fixture above; this was test-input correction, not a product failure.
+
 ## Boundaries
 
 - Headless UI frame timings do not measure a native GPU, display compositor, or physical pointer interaction.
