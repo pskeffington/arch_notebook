@@ -66,7 +66,12 @@ struct AppUpdatePhaseSample {
     external_case_update_poll_ns: u128,
     state_prepare_ns: u128,
     chart_state_snapshot_ns: u128,
+    chart_prepare_ns: u128,
+    chart_scene_setup_ns: u128,
+    chart_dense_overview_ns: u128,
     chart_canvas_panel_ns: u128,
+    chart_relationship_paint_ns: u128,
+    chart_entity_paint_ns: u128,
     central_panel_ns: u128,
     topology_poll_ns: u128,
     total_ns: u128,
@@ -25479,7 +25484,7 @@ impl eframe::App for App {
                 .as_mut()
                 .is_some_and(|build| std::mem::take(&mut build.defer_next_batch));
             if !defer_scan {
-                let _ = self.chart_relationship_types_step(CHART_RELATIONSHIP_TYPE_BATCH_SIZE);
+                let _ = self.chart_relationship_types_step(CHART_RELATIONSHIP_TYPE_UI_BATCH_SIZE);
                 relationship_type_scan_batch_ran = true;
             }
             if self.chart_relationship_type_build.is_some() {
@@ -32403,6 +32408,13 @@ impl eframe::App for App {
                             self.case.links.len(),
                             self.case.labels.len(),
                         );
+                        #[cfg(test)]
+                        {
+                            measured_phases.chart_prepare_ns =
+                                chart_prepare_started.elapsed().as_nanos();
+                        }
+                        #[cfg(test)]
+                        let chart_scene_setup_started = Instant::now();
                         for theme_line in self
                             .case
                             .entities
@@ -32478,6 +32490,8 @@ impl eframe::App for App {
                             );
                         }
                         let mut visible_relationship_count = 0;
+                        #[cfg(test)]
+                        let chart_dense_overview_started = Instant::now();
                         let viewport_entity_count = if topology_source_bypass {
                             self.case.entities.len()
                         } else {
@@ -32663,6 +32677,13 @@ impl eframe::App for App {
                             if let Some((_, tooltip)) = nearest_hover {
                                 response = response.on_hover_text(tooltip);
                             }
+                        }
+                        #[cfg(test)]
+                        {
+                            measured_phases.chart_dense_overview_ns =
+                                chart_dense_overview_started.elapsed().as_nanos();
+                            measured_phases.chart_scene_setup_ns =
+                                chart_scene_setup_started.elapsed().as_nanos();
                         }
                         let mut link_label_geometry = Vec::with_capacity(if dense_chart_detail_mode {
                             self.case.links.len()
@@ -33067,6 +33088,11 @@ impl eframe::App for App {
                             self.case.links.len(),
                             self.case.labels.len(),
                         );
+                        #[cfg(test)]
+                        {
+                            measured_phases.chart_relationship_paint_ns =
+                                chart_relationship_paint_started.elapsed().as_nanos();
+                        }
                         let chart_entity_paint_started = Instant::now();
                         for entity_index in entity_paint_indices
                             .iter()
@@ -33435,6 +33461,11 @@ impl eframe::App for App {
                             self.case.links.len(),
                             self.case.labels.len(),
                         );
+                        #[cfg(test)]
+                        {
+                            measured_phases.chart_entity_paint_ns =
+                                chart_entity_paint_started.elapsed().as_nanos();
+                        }
                         for label in &self.case.labels {
                             let base = egui::pos2(
                                 rect.left() + label.x * rect.width(),
@@ -39473,6 +39504,7 @@ const DENSE_CHART_RANKING_SNAPSHOT_BATCH_SIZE: usize = 32_768;
 const CHART_RELATIONSHIP_TYPE_BATCH_SIZE: usize = 4_096;
 const CHART_CREATION_OPTIONS_BATCH_SIZE: usize = 2_048;
 const TOPOLOGY_SNAPSHOT_BATCH_SIZE: usize = 32_768;
+const CHART_RELATIONSHIP_TYPE_UI_BATCH_SIZE: usize = 2_048;
 const DENSE_CHART_PATH_ENTITY_CANDIDATE_LIMIT: usize = 250;
 const DENSE_CHART_PATH_ENTITY_EMPTY_QUERY_LIMIT: usize = 100;
 const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
@@ -62425,8 +62457,13 @@ mod tests {
                     "path_analysis_poll_ms": app_phases.path_analysis_poll_ns as f64 / 1_000_000.0,
                     "external_case_update_poll_ms": app_phases.external_case_update_poll_ns as f64 / 1_000_000.0,
                     "state_prepare_ms": app_phases.state_prepare_ns as f64 / 1_000_000.0,
+                    "chart_prepare_ms": app_phases.chart_prepare_ns as f64 / 1_000_000.0,
+                    "chart_scene_setup_ms": app_phases.chart_scene_setup_ns as f64 / 1_000_000.0,
+                    "chart_dense_overview_ms": app_phases.chart_dense_overview_ns as f64 / 1_000_000.0,
                     "chart_state_snapshot_ms": app_phases.chart_state_snapshot_ns as f64 / 1_000_000.0,
                     "chart_canvas_panel_ms": app_phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
+                    "chart_relationship_paint_ms": app_phases.chart_relationship_paint_ns as f64 / 1_000_000.0,
+                    "chart_entity_paint_ms": app_phases.chart_entity_paint_ns as f64 / 1_000_000.0,
                     "central_panel_ms": app_phases.central_panel_ns as f64 / 1_000_000.0,
                     "topology_poll_ms": app_phases.topology_poll_ns as f64 / 1_000_000.0,
                 });
