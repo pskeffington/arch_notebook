@@ -46,6 +46,19 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offli
 
 **PASS:** canceling the 500,000-row desktop import preserved the active chart; canceling 500,000-row inspection cleared the stale preview. Both fixtures were temporary synthetic CSVs and removed by their test cleanup.
 
+## Large malformed case-open failure recovery
+
+An additional opt-in Rust regression test now creates a 67,108,912-byte JSON file with a 64 MiB string followed by invalid trailing data, then opens it through the production background case loader. It verifies visible `Opening case` feedback while the worker is active, a maximum headless UI frame below the 16.7 ms budget, a reported `LOAD FAILED`, and preservation of the active case title, entity/link counts, and path.
+
+```sh
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline \
+  large_malformed_case_load_keeps_active_case_and_ui_responsive -- --ignored --nocapture
+```
+
+**PASS — exit code 0:** 79 ms end-to-end, 33 loading UI frames, maximum frame 6,575,766 ns; active case preserved. The test initially failed because its assertion looked for the status-bar string `LOADING CASE` while the application correctly renders the centered overlay heading `Opening case`; the assertion was aligned with the actual UI. That first result was a test expectation mismatch, not a product defect.
+
+After adding this ignored test, the complete optimized release suite was rerun: **209 passed, 0 failed, 18 ignored**, exit code 0, finished in 18.48 seconds. The new large malformed-file test is counted among ignored cases in the default suite and was run separately as shown above.
+
 ## Boundaries
 
 - Headless UI frame timings do not measure a native GPU, display compositor, or physical pointer interaction.

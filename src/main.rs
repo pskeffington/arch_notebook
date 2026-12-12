@@ -66299,6 +66299,103 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "opt-in 64 MiB late-parse failure and case-loader responsiveness stress"]
+    fn large_malformed_case_load_keeps_active_case_and_ui_responsive() {
+        use std::io::Write as _;
+
+        const PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
+        const UI_FRAME_BUDGET_NS: u128 = 16_700_000;
+        let directory = std::env::temp_dir().join(format!(
+            "arch-notebook-large-malformed-case-{}",
+            Uuid::new_v4()
+        ));
+        let _cleanup = TemporaryCaseDirectory(directory.clone());
+        std::fs::create_dir_all(&directory).expect("create malformed case directory");
+        let malformed_path = directory.join("late-failure.case.json");
+        let file = std::fs::File::create(&malformed_path).expect("create malformed case");
+        let mut writer = std::io::BufWriter::new(file);
+        writer
+            .write_all(br#"{"title":""#)
+            .expect("write JSON prefix");
+        let payload = [b'a'; 64 * 1024];
+        for _ in 0..(PAYLOAD_BYTES / payload.len()) {
+            writer.write_all(&payload).expect("write large JSON string");
+        }
+        writer
+            .write_all(br#"","entities":[]} trailing-invalid-data"#)
+            .expect("write late JSON parse error");
+        writer.flush().expect("flush malformed case");
+        drop(writer);
+        let fixture_bytes = std::fs::metadata(&malformed_path)
+            .expect("read malformed case size")
+            .len();
+
+        let initial_case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture parses");
+        let original_title = initial_case.title.clone();
+        let original_entities = initial_case.entities.len();
+        let original_links = initial_case.links.len();
+        let active_path = directory.join("active.case.json");
+        let active_path = active_path.to_string_lossy().into_owned();
+        let attempted_path = malformed_path.to_string_lossy().into_owned();
+        let mut app = App::automation_context(initial_case, &active_path);
+        app.case_path_input = attempted_path.clone();
+        let load_started = std::time::Instant::now();
+        app.load();
+        assert!(app.case_load_worker.is_some());
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1000.0, 650.0);
+        let mut time = 0.0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let mut frame_count = 0usize;
+        let mut max_frame_ns = 0u128;
+        while app.case_load_worker.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "large malformed case load completes within 120 seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            time += 1.0 / 60.0;
+            let started = std::time::Instant::now();
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            max_frame_ns = max_frame_ns.max(started.elapsed().as_nanos());
+            frame_count += 1;
+            if app.case_load_worker.is_some() {
+                assert!(
+                    find_headless_text_point(&shapes, "Opening case").is_some(),
+                    "loading feedback stays visible during parse"
+                );
+            }
+        }
+
+        assert!(app.status.starts_with("LOAD FAILED ·"), "{}", app.status);
+        assert_eq!(app.case.title, original_title);
+        assert_eq!(app.case.entities.len(), original_entities);
+        assert_eq!(app.case.links.len(), original_links);
+        assert_eq!(app.case_path, active_path);
+        assert_eq!(app.case_path_input, attempted_path);
+        assert!(
+            max_frame_ns < UI_FRAME_BUDGET_NS,
+            "case-open failure polling frame took {max_frame_ns} ns"
+        );
+        assert!(frame_count > 0);
+        println!(
+            "CASE_OPEN_MALFORMED_LARGE bytes={fixture_bytes} payload_bytes={PAYLOAD_BYTES} elapsed_ms={} ui_frames={frame_count} max_ui_frame_ns={max_frame_ns} case_preserved=true",
+            load_started.elapsed().as_millis()
+        );
+    }
+
+    #[test]
     fn compact_file_open_failure_keeps_case_and_exposes_recovery_controls() {
         let directory = std::env::temp_dir().join(format!(
             "arch-notebook-compact-open-failure-{}",
