@@ -68,3 +68,11 @@ These opt-in tests ran against the topology completion and selection-index chang
 - `large_chart_zoom_refresh_frames_remain_responsive`: **PASS**. Twenty high-zoom frame builds: min 2.151 ms, median 3.787 ms, mean 3.891 ms, p95 5.812 ms, max 5.911 ms. Geometry refresh completed in 14.980 ms; 34,998 visible entities and 4,174 rendered shapes.
 
 These remain headless CPU measurements; they do not verify native GPU/compositor presentation.
+
+### Import and merge retest on the same source commit
+
+- `existing_chart_import_snapshots_50k_entities_and_500k_links_in_bounded_steps`: **PASS**. Existing-chart merge processed 50,000 entities and 500,000 links across 245 bounded snapshot frames; maximum chart frame 12.027 ms; snapshot plus merge 1.359 s.
+- `desktop_delimited_import_applies_50k_entities_and_500k_links_from_worker`: **PASS**. 29,427,833-byte CSV produced 50,000 entities and 500,000 links; worker plus apply 2.186 s; maximum poll frame 9.923 ms.
+- `graphml_import_applies_100k_items_without_blocking_the_ui`: **PASS**. 5,066,856-byte GraphML produced 10,000 entities and 90,000 links over 2,463 UI frames in 6.054 s; maximum UI frame 9.495 ms.
+
+All three used temporary test inputs and left no generated case files in the repository.
