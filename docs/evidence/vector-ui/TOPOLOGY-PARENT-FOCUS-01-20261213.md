@@ -38,6 +38,16 @@ Node compression has two stages. First, a weighted community hierarchy forms quo
 
 This optimization changes focused-view protection, adjacency, and grouping traversals to visit only indexed descendant vertices. It still allocates full-level position/cell/protection/union-find and base-community mapping arrays. The 100k/1m stress above measures hierarchy construction, not paint-frame latency or native GPU behavior. Additional graph-theoretic integration still needed for analytical strength includes betweenness or flow-based proxy ranking, weighted/directed partition sensitivity, and uncertainty/context disclosure; proxy and articulation marks are structural candidates, not proof of brokerage or affiliation. The Clinton corpus test remains unavailable in this workspace.
 
+## Participation-coefficient integration
+
+Cross-community proxy rows now include the participation coefficient `Pᵢ = 1 − Σₛ(kᵢₛ/kᵢ)²`, where `kᵢₛ` is the number of the entity's distinct neighbors in detected community `s`, and `kᵢ` is its total distinct-neighbor count. Scores are integer-scaled to thousandths for stable storage and rendered to three decimals. Proxies rank by this spread measure first, then number of distinct other communities, distinct neighbors, record volume, and stable entity ID. Parallel/repeated relationship records do not change the score. This captures evenness of neighborhood across communities; it is not shortest-path betweenness, flow, intent, or causal influence. Weighted/directed community partitions and native visualization remain future validation work.
+
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked participation_coefficient_measures_distinct_neighbor_spread -- --nocapture`: PASS (balanced, concentrated, single-community, and no-neighbor cases).
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked detected_community_proxy_counts_only_other_communities -- --nocapture`: PASS (real proxy fixture score 0.560; adding 10 duplicate relationship records leaves the score and community partition unchanged while record volume rises from 5 to 15).
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked`: PASS after participation-coefficient integration (238 passed, 0 failed, 20 ignored; 81.13 s).
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-focus-20261213 cargo build --release --locked --offline`: PASS (optimized app with overflow-safe coefficient rounding; 2m33s; SHA-256 `006692a4b2baeccdbf8984fcf8ae697a1afb0d4380ca0ee9c5c036a171765bb4`).
+- `git diff --check`: PASS.
+
 ## Source
 
 Initial parent-focus baseline: `893e388a964514dfbbff090ef650b2aa099f546b`. Follow-up zoom-bound and singleton-drilldown refinement was based on `6a161389dbfce2ce599f94c878f15c7874992cc3`.

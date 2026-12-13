@@ -1023,7 +1023,36 @@ struct CommunityProxy {
     entity_id: Uuid,
     distinct_neighbor_entities: usize,
     distinct_community_contacts: usize,
+    /// Participation coefficient × 1000, computed from distinct neighbors
+    /// across all detected communities (including the entity's own group).
+    participation_coefficient_milli: u16,
     relationship_record_count: usize,
+}
+
+fn participation_coefficient_milli<I>(neighbor_communities: I) -> u16
+where
+    I: IntoIterator<Item = usize>,
+{
+    let mut neighbors_by_community = HashMap::<usize, u128>::new();
+    let mut degree = 0_u128;
+    for community in neighbor_communities {
+        *neighbors_by_community.entry(community).or_default() += 1;
+        degree += 1;
+    }
+    if degree == 0 {
+        return 0;
+    }
+    let within_community_pairs: u128 = neighbors_by_community
+        .values()
+        .map(|count| count * count)
+        .sum();
+    let total_pairs = degree * degree;
+    let rounded_concentration = within_community_pairs
+        .saturating_mul(1000)
+        .saturating_add(total_pairs / 2)
+        / total_pairs;
+    let coefficient_milli = 1000_u128.saturating_sub(rounded_concentration);
+    coefficient_milli.min(1000) as u16
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -21734,20 +21763,33 @@ fn detected_community_analysis_snapshot(
     let mut proxies: Vec<CommunityProxy> = communities_by_entity
         .into_iter()
         .filter_map(|(entity_id, communities)| {
+            let neighbor_communities = neighbors_by_entity
+                .get(&entity_id)
+                .into_iter()
+                .flat_map(HashSet::iter)
+                .filter_map(|neighbor| community_by_entity.get(neighbor).copied());
             (communities.len() > 1).then(|| CommunityProxy {
                 entity_id,
                 distinct_neighbor_entities: neighbors_by_entity
                     .get(&entity_id)
                     .map_or(0, HashSet::len),
                 distinct_community_contacts: communities.len(),
+                participation_coefficient_milli: participation_coefficient_milli(
+                    neighbor_communities,
+                ),
                 relationship_record_count: records_by_entity.get(&entity_id).copied().unwrap_or(0),
             })
         })
         .collect();
     proxies.sort_by(|first, second| {
         second
-            .distinct_community_contacts
-            .cmp(&first.distinct_community_contacts)
+            .participation_coefficient_milli
+            .cmp(&first.participation_coefficient_milli)
+            .then_with(|| {
+                second
+                    .distinct_community_contacts
+                    .cmp(&first.distinct_community_contacts)
+            })
             .then_with(|| {
                 second
                     .distinct_neighbor_entities
@@ -22297,10 +22339,10 @@ fn analysis_packet_community_summary(
     }
 
     output.push_str(
-        "\n### Cross-community proxies\n\nRanks entities that directly contact at least two other detected communities by distinct other communities, distinct neighboring entities, then all incident relationship records (including records within their own community). This is a structural contact indicator, not a claim of intent or influence.\n\n| Rank | Entity | Distinct other communities | Distinct neighboring entities | All incident relationship records |\n| ---: | --- | ---: | ---: | ---: |\n",
+        "\n### Cross-community proxies\n\nRanks entities that directly contact at least two other detected communities by participation coefficient, distinct other communities, distinct neighboring entities, then all incident relationship records (including records within their own community). The participation coefficient is 1 − Σ(kᵢₛ/kᵢ)², where kᵢₛ counts distinct neighbors in community s and kᵢ is the entity's total distinct-neighbor count. It measures how evenly an entity's distinct neighbors span detected communities, not betweenness or causal influence.\n\n| Rank | Entity | Participation coefficient | Distinct other communities | Distinct neighboring entities | All incident relationship records |\n| ---: | --- | ---: | ---: | ---: | ---: |\n",
     );
     if analysis.proxies.is_empty() {
-        output.push_str("| — | None | 0 | 0 | 0 |\n");
+        output.push_str("| — | None | 0.000 | 0 | 0 | 0 |\n");
     } else {
         for (index, proxy) in analysis.proxies.iter().enumerate() {
             let label = entity_labels
@@ -22308,9 +22350,10 @@ fn analysis_packet_community_summary(
                 .map(|label| escape_markdown_table_cell(label))
                 .unwrap_or_else(|| "Unknown entity".to_owned());
             output.push_str(&format!(
-                "| {} | {} | {} | {} | {} |\n",
+                "| {} | {} | {:.3} | {} | {} | {} |\n",
                 index + 1,
                 label,
+                f64::from(proxy.participation_coefficient_milli) / 1000.0,
                 proxy.distinct_community_contacts,
                 proxy.distinct_neighbor_entities,
                 proxy.relationship_record_count,
@@ -37163,7 +37206,7 @@ impl eframe::App for App {
                             }
                             ui.label(egui::RichText::new("CROSS-COMMUNITY PROXIES").size(9.0).strong().color(cyan));
                             ui.label(egui::RichText::new(
-                                "Ranked by distinct communities contacted, then distinct neighboring entities. Repeated records are shown separately.",
+                                "Ranked by the participation coefficient (neighbor spread across communities), then community count. Scores use distinct neighboring entities, so repeated records do not inflate them.",
                             ).small().color(muted));
                             if analysis.proxies.is_empty() {
                                 ui.label(egui::RichText::new("No entity contacts more than one detected community.").small().color(muted));
@@ -37184,7 +37227,8 @@ impl eframe::App for App {
                                                     self.focus_entity_from_chart_search(proxy.entity_id);
                                                 }
                                                 ui.label(egui::RichText::new(format!(
-                                                    "{} communities · {} distinct entities · {} records",
+                                                    "P {:.3} · {} communities · {} distinct entities · {} records",
+                                                    f64::from(proxy.participation_coefficient_milli) / 1000.0,
                                                     proxy.distinct_community_contacts,
                                                     proxy.distinct_neighbor_entities,
                                                     proxy.relationship_record_count,
@@ -69426,6 +69470,14 @@ mod tests {
     }
 
     #[test]
+    fn participation_coefficient_measures_distinct_neighbor_spread() {
+        assert_eq!(super::participation_coefficient_milli([0, 0, 1, 1]), 500);
+        assert_eq!(super::participation_coefficient_milli([0, 0, 0, 1]), 375);
+        assert_eq!(super::participation_coefficient_milli([7, 7, 7]), 0);
+        assert_eq!(super::participation_coefficient_milli([]), 0);
+    }
+
+    #[test]
     fn detected_community_proxy_counts_only_other_communities() {
         let mut case = super::demo_case();
         case.entities = (0..12)
@@ -69467,7 +69519,28 @@ mod tests {
         assert_eq!(proxy.entity_id, ids[3]);
         assert_eq!(proxy.distinct_community_contacts, 2);
         assert_eq!(proxy.distinct_neighbor_entities, 5);
+        assert_eq!(proxy.participation_coefficient_milli, 560);
         assert_eq!(proxy.relationship_record_count, 5);
+
+        let mut repeated_records_case = case.clone();
+        let repeated_link = repeated_records_case
+            .links
+            .iter()
+            .find(|link| link.from == ids[3] && link.to == ids[4])
+            .unwrap()
+            .clone();
+        for _ in 0..10 {
+            repeated_records_case.links.push(repeated_link.clone());
+        }
+        let repeated_records_analysis = super::detected_community_analysis(&repeated_records_case);
+        assert_eq!(repeated_records_analysis.groups, analysis.groups);
+        let repeated_proxy = repeated_records_analysis
+            .proxies
+            .iter()
+            .find(|proxy| proxy.entity_id == ids[3])
+            .unwrap();
+        assert_eq!(repeated_proxy.participation_coefficient_milli, 560);
+        assert_eq!(repeated_proxy.relationship_record_count, 15);
     }
 
     #[test]
@@ -69884,7 +69957,7 @@ mod tests {
             "**Community 3** · 4 entities: Entity 009, Entity 010, Entity 011, Entity 012"
         ));
         assert!(default.contains("| Community 1 ↔ Community 2 | 3 | 2 | 1 | 1 | 1 |"));
-        assert!(default.contains("| 1 | Entity 003 | 2 | 5 | 6 |"));
+        assert!(default.contains("| 1 | Entity 003 | 0.560 | 2 | 5 | 6 |"));
         assert!(default.contains("single-level greedy modularity local-move heuristic"));
         assert!(default.contains("not asserted real-world groups or affiliations"));
         assert!(!default.contains("PRIVATE ACTOR"));
