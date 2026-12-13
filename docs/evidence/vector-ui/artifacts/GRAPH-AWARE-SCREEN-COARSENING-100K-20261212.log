@@ -1,0 +1,42 @@
+Graph-aware screen coarsening validation
+Date: 2026-12-12
+Repository: /tmp/arch-notebook-remote-candidate
+Branch: codex/ui-00-chart-nested-conditions
+Baseline HEAD: d183b8957db6ae66d43baa7a970734266aeeab47
+
+Focused regressions after introducing the bounded strongest-neighbor cache:
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline quotient_coarsening_neighbor_cache_keeps_strongest_ties_with_stable_order -- --nocapture
+Result: exit 0; 1 passed, 0 failed.
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline dense_screen_compression -- --nocapture
+Result: exit 0; 2 passed, 0 failed.
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline dense_quotient_graph_coarsens_nodes_and_aggregates_intercommunity_edges -- --nocapture
+Result: exit 0; 1 passed, 0 failed.
+
+Full debug suite on the final source:
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline
+Result: exit 0; 229 passed, 0 failed, 20 ignored; 79.97 s.
+
+Optimized quotient rendering stress on the final source:
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --nocapture
+Result: exit 0; entities=100000 links=1000000 communities=10000
+visible_nodes=56 visible_edges=240 edge_shape_count=5
+max_prepare_frame_ms=13.730 max_warmed_frame_ms=3.277.
+Both release phases passed the test's 16.667 ms caps. The fixture injects a
+synthetic 10,000-community graph for paint load; it does not claim the detector
+found those communities from the million source links.
+
+Optimized production hierarchy worker scale check on the final source:
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --nocapture
+Result: exit 0; 100,000 entities, 1,000,000 links, two levels with
+50,000 base communities and 8 parent groups; worker elapsed 4,631 ms.
+Synthetic data; no memory peak measured.
+
+Formatting, whitespace, and compile checks on the final source:
+cargo fmt --all -- --check
+git diff --check
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline
+Result: all commands exited 0. Cargo check reported existing dead-code
+warnings for DenseEntityOverview fields and dense_visible_community_interactions helpers.
+
+Full optimized suite was not run for this candidate. Native rendering/GPU,
+Clinton mailbox input, and peak-memory behavior remain unverified.

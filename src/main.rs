@@ -992,6 +992,9 @@ struct CommunityAnalysis {
     /// of indexes into `groups` so the graph can switch levels without
     /// duplicating source entity IDs.
     hierarchy_levels: Vec<Vec<Vec<usize>>>,
+    /// Strongest distinct-pair neighbors per quotient vertex and hierarchy
+    /// level, derived once to bound frame-time topology coarsening work.
+    hierarchy_neighbors: Vec<Vec<Vec<usize>>>,
     community_by_entity: HashMap<Uuid, usize>,
     interactions: Vec<CommunityInteraction>,
     proxies: Vec<CommunityProxy>,
@@ -21646,9 +21649,46 @@ fn detected_community_analysis_snapshot(
                 .count()
         })
         .collect();
+    let hierarchy_neighbors = hierarchy_levels
+        .iter()
+        .map(|level_groups| {
+            let mut base_to_level = vec![None; groups.len()];
+            for (level_community, base_communities) in level_groups.iter().enumerate() {
+                for &base_community in base_communities {
+                    if let Some(slot) = base_to_level.get_mut(base_community) {
+                        *slot = Some(level_community);
+                    }
+                }
+            }
+            let mut quotient_weights = HashMap::<(usize, usize), usize>::new();
+            for interaction in &interactions {
+                if interaction.distinct_endpoint_pair_count == 0 {
+                    continue;
+                }
+                let (Some(Some(first)), Some(Some(second))) = (
+                    base_to_level.get(interaction.first_community),
+                    base_to_level.get(interaction.second_community),
+                ) else {
+                    continue;
+                };
+                if first == second {
+                    continue;
+                }
+                *quotient_weights
+                    .entry(if first < second {
+                        (*first, *second)
+                    } else {
+                        (*second, *first)
+                    })
+                    .or_default() += interaction.distinct_endpoint_pair_count;
+            }
+            strongest_quotient_neighbors(level_groups.len(), quotient_weights)
+        })
+        .collect();
     CommunityAnalysis {
         groups,
         hierarchy_levels,
+        hierarchy_neighbors,
         community_by_entity,
         interactions,
         proxies,
@@ -21657,6 +21697,30 @@ fn detected_community_analysis_snapshot(
         quotient_positions: Vec::new(),
         hierarchy_positions: Vec::new(),
     }
+}
+
+fn strongest_quotient_neighbors(
+    node_count: usize,
+    weighted_edges: HashMap<(usize, usize), usize>,
+) -> Vec<Vec<usize>> {
+    let mut neighbors = vec![Vec::<(usize, usize)>::new(); node_count];
+    for ((first, second), weight) in weighted_edges {
+        if first >= node_count || second >= node_count || first == second || weight == 0 {
+            continue;
+        }
+        neighbors[first].push((second, weight));
+        neighbors[second].push((first, weight));
+    }
+    neighbors
+        .into_iter()
+        .map(|mut adjacent| {
+            adjacent.sort_unstable_by(|left, right| {
+                right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0))
+            });
+            adjacent.truncate(DENSE_TOPOLOGY_COARSENING_NEIGHBOR_LIMIT);
+            adjacent.into_iter().map(|(neighbor, _)| neighbor).collect()
+        })
+        .collect()
 }
 
 fn network_analysis_method_card(case: &CaseFile) -> NetworkAnalysisMethodCard {
@@ -39938,6 +40002,7 @@ struct DenseEntityOverview {
 }
 
 const DENSE_COMMUNITY_GRAPH_CELL_SIZE: f32 = 40.0;
+const DENSE_TOPOLOGY_COARSENING_NEIGHBOR_LIMIT: usize = 32;
 
 #[derive(Debug, Default)]
 struct DenseCommunityGraphNode {
@@ -40014,7 +40079,8 @@ fn dense_community_graph_overview(
     let hierarchy_level = hierarchy_level.min(hierarchy_level_count - 1);
     let level_groups = analysis.hierarchy_levels.get(hierarchy_level);
     let topology_community_count = level_groups.map_or(analysis.groups.len(), Vec::len);
-    let mut cells = BTreeMap::<(i32, i32), Vec<(usize, egui::Pos2)>>::new();
+    let mut visible_positions = vec![None; topology_community_count];
+    let mut visible_cells = vec![None; topology_community_count];
     for hierarchy_community in 0..topology_community_count {
         let Some(position) = hierarchy_graph_screen_position(
             analysis,
@@ -40029,12 +40095,98 @@ fn dense_community_graph_overview(
         if !rect.expand(12.0).contains(position) {
             continue;
         }
-        let cell = (
+        visible_positions[hierarchy_community] = Some(position);
+        visible_cells[hierarchy_community] = Some((
             (position.x / DENSE_COMMUNITY_GRAPH_CELL_SIZE).floor() as i32,
             (position.y / DENSE_COMMUNITY_GRAPH_CELL_SIZE).floor() as i32,
-        );
-        cells
-            .entry(cell)
+        ));
+    }
+
+    // Screen proximity alone is not enough to collapse graph vertices: that
+    // can visually invent a relationship between disconnected communities.
+    // Within each collision cell, merge only vertices joined by a real
+    // quotient tie. Transitive merges therefore represent connected pieces of
+    // the local quotient graph, and isolated vertices remain independently
+    // inspectable. Use the precomputed topology shortlist so edge pagination
+    // cannot alter node identity or topology.
+    let mut parent: Vec<usize> = (0..topology_community_count).collect();
+    let mut merge_same_cell_neighbors = |first: usize, second: usize| {
+        if first >= topology_community_count
+            || second >= topology_community_count
+            || visible_cells[first].is_none()
+            || visible_cells[first] != visible_cells[second]
+        {
+            return;
+        }
+        let mut first_root = first;
+        while parent[first_root] != first_root {
+            first_root = parent[first_root];
+        }
+        let mut second_root = second;
+        while parent[second_root] != second_root {
+            second_root = parent[second_root];
+        }
+        if first_root != second_root {
+            let (root, child) = if first_root < second_root {
+                (first_root, second_root)
+            } else {
+                (second_root, first_root)
+            };
+            parent[child] = root;
+        }
+    };
+    if let Some(neighbors) = analysis.hierarchy_neighbors.get(hierarchy_level) {
+        for (first, adjacent) in neighbors.iter().enumerate() {
+            if visible_cells[first].is_none() {
+                continue;
+            }
+            for &second in adjacent {
+                merge_same_cell_neighbors(first, second);
+            }
+        }
+    } else {
+        // Hand-authored test and preview analyses may omit the precomputed
+        // quotient adjacency. Keep their behavior faithful to production.
+        let mut base_to_hierarchy = vec![None; analysis.groups.len()];
+        if let Some(level_groups) = level_groups {
+            for (hierarchy_community, base_communities) in level_groups.iter().enumerate() {
+                for &base_community in base_communities {
+                    if let Some(slot) = base_to_hierarchy.get_mut(base_community) {
+                        *slot = Some(hierarchy_community);
+                    }
+                }
+            }
+        } else {
+            for (community, slot) in base_to_hierarchy.iter_mut().enumerate() {
+                *slot = Some(community);
+            }
+        }
+        for interaction in &analysis.interactions {
+            if interaction.distinct_endpoint_pair_count == 0 {
+                continue;
+            }
+            let (Some(Some(first)), Some(Some(second))) = (
+                base_to_hierarchy.get(interaction.first_community),
+                base_to_hierarchy.get(interaction.second_community),
+            ) else {
+                continue;
+            };
+            if first != second {
+                merge_same_cell_neighbors(*first, *second);
+            }
+        }
+    }
+    let mut cell_groups = BTreeMap::<(i32, i32, usize), Vec<(usize, egui::Pos2)>>::new();
+    for (hierarchy_community, position) in visible_positions.into_iter().enumerate() {
+        let (Some(position), Some(cell)) = (position, visible_cells[hierarchy_community]) else {
+            continue;
+        };
+        let mut root = hierarchy_community;
+        while parent[root] != root {
+            root = parent[root];
+        }
+        cell_groups
+            .entry((cell.0, cell.1, root))
             .or_default()
             .push((hierarchy_community, position));
     }
@@ -40043,7 +40195,7 @@ fn dense_community_graph_overview(
         community_to_node: vec![None; analysis.groups.len()],
         ..Default::default()
     };
-    for members in cells.into_values() {
+    for members in cell_groups.into_values() {
         let node_id = overview.nodes.len();
         let mut node = DenseCommunityGraphNode::default();
         let mut x = 0.0;
@@ -63698,6 +63850,14 @@ mod tests {
                 ..Default::default()
             })
             .collect();
+        let hierarchy_neighbors = (0..COMMUNITY_COUNT)
+            .map(|community_id| {
+                vec![
+                    (community_id + 1) % COMMUNITY_COUNT,
+                    (community_id + COMMUNITY_COUNT - 1) % COMMUNITY_COUNT,
+                ]
+            })
+            .collect();
         let quotient_positions = (0..COMMUNITY_COUNT)
             .map(|community_id| {
                 let angle = std::f32::consts::TAU * community_id as f32 / COMMUNITY_COUNT as f32;
@@ -63718,6 +63878,7 @@ mod tests {
             groups,
             community_by_entity,
             interactions,
+            hierarchy_neighbors: vec![hierarchy_neighbors],
             // Production analysis precomputes this vector. Supplying exact
             // zero counts here keeps the stress case on that hot path instead
             // of measuring the compatibility fallback's 100k member scan.
@@ -65790,7 +65951,11 @@ mod tests {
         let overview =
             super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
 
-        assert_eq!(overview.nodes.len(), 2);
+        assert_eq!(
+            overview.nodes.len(),
+            3,
+            "the nearby isolated community remains a distinct graph node"
+        );
         assert_eq!(overview.nodes[0].communities.len(), 2);
         assert_eq!(overview.nodes[0].entity_count, 4);
         assert_eq!(overview.nodes[0].proxy_count, 1);
@@ -65826,6 +65991,121 @@ mod tests {
         assert_eq!(super::dense_topology_hierarchy_level(3, 0.5), 1);
         assert_eq!(super::dense_topology_hierarchy_level(3, 0.25), 2);
         assert_eq!(super::dense_topology_hierarchy_level(8, 0.25), 7);
+    }
+
+    #[test]
+    fn dense_screen_compression_preserves_disconnected_quotient_components() {
+        let groups: Vec<_> = (0..5)
+            .map(|index| vec![Uuid::from_u128(index + 1)])
+            .collect();
+        let same_position = (32_768, 32_768);
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels: vec![(0..5).map(|community| vec![community]).collect()],
+            hierarchy_neighbors: vec![vec![vec![1], vec![0], vec![3], vec![2], vec![]]],
+            quotient_positions: vec![same_position; 5],
+            interactions: vec![
+                super::CommunityInteraction {
+                    first_community: 0,
+                    second_community: 1,
+                    relationship_record_count: 2,
+                    distinct_endpoint_pair_count: 2,
+                    ..Default::default()
+                },
+                super::CommunityInteraction {
+                    first_community: 2,
+                    second_community: 3,
+                    relationship_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+
+        let overview =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+
+        assert_eq!(overview.nodes.len(), 3);
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.communities.len())
+                .collect::<Vec<_>>(),
+            [2, 2, 1],
+            "nearby connected pairs merge, while the separate pair and isolate remain distinct"
+        );
+        let later_page =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 1, 0);
+        assert_eq!(
+            later_page.community_to_node, overview.community_to_node,
+            "edge pagination must not change the topology-based screen grouping"
+        );
+        assert_eq!(
+            later_page
+                .nodes
+                .iter()
+                .map(|node| node.internal_interaction_count)
+                .sum::<usize>(),
+            1,
+            "internal interaction totals are scoped to the selected edge page"
+        );
+    }
+
+    #[test]
+    fn dense_screen_compression_maps_base_ties_to_selected_hierarchy_level() {
+        let groups: Vec<_> = (0..4)
+            .map(|index| vec![Uuid::from_u128(index + 1)])
+            .collect();
+        let same_position = (32_768, 32_768);
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels: vec![
+                vec![vec![0], vec![1], vec![2], vec![3]],
+                vec![vec![0, 1], vec![2, 3]],
+            ],
+            hierarchy_neighbors: vec![
+                vec![vec![2], vec![], vec![0], vec![]],
+                vec![vec![1], vec![0]],
+            ],
+            quotient_positions: vec![same_position; 4],
+            hierarchy_positions: vec![vec![same_position; 4], vec![same_position; 2]],
+            interactions: vec![super::CommunityInteraction {
+                first_community: 0,
+                second_community: 2,
+                relationship_record_count: 3,
+                distinct_endpoint_pair_count: 3,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+
+        let overview =
+            super::dense_community_graph_overview(&analysis, rect, 0.5, egui::Vec2::ZERO, 0, 1);
+
+        assert_eq!(overview.nodes.len(), 1);
+        assert_eq!(overview.nodes[0].entity_count, 4);
+        assert_eq!(overview.nodes[0].internal_distinct_endpoint_pair_count, 3);
+    }
+
+    #[test]
+    fn quotient_coarsening_neighbor_cache_keeps_strongest_ties_with_stable_order() {
+        let weighted_edges = (1..=40).map(|neighbor| ((0, neighbor), neighbor)).collect();
+
+        let neighbors = super::strongest_quotient_neighbors(41, weighted_edges);
+
+        assert_eq!(
+            neighbors[0],
+            (9..=40).rev().collect::<Vec<_>>(),
+            "the bounded cache retains the 32 ties with greatest distinct-pair weight"
+        );
+        assert!(
+            neighbors[1].contains(&0),
+            "a low-ranked tie remains discoverable from its low-degree endpoint"
+        );
     }
 
     #[test]
