@@ -4053,6 +4053,7 @@ struct App {
     chart_focus_group_covers_chart: bool,
     network_groups: Option<std::sync::Arc<Vec<Vec<Uuid>>>>,
     community_analysis: Option<std::sync::Arc<CommunityAnalysis>>,
+    topology_graph_overview_cache: Option<DenseCommunityGraphOverviewCache>,
     community_graph_edge_offset: usize,
     chart_topology_focus: Option<HashSet<usize>>,
     topology_focus_min_level: Option<usize>,
@@ -4834,6 +4835,7 @@ impl Default for App {
             chart_focus_group_covers_chart: false,
             network_groups: None,
             community_analysis: None,
+            topology_graph_overview_cache: None,
             community_graph_edge_offset: 0,
             chart_topology_focus: None,
             topology_focus_min_level: None,
@@ -10497,6 +10499,7 @@ impl App {
             chart_focus_group_covers_chart: false,
             network_groups: None,
             community_analysis: None,
+            topology_graph_overview_cache: None,
             community_graph_edge_offset: 0,
             chart_topology_focus: None,
             topology_focus_min_level: None,
@@ -33754,25 +33757,44 @@ impl eframe::App for App {
                         }
                         let community_graph_overview = self
                             .community_analysis
-                            .as_deref()
+                            .clone()
                             .filter(|_| topology_quotient_mode)
                             .map(|analysis| {
-                                dense_community_graph_overview_with_focus_render_data(
-                                    analysis,
-                                    rect,
+                                let hierarchy_level = dense_topology_hierarchy_level(
+                                    analysis.hierarchy_levels.len(),
                                     self.chart_zoom,
-                                    self.chart_pan,
-                                    self.community_graph_edge_offset,
-                                    dense_topology_hierarchy_level(
-                                        analysis.hierarchy_levels.len(),
-                                        self.chart_zoom,
-                                    )
-                                    .min(self.topology_focus_min_level.unwrap_or(usize::MAX)),
-                                    self.chart_topology_focus.as_ref(),
-                                    self.topology_focus_render_data.as_deref(),
                                 )
+                                .min(self.topology_focus_min_level.unwrap_or(usize::MAX));
+                                if self.chart_topology_focus.is_none()
+                                    && self.topology_focus_render_data.is_none()
+                                {
+                                    cached_dense_community_graph_overview(
+                                        &mut self.topology_graph_overview_cache,
+                                        &analysis,
+                                        rect,
+                                        self.chart_zoom,
+                                        self.chart_pan,
+                                        self.community_graph_edge_offset,
+                                        hierarchy_level,
+                                    )
+                                } else {
+                                    std::sync::Arc::new(
+                                        dense_community_graph_overview_with_focus_render_data(
+                                            &analysis,
+                                            rect,
+                                            self.chart_zoom,
+                                            self.chart_pan,
+                                            self.community_graph_edge_offset,
+                                            hierarchy_level,
+                                            self.chart_topology_focus.as_ref(),
+                                            self.topology_focus_render_data.as_deref(),
+                                        ),
+                                    )
+                                }
                             })
-                            .unwrap_or_default();
+                            .unwrap_or_else(|| {
+                                std::sync::Arc::new(DenseCommunityGraphOverview::default())
+                            });
                         if topology_quotient_mode {
                             let internal_tie_count: usize = community_graph_overview
                                 .nodes
@@ -41083,6 +41105,92 @@ struct DenseCommunityGraphOverview {
     boundary_interaction_count: usize,
     boundary_record_count: usize,
     boundary_distinct_endpoint_pair_count: usize,
+}
+
+struct DenseCommunityGraphOverviewCacheKey {
+    analysis: std::sync::Weak<CommunityAnalysis>,
+    rect_bits: [u32; 4],
+    zoom_bits: u32,
+    pan_bits: [u32; 2],
+    edge_offset: usize,
+    hierarchy_level: usize,
+}
+
+impl DenseCommunityGraphOverviewCacheKey {
+    fn new(
+        analysis: &std::sync::Arc<CommunityAnalysis>,
+        rect: egui::Rect,
+        zoom: f32,
+        pan: egui::Vec2,
+        edge_offset: usize,
+        hierarchy_level: usize,
+    ) -> Self {
+        Self {
+            analysis: std::sync::Arc::downgrade(analysis),
+            rect_bits: [
+                rect.min.x.to_bits(),
+                rect.min.y.to_bits(),
+                rect.max.x.to_bits(),
+                rect.max.y.to_bits(),
+            ],
+            zoom_bits: zoom.to_bits(),
+            pan_bits: [pan.x.to_bits(), pan.y.to_bits()],
+            edge_offset,
+            hierarchy_level,
+        }
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        std::sync::Weak::ptr_eq(&self.analysis, &other.analysis)
+            && self.rect_bits == other.rect_bits
+            && self.zoom_bits == other.zoom_bits
+            && self.pan_bits == other.pan_bits
+            && self.edge_offset == other.edge_offset
+            && self.hierarchy_level == other.hierarchy_level
+    }
+}
+
+struct DenseCommunityGraphOverviewCache {
+    key: DenseCommunityGraphOverviewCacheKey,
+    overview: std::sync::Arc<DenseCommunityGraphOverview>,
+}
+
+fn cached_dense_community_graph_overview(
+    cache: &mut Option<DenseCommunityGraphOverviewCache>,
+    analysis: &std::sync::Arc<CommunityAnalysis>,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    edge_offset: usize,
+    hierarchy_level: usize,
+) -> std::sync::Arc<DenseCommunityGraphOverview> {
+    let key = DenseCommunityGraphOverviewCacheKey::new(
+        analysis,
+        rect,
+        zoom,
+        pan,
+        edge_offset,
+        hierarchy_level,
+    );
+    if let Some(entry) = cache.as_ref()
+        && entry.key.matches(&key)
+    {
+        return std::sync::Arc::clone(&entry.overview);
+    }
+
+    let overview = std::sync::Arc::new(dense_community_graph_overview(
+        analysis,
+        rect,
+        zoom,
+        pan,
+        edge_offset,
+        hierarchy_level,
+    ));
+    *cache = Some(DenseCommunityGraphOverviewCache {
+        key,
+        overview: std::sync::Arc::clone(&overview),
+    });
+    overview
 }
 
 fn dense_community_graph_add_edge_summary(
@@ -59088,6 +59196,66 @@ mod tests {
         assert_eq!(roots[0], roots[1]);
         assert_ne!(roots[0], roots[2]);
         assert_eq!(roots[2], 2);
+    }
+
+    #[test]
+    fn topology_graph_overview_cache_reuses_only_matching_view_inputs() {
+        let analysis = std::sync::Arc::new(super::CommunityAnalysis::default());
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+        let mut cache = None;
+        let first = super::cached_dense_community_graph_overview(
+            &mut cache,
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+        );
+        let repeated = super::cached_dense_community_graph_overview(
+            &mut cache,
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+        );
+        assert!(std::sync::Arc::ptr_eq(&first, &repeated));
+
+        let next_page = super::cached_dense_community_graph_overview(
+            &mut cache,
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            1,
+            0,
+        );
+        assert!(!std::sync::Arc::ptr_eq(&repeated, &next_page));
+
+        let changed_zoom = super::cached_dense_community_graph_overview(
+            &mut cache,
+            &analysis,
+            rect,
+            0.75,
+            egui::Vec2::ZERO,
+            1,
+            0,
+        );
+        assert!(!std::sync::Arc::ptr_eq(&next_page, &changed_zoom));
+
+        let replacement_analysis = std::sync::Arc::new(super::CommunityAnalysis::default());
+        let replaced = super::cached_dense_community_graph_overview(
+            &mut cache,
+            &replacement_analysis,
+            rect,
+            0.75,
+            egui::Vec2::ZERO,
+            1,
+            0,
+        );
+        assert!(!std::sync::Arc::ptr_eq(&changed_zoom, &replaced));
     }
 
     struct TemporaryCaseDirectory(std::path::PathBuf);
