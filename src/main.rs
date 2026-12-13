@@ -40617,12 +40617,17 @@ fn dense_community_graph_overview_with_focus_render_data(
     // separate so their broker/cut role is not swallowed by visual coarsening.
     // Use the precomputed topology shortlist so edge pagination cannot alter
     // node identity or topology.
-    let protected_hierarchy_vertices: Vec<bool> = (0..topology_community_count)
-        .map(|hierarchy_community| {
-            let singleton = [hierarchy_community];
-            let base_communities = level_groups
-                .map(|groups| groups[hierarchy_community].as_slice())
-                .unwrap_or(&singleton);
+    let mut protected_hierarchy_vertices = vec![false; topology_community_count];
+    let protection_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
+        Some(vertices) => Box::new(vertices.iter().copied()),
+        None => Box::new(0..topology_community_count),
+    };
+    for hierarchy_community in protection_vertices {
+        let singleton = [hierarchy_community];
+        let base_communities = level_groups
+            .map(|groups| groups[hierarchy_community].as_slice())
+            .unwrap_or(&singleton);
+        protected_hierarchy_vertices[hierarchy_community] =
             base_communities.iter().any(|&community_id| {
                 analysis
                     .proxy_counts_by_community
@@ -40646,9 +40651,8 @@ fn dense_community_graph_overview_with_focus_render_data(
                             }))
                         })
                         > 0
-            })
-        })
-        .collect();
+            });
+    }
     let mut parent: Vec<usize> = (0..topology_community_count).collect();
     let mut merge_same_cell_neighbors = |first: usize, second: usize| {
         if first >= topology_community_count
@@ -40679,11 +40683,15 @@ fn dense_community_graph_overview_with_focus_render_data(
     };
     if let Some(neighbors) = analysis.hierarchy_neighbors.get(hierarchy_level) {
         let bridges = analysis.hierarchy_bridges.get(hierarchy_level);
-        for (first, adjacent) in neighbors.iter().enumerate() {
+        let neighbor_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
+            Some(vertices) => Box::new(vertices.iter().copied()),
+            None => Box::new(0..topology_community_count),
+        };
+        for first in neighbor_vertices {
             if visible_cells[first].is_none() {
                 continue;
             }
-            for &second in adjacent {
+            for &second in &neighbors[first] {
                 let edge = if first < second {
                     (first, second)
                 } else {
@@ -40728,8 +40736,15 @@ fn dense_community_graph_overview_with_focus_render_data(
         }
     }
     let mut cell_groups = BTreeMap::<(i32, i32, usize), Vec<(usize, egui::Pos2)>>::new();
-    for (hierarchy_community, position) in visible_positions.into_iter().enumerate() {
-        let (Some(position), Some(cell)) = (position, visible_cells[hierarchy_community]) else {
+    let grouped_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
+        Some(vertices) => Box::new(vertices.iter().copied()),
+        None => Box::new(0..topology_community_count),
+    };
+    for hierarchy_community in grouped_vertices {
+        let (Some(position), Some(cell)) = (
+            visible_positions[hierarchy_community],
+            visible_cells[hierarchy_community],
+        ) else {
             continue;
         };
         let mut root = hierarchy_community;

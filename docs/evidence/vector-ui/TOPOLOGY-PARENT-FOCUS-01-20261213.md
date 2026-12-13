@@ -9,6 +9,7 @@ This connects visual compression to graph semantics: community hierarchy supplie
 ## Acceptance
 
 - Focused hierarchy excludes vertices outside the selected parent descendant set: PASS (headless regression asserts unrelated communities map to no visible node).
+- Focused rendering worklist traversals are limited to indexed descendants for protection, adjacency, and cell grouping: PASS (targeted dense graph tests and full suite).
 - Internal ties in the focused subgraph remain represented: PASS (headless regression).
 - Parent boundary ties and source-record volume are counted: PASS (headless regression: 2 boundary interactions, 7 records).
 - Large fixture parent scope excludes unrelated base communities and accounts exactly for selected parent entities: PASS (production hierarchy test on 100k entities / 1m records).
@@ -24,11 +25,18 @@ This connects visual compression to graph semantics: community hierarchy supplie
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked clicking_rendered_parent_node_starts_scoped_topology_drilldown -- --nocapture`: PASS (headless pointer press/release on a painted parent node; background index publishes and parent-detail label renders).
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked topology_parent_focus_index_is_prepared_on_worker_and_reused_for_rendering -- --nocapture`: PASS (cached index preserves local ties and boundary totals).
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked dense_quotient_graph_coarsens_nodes_and_aggregates_intercommunity_edges -- --nocapture`: PASS (1 passed).
-- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --nocapture`: PASS (1 passed; 83.48 s total, 51.483 s worker, 50,000 base communities → 8 parents, 100,000 source entities accounted for, peak RSS 1,112,956 → 1,541,988 KiB; focused child LOD excludes all outside communities).
-- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked`: PASS (237 passed, 0 failed, 20 ignored; 78.90 s).
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --nocapture`: PASS (1 passed; 82.26 s total, 51.800 s worker, 50,000 base communities → 8 parents, 4 quotient edges, 100,000 source entities accounted for, peak RSS 1,113,036 → 1,592,848 KiB).
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked`: PASS (237 passed, 0 failed, 20 ignored; 80.04 s).
 - `git diff --check`: PASS.
-- `CARGO_TARGET_DIR=/tmp/arch-notebook-focus-build cargo build --release --locked`: PASS (optimized application build; binary SHA-256 `93dfe154d902262e1d1f555343aab5c58061be0c9545e99213f74a064fe0da0d`).
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-focus-20261213 cargo build --release --locked`: PASS (optimized application build after focused traversal optimization; 3m24s; binary SHA-256 `9d3d130209a6243285085c7894961bf6f5ba9d24383bbdfa5fbf8eb3745f496c`).
+- `git diff --check`: PASS.
 - Native process start: PASS (the release process remained live). Native visual review and pointer interaction: BLOCKED; screenshot capture aborted and `xwininfo` could not open the display. GPU/compositor timing was not measured.
+
+## Graph-theory integration and current limits
+
+Node compression has two stages. First, a weighted community hierarchy forms quotient graphs: communities are vertices, distinct entity pairs weight intercommunity ties, and aggregated source records/pair counts/direction remain attached to quotient edges. Parent levels retain graph coordinates with child layouts nested around parent anchors. Second, viewport coarsening groups only same-cell quotient vertices that are connected by a non-bridge quotient edge; disconnected vertices never become a fabricated connection. Quotient bridge edges and vertices containing proxy or articulation entities are preserved as separate marks. A displayed merged mark aggregates underlying community and entity counts, while ties whose endpoints land in one mark are represented as internal ties. Parent focus follows descendants and reports boundary interactions, endpoint pairs, and records.
+
+This optimization changes focused-view protection, adjacency, and grouping traversals to visit only indexed descendant vertices. It still allocates full-level position/cell/protection/union-find and base-community mapping arrays. The 100k/1m stress above measures hierarchy construction, not paint-frame latency or native GPU behavior. Additional graph-theoretic integration still needed for analytical strength includes betweenness or flow-based proxy ranking, weighted/directed partition sensitivity, and uncertainty/context disclosure; proxy and articulation marks are structural candidates, not proof of brokerage or affiliation. The Clinton corpus test remains unavailable in this workspace.
 
 ## Source
 
