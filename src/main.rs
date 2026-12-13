@@ -1211,6 +1211,68 @@ fn community_interaction_topology_order(
         .then_with(|| first.second_community.cmp(&second.second_community))
 }
 
+fn prioritize_hierarchy_bridge_interactions(
+    interactions: &mut [CommunityInteraction],
+    hierarchy_levels: &[Vec<Vec<usize>>],
+    hierarchy_bridges: &[HashSet<(usize, usize)>],
+    base_community_count: usize,
+) {
+    let mut bridge_interactions = HashSet::new();
+    for (level_index, level_groups) in hierarchy_levels.iter().enumerate() {
+        let Some(bridges) = hierarchy_bridges.get(level_index) else {
+            continue;
+        };
+        let mut base_to_level = vec![None; base_community_count];
+        for (level_community, base_communities) in level_groups.iter().enumerate() {
+            for &base_community in base_communities {
+                if let Some(slot) = base_to_level.get_mut(base_community) {
+                    *slot = Some(level_community);
+                }
+            }
+        }
+        for interaction in interactions.iter() {
+            let (Some(Some(first)), Some(Some(second))) = (
+                base_to_level.get(interaction.first_community),
+                base_to_level.get(interaction.second_community),
+            ) else {
+                continue;
+            };
+            if first == second {
+                continue;
+            }
+            let level_edge = if first < second {
+                (*first, *second)
+            } else {
+                (*second, *first)
+            };
+            if bridges.contains(&level_edge) {
+                let base_edge = if interaction.first_community < interaction.second_community {
+                    (interaction.first_community, interaction.second_community)
+                } else {
+                    (interaction.second_community, interaction.first_community)
+                };
+                bridge_interactions.insert(base_edge);
+            }
+        }
+    }
+    interactions.sort_by(|first, second| {
+        let first_edge = if first.first_community < first.second_community {
+            (first.first_community, first.second_community)
+        } else {
+            (first.second_community, first.first_community)
+        };
+        let second_edge = if second.first_community < second.second_community {
+            (second.first_community, second.second_community)
+        } else {
+            (second.second_community, second.first_community)
+        };
+        bridge_interactions
+            .contains(&second_edge)
+            .cmp(&bridge_interactions.contains(&first_edge))
+            .then_with(|| community_interaction_topology_order(first, second))
+    });
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MostConnectedRankingEntry {
     entity_id: Uuid,
@@ -21883,11 +21945,6 @@ fn detected_community_analysis_snapshot(
             interaction
         })
         .collect();
-    // Dense graph pages should retain structurally broad ties first. Record
-    // multiplicity remains available for edge styling and evidence, but many
-    // duplicate records for one entity pair must not outrank a tie supported
-    // by more distinct entity pairs.
-    interactions.sort_by(community_interaction_topology_order);
     let mut ordered_entity_ids: Vec<_> = community_by_entity.keys().copied().collect();
     ordered_entity_ids.sort_unstable();
     let entity_index: HashMap<Uuid, usize> = ordered_entity_ids
@@ -22000,10 +22057,19 @@ fn detected_community_analysis_snapshot(
             quotient_neighbors(level_groups.len(), quotient_weights)
         })
         .collect();
-    let hierarchy_bridges = hierarchy_neighbors
+    let hierarchy_bridges: Vec<HashSet<(usize, usize)>> = hierarchy_neighbors
         .iter()
         .map(|neighbors| quotient_graph_bridges(neighbors))
         .collect();
+    // Quotient cut ties appear first in dense graph pages at every hierarchy
+    // scale. Within that structural class, broader distinct-pair ties rank
+    // before repeated-record volume.
+    prioritize_hierarchy_bridge_interactions(
+        &mut interactions,
+        &hierarchy_levels,
+        &hierarchy_bridges,
+        groups.len(),
+    );
     let hierarchy_core_numbers = hierarchy_neighbors
         .iter()
         .map(|neighbors| quotient_graph_core_numbers(neighbors))
@@ -32910,7 +32976,7 @@ impl eframe::App for App {
                                             .saturating_sub(DENSE_CHART_COMMUNITY_EDGE_LIMIT);
                                     }
                                     ui.label(format!(
-                                        "TIES {}–{} / {} · ranked by distinct pairs",
+                                        "TIES {}–{} / {} · cut ties first, then distinct pairs",
                                         page_start.saturating_add(1).min(edge_count),
                                         page_end,
                                         edge_count,
@@ -37306,6 +37372,7 @@ impl eframe::App for App {
                                 ui.label(egui::RichText::new("No recorded relationships cross detected communities.").small().color(muted));
                             } else {
                                 ui.label(egui::RichText::new(format!("CROSS-COMMUNITY RECORDS · {} pairs", analysis.interactions.len())).size(9.0).strong().color(cyan));
+                                ui.label(egui::RichText::new("Quotient cut ties first at any hierarchy level · then distinct endpoint pairs · then record count").small().color(muted));
                                 egui::ScrollArea::vertical()
                                     .id_salt("community_interactions_list")
                                     .max_height(175.0)
@@ -64784,7 +64851,7 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|text| text == "TIES 1–1 / 1 · ranked by distinct pairs")
+                .any(|text| text == "TIES 1–1 / 1 · cut ties first, then distinct pairs")
                 && texts.iter().any(|text| text == "More ties →"),
             "topology toolbar exposes ranked edge navigation: {texts:?}"
         );
@@ -67133,6 +67200,90 @@ mod tests {
         assert_eq!(interactions[0].relationship_record_count, 12);
         assert_eq!(interactions[1].distinct_endpoint_pair_count, 1);
         assert_eq!(interactions[1].relationship_record_count, 10_000);
+    }
+
+    #[test]
+    fn community_interaction_pages_prioritize_cut_ties_from_coarser_levels() {
+        let mut interactions = vec![
+            super::CommunityInteraction {
+                first_community: 0,
+                second_community: 1,
+                distinct_endpoint_pair_count: 100,
+                relationship_record_count: 100,
+                ..Default::default()
+            },
+            super::CommunityInteraction {
+                first_community: 0,
+                second_community: 2,
+                distinct_endpoint_pair_count: 80,
+                relationship_record_count: 80,
+                ..Default::default()
+            },
+            super::CommunityInteraction {
+                first_community: 1,
+                second_community: 2,
+                distinct_endpoint_pair_count: 70,
+                relationship_record_count: 70,
+                ..Default::default()
+            },
+            super::CommunityInteraction {
+                first_community: 3,
+                second_community: 4,
+                distinct_endpoint_pair_count: 90,
+                relationship_record_count: 90,
+                ..Default::default()
+            },
+            super::CommunityInteraction {
+                first_community: 3,
+                second_community: 5,
+                distinct_endpoint_pair_count: 80,
+                relationship_record_count: 80,
+                ..Default::default()
+            },
+            super::CommunityInteraction {
+                first_community: 4,
+                second_community: 5,
+                distinct_endpoint_pair_count: 70,
+                relationship_record_count: 70,
+                ..Default::default()
+            },
+            super::CommunityInteraction {
+                first_community: 2,
+                second_community: 3,
+                distinct_endpoint_pair_count: 1,
+                relationship_record_count: 1,
+                ..Default::default()
+            },
+            super::CommunityInteraction {
+                first_community: 1,
+                second_community: 4,
+                distinct_endpoint_pair_count: 2,
+                relationship_record_count: 2,
+                ..Default::default()
+            },
+        ];
+        let hierarchy_levels = vec![
+            (0..6).map(|community| vec![community]).collect(),
+            vec![vec![0, 1, 2], vec![3, 4, 5]],
+        ];
+        let hierarchy_bridges = vec![HashSet::new(), HashSet::from([(0, 1)])];
+
+        super::prioritize_hierarchy_bridge_interactions(
+            &mut interactions,
+            &hierarchy_levels,
+            &hierarchy_bridges,
+            6,
+        );
+
+        assert_eq!(
+            interactions[..2]
+                .iter()
+                .map(|interaction| (interaction.first_community, interaction.second_community))
+                .collect::<Vec<_>>(),
+            [(1, 4), (2, 3)],
+            "the two low-volume base ties that realize a parent-level cut lead the pages, ranked by distinct pairs"
+        );
+        assert_eq!(interactions[2].distinct_endpoint_pair_count, 100);
     }
 
     #[test]
