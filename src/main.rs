@@ -1212,6 +1212,8 @@ struct HierarchyInteractionSummary {
     undirected_record_count: usize,
     distinct_endpoint_pair_count: usize,
     source_interaction_count: usize,
+    /// Distinct-pair weight is below the mean incident tie weight at both ends.
+    is_low_relative_strength: bool,
 }
 
 fn build_hierarchy_interactions(
@@ -1275,11 +1277,30 @@ fn build_hierarchy_interactions(
         level_summaries
             .sort_unstable_by_key(|summary| (summary.first_community, summary.second_community));
         let mut neighbors = vec![Vec::new(); level_groups.len()];
+        let mut incident_strength = vec![0_u128; level_groups.len()];
+        let mut incident_tie_count = vec![0_usize; level_groups.len()];
         for summary in &level_summaries {
             if summary.first_community != summary.second_community {
                 neighbors[summary.first_community].push(summary.second_community);
                 neighbors[summary.second_community].push(summary.first_community);
+                let weight = summary.distinct_endpoint_pair_count as u128;
+                incident_strength[summary.first_community] += weight;
+                incident_strength[summary.second_community] += weight;
+                incident_tie_count[summary.first_community] += 1;
+                incident_tie_count[summary.second_community] += 1;
             }
+        }
+        for summary in &mut level_summaries {
+            if summary.first_community == summary.second_community {
+                continue;
+            }
+            let weight = summary.distinct_endpoint_pair_count as u128;
+            let first_average = incident_strength[summary.first_community];
+            let first_ties = incident_tie_count[summary.first_community] as u128;
+            let second_average = incident_strength[summary.second_community];
+            let second_ties = incident_tie_count[summary.second_community] as u128;
+            summary.is_low_relative_strength =
+                weight * first_ties < first_average && weight * second_ties < second_average;
         }
         for adjacent in &mut neighbors {
             adjacent.sort_unstable();
@@ -33547,7 +33568,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are nodes · edge weight = distinct entity pairs · amber bridge = edge removal disconnects this level · mint ring = quotient articulation community · violet ring = entity articulation · gold ring = proxy".to_owned()
+                                "TOPOLOGY GRAPH · communities are nodes · edge weight = distinct entity pairs · amber bridge = edge removal disconnects this level · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · gold ring = proxy".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -33683,17 +33704,10 @@ impl eframe::App for App {
                                     {
                                         nearest_hover = Some((
                                             distance,
-                                            format!(
-                                                "Graph node {} ↔ {}{} · {} source community-pair ties · {} relationship records · {} distinct entity pairs across these ties · {} forward / {} reverse / {} undirected. A quotient bridge is one edge whose removal disconnects this hierarchy-level component. Exact records are available in Analysis.",
-                                                edge.first_node + 1,
-                                                edge.second_node + 1,
-                                                if edge.is_quotient_bridge { " · QUOTIENT BRIDGE CUT" } else { "" },
-                                                edge.source_interaction_count,
-                                                edge.relationship_record_count,
-                                                edge.distinct_endpoint_pair_count,
-                                                edge.first_to_second_record_count,
-                                                edge.second_to_first_record_count,
-                                                edge.undirected_record_count,
+                                            dense_community_graph_edge_hover_text(
+                                                edge,
+                                                edge.first_node,
+                                                edge.second_node,
                                             ),
                                         ));
                                     }
@@ -40820,6 +40834,7 @@ struct DenseEntityOverview {
 const DENSE_COMMUNITY_GRAPH_CELL_SIZE: f32 = 40.0;
 const DENSE_COMMUNITY_BRIDGE_COLOR: egui::Color32 = egui::Color32::from_rgb(245, 190, 92);
 const DENSE_COMMUNITY_ARTICULATION_COLOR: egui::Color32 = egui::Color32::from_rgb(106, 218, 188);
+const DENSE_COMMUNITY_LOW_STRENGTH_COLOR: egui::Color32 = egui::Color32::from_rgb(231, 130, 169);
 
 #[derive(Debug, Default)]
 struct DenseCommunityGraphNode {
@@ -40850,6 +40865,7 @@ struct DenseCommunityGraphEdge {
     undirected_record_count: usize,
     distinct_endpoint_pair_count: usize,
     source_interaction_count: usize,
+    low_relative_strength_interaction_count: usize,
     is_quotient_bridge: bool,
 }
 
@@ -40862,10 +40878,45 @@ fn dense_community_graph_edge_stroke(edge: &DenseCommunityGraphEdge) -> egui::St
     let alpha = (95.0 + distinct_pairs.log2() * 18.0).clamp(95.0, 210.0) as u8;
     let color = if edge.is_quotient_bridge {
         DENSE_COMMUNITY_BRIDGE_COLOR
+    } else if edge.low_relative_strength_interaction_count > 0 {
+        DENSE_COMMUNITY_LOW_STRENGTH_COLOR
     } else {
         egui::Color32::from_rgba_unmultiplied(111, 184, 211, alpha)
     };
     egui::Stroke::new(weight, color)
+}
+
+fn dense_community_graph_edge_hover_text(
+    edge: &DenseCommunityGraphEdge,
+    first_node: usize,
+    second_node: usize,
+) -> String {
+    let bridge_note = if edge.is_quotient_bridge {
+        " · QUOTIENT BRIDGE CUT"
+    } else {
+        ""
+    };
+    let low_strength_note = if edge.low_relative_strength_interaction_count > 0 {
+        format!(
+            " · LOW RELATIVE STRENGTH {} of {} ties",
+            edge.low_relative_strength_interaction_count, edge.source_interaction_count
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "Graph node {} ↔ {}{}{} · {} source community-pair ties · {} relationship records · {} distinct entity pairs across these ties · {} forward / {} reverse / {} undirected. A quotient bridge is one edge whose removal disconnects this hierarchy-level component. Low relative strength means the edge's distinct-pair weight is below the mean incident tie weight at both ends; this is a screening signal, not a certified graph cut. Exact records are available in Analysis.",
+        first_node + 1,
+        second_node + 1,
+        bridge_note,
+        low_strength_note,
+        edge.source_interaction_count,
+        edge.relationship_record_count,
+        edge.distinct_endpoint_pair_count,
+        edge.first_to_second_record_count,
+        edge.second_to_first_record_count,
+        edge.undirected_record_count,
+    )
 }
 
 #[derive(Debug, Default)]
@@ -40930,6 +40981,9 @@ fn dense_community_graph_add_edge_summary(
     edge.undirected_record_count += summary.undirected_record_count;
     edge.distinct_endpoint_pair_count += summary.distinct_endpoint_pair_count;
     edge.source_interaction_count += summary.source_interaction_count;
+    if summary.is_low_relative_strength {
+        edge.low_relative_strength_interaction_count += summary.source_interaction_count;
+    }
     edge.is_quotient_bridge |= is_quotient_bridge;
 }
 
@@ -40940,6 +40994,7 @@ struct DenseTopologyFocusRenderData {
     focus_hierarchy_bridges_by_level: Vec<HashSet<(usize, usize)>>,
     focus_hierarchy_articulation_vertices_by_level: Vec<HashSet<usize>>,
     focus_hierarchy_core_numbers_by_level: Vec<Vec<usize>>,
+    focus_hierarchy_low_relative_strength_by_level: Vec<Vec<bool>>,
     internal_interaction_indices: Vec<usize>,
     boundary_interaction_count: usize,
     boundary_record_count: usize,
@@ -40980,6 +41035,8 @@ fn dense_topology_focus_render_data(
         Vec::with_capacity(hierarchy_vertices_by_level.len());
     let mut focus_hierarchy_core_numbers_by_level =
         Vec::with_capacity(hierarchy_vertices_by_level.len());
+    let mut focus_hierarchy_low_relative_strength_by_level =
+        Vec::with_capacity(hierarchy_vertices_by_level.len());
     for (level, focus_vertices) in hierarchy_vertices_by_level.iter().enumerate() {
         let Some(neighbors) = analysis.hierarchy_neighbors.get(level) else {
             focus_hierarchy_bridges_by_level.push(
@@ -41001,6 +41058,18 @@ fn dense_topology_focus_render_data(
                     .hierarchy_core_numbers
                     .get(level)
                     .cloned()
+                    .unwrap_or_default(),
+            );
+            focus_hierarchy_low_relative_strength_by_level.push(
+                analysis
+                    .hierarchy_interactions
+                    .get(level)
+                    .map(|summaries| {
+                        summaries
+                            .iter()
+                            .map(|summary| summary.is_low_relative_strength)
+                            .collect()
+                    })
                     .unwrap_or_default(),
             );
             continue;
@@ -41050,9 +41119,60 @@ fn dense_topology_focus_render_data(
                 *slot = core_number;
             }
         }
+        let mut focus_low_relative_strength = Vec::new();
+        if let Some(summaries) = analysis.hierarchy_interactions.get(level) {
+            let mut incident_strength = vec![0_u128; focus_vertices.len()];
+            let mut incident_tie_count = vec![0_usize; focus_vertices.len()];
+            for summary in summaries {
+                if summary.first_community == summary.second_community {
+                    continue;
+                }
+                let (Some(first), Some(second)) = (
+                    local_index_by_global
+                        .get(summary.first_community)
+                        .copied()
+                        .filter(|&vertex| vertex != usize::MAX),
+                    local_index_by_global
+                        .get(summary.second_community)
+                        .copied()
+                        .filter(|&vertex| vertex != usize::MAX),
+                ) else {
+                    continue;
+                };
+                let weight = summary.distinct_endpoint_pair_count as u128;
+                incident_strength[first] += weight;
+                incident_strength[second] += weight;
+                incident_tie_count[first] += 1;
+                incident_tie_count[second] += 1;
+            }
+            focus_low_relative_strength = vec![false; summaries.len()];
+            for (summary_index, summary) in summaries.iter().enumerate() {
+                if summary.first_community == summary.second_community {
+                    continue;
+                }
+                let (Some(first), Some(second)) = (
+                    local_index_by_global
+                        .get(summary.first_community)
+                        .copied()
+                        .filter(|&vertex| vertex != usize::MAX),
+                    local_index_by_global
+                        .get(summary.second_community)
+                        .copied()
+                        .filter(|&vertex| vertex != usize::MAX),
+                ) else {
+                    continue;
+                };
+                let weight = summary.distinct_endpoint_pair_count as u128;
+                focus_low_relative_strength[summary_index] = weight
+                    * (incident_tie_count[first] as u128)
+                    < incident_strength[first]
+                    && weight * (incident_tie_count[second] as u128) < incident_strength[second];
+            }
+        }
         focus_hierarchy_bridges_by_level.push(focus_bridges);
         focus_hierarchy_articulation_vertices_by_level.push(focus_articulation_vertices);
         focus_hierarchy_core_numbers_by_level.push(focus_core_numbers);
+        focus_hierarchy_low_relative_strength_by_level.push(focus_low_relative_strength);
     }
     let mut render_data = DenseTopologyFocusRenderData {
         communities,
@@ -41060,6 +41180,7 @@ fn dense_topology_focus_render_data(
         focus_hierarchy_bridges_by_level,
         focus_hierarchy_articulation_vertices_by_level,
         focus_hierarchy_core_numbers_by_level,
+        focus_hierarchy_low_relative_strength_by_level,
         ..Default::default()
     };
     for (index, interaction) in analysis.interactions.iter().enumerate() {
@@ -41397,7 +41518,41 @@ fn dense_community_graph_overview_with_focus_render_data(
             parent[child] = root;
         }
     };
-    if let Some(neighbors) = analysis.hierarchy_neighbors.get(hierarchy_level) {
+    if let Some(summaries) = analysis
+        .hierarchy_interactions
+        .get(hierarchy_level)
+        .filter(|summaries| !summaries.is_empty())
+    {
+        let focus_low_strength = focused_metrics.and_then(|data| {
+            data.focus_hierarchy_low_relative_strength_by_level
+                .get(hierarchy_level)
+        });
+        for (summary_index, source_summary) in summaries.iter().enumerate() {
+            let mut summary = *source_summary;
+            if let Some(focus_flags) = focus_low_strength {
+                summary.is_low_relative_strength =
+                    focus_flags.get(summary_index).copied().unwrap_or(false);
+            }
+            let first = summary.first_community;
+            let second = summary.second_community;
+            if first == second
+                || summary.is_low_relative_strength
+                || visible_cells.get(first).is_none_or(Option::is_none)
+                || visible_cells.get(first) != visible_cells.get(second)
+            {
+                continue;
+            }
+            let edge = if first < second {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            if quotient_bridges.is_some_and(|bridges| bridges.contains(&edge)) {
+                continue;
+            }
+            merge_same_cell_neighbors(first, second);
+        }
+    } else if let Some(neighbors) = analysis.hierarchy_neighbors.get(hierarchy_level) {
         let neighbor_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
             Some(vertices) => Box::new(vertices.iter().copied()),
             None => Box::new(0..topology_community_count),
@@ -41588,6 +41743,10 @@ fn dense_community_graph_overview_with_focus_render_data(
         .get(hierarchy_level)
         .is_some();
     if let Some(summaries) = analysis.hierarchy_interactions.get(hierarchy_level) {
+        let focus_low_strength = focused_metrics.and_then(|data| {
+            data.focus_hierarchy_low_relative_strength_by_level
+                .get(hierarchy_level)
+        });
         'visible_vertices: for (first_community, first_node) in
             hierarchy_vertex_to_node.iter().enumerate()
         {
@@ -41598,7 +41757,15 @@ fn dense_community_graph_overview_with_focus_render_data(
                 summaries.partition_point(|summary| summary.first_community < first_community);
             let end_summary =
                 summaries.partition_point(|summary| summary.first_community <= first_community);
-            for &summary in &summaries[first_summary..end_summary] {
+            for (summary_offset, source_summary) in
+                summaries[first_summary..end_summary].iter().enumerate()
+            {
+                let summary_index = first_summary + summary_offset;
+                let mut summary = *source_summary;
+                if let Some(focus_flags) = focus_low_strength {
+                    summary.is_low_relative_strength =
+                        focus_flags.get(summary_index).copied().unwrap_or(false);
+                }
                 let Some(Some(second_node)) =
                     hierarchy_vertex_to_node.get(summary.second_community)
                 else {
@@ -41685,6 +41852,31 @@ fn dense_community_graph_overview_with_focus_render_data(
                         interaction.first_to_second_record_count,
                     )
                 };
+            let is_low_relative_strength = analysis
+                .hierarchy_interactions
+                .get(hierarchy_level)
+                .and_then(|summaries| {
+                    let index = summaries.partition_point(|summary| {
+                        (summary.first_community, summary.second_community)
+                            < (first_community, second_community)
+                    });
+                    summaries
+                        .get(index)
+                        .filter(|summary| {
+                            summary.first_community == first_community
+                                && summary.second_community == second_community
+                        })
+                        .map(|summary| (index, summary))
+                })
+                .is_some_and(|(index, summary)| {
+                    focused_metrics
+                        .and_then(|data| {
+                            data.focus_hierarchy_low_relative_strength_by_level
+                                .get(hierarchy_level)
+                        })
+                        .and_then(|flags| flags.get(index).copied())
+                        .unwrap_or(summary.is_low_relative_strength)
+                });
             let summary = HierarchyInteractionSummary {
                 first_community,
                 second_community,
@@ -41694,6 +41886,7 @@ fn dense_community_graph_overview_with_focus_render_data(
                 undirected_record_count: interaction.undirected_record_count,
                 distinct_endpoint_pair_count: interaction.distinct_endpoint_pair_count,
                 source_interaction_count: 1,
+                is_low_relative_strength,
             };
             let bridge = quotient_bridges
                 .is_some_and(|bridges| bridges.contains(&(first_community, second_community)));
@@ -65197,6 +65390,12 @@ mod tests {
                 .any(|text| text.contains("amber bridge = edge removal disconnects this level")),
             "the dense topology legend explains the quotient cut semantics"
         );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("pink tie = below mean strength at both ends")),
+            "the dense topology legend discloses the adaptive weak-tie screen"
+        );
         fn has_articulation_ring(shape: &egui::Shape) -> bool {
             match shape {
                 egui::Shape::Circle(circle)
@@ -68148,6 +68347,98 @@ mod tests {
     }
 
     #[test]
+    fn focused_parent_recomputes_relative_strength_in_its_induced_graph() {
+        let interactions: Vec<_> = [
+            (0, 1, 1),
+            (0, 2, 1),
+            (1, 2, 1),
+            (3, 4, 1),
+            (3, 5, 1),
+            (4, 5, 1),
+            (0, 3, 1),
+            (1, 4, 1),
+            (0, 6, 10),
+            (1, 6, 10),
+            (3, 7, 10),
+            (4, 7, 10),
+            (6, 7, 10),
+        ]
+        .into_iter()
+        .map(
+            |(first_community, second_community, distinct_endpoint_pair_count)| {
+                super::CommunityInteraction {
+                    first_community,
+                    second_community,
+                    relationship_record_count: distinct_endpoint_pair_count,
+                    distinct_endpoint_pair_count,
+                    ..Default::default()
+                }
+            },
+        )
+        .collect();
+        let groups = (0..8)
+            .map(|index| vec![Uuid::from_u128(index + 1)])
+            .collect::<Vec<_>>();
+        let hierarchy_levels = vec![(0..8).map(|community| vec![community]).collect()];
+        let (hierarchy_interactions, hierarchy_neighbors) =
+            super::build_hierarchy_interactions(&interactions, &hierarchy_levels, 8);
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels,
+            hierarchy_interactions,
+            hierarchy_bridges: hierarchy_neighbors
+                .iter()
+                .map(|neighbors| super::quotient_graph_bridges(neighbors))
+                .collect(),
+            hierarchy_articulation_vertices: hierarchy_neighbors
+                .iter()
+                .map(|neighbors| super::quotient_graph_articulation_vertices(neighbors))
+                .collect(),
+            hierarchy_core_numbers: hierarchy_neighbors
+                .iter()
+                .map(|neighbors| super::quotient_graph_core_numbers(neighbors))
+                .collect(),
+            hierarchy_neighbors,
+            proxy_counts_by_community: vec![0; 8],
+            articulation_counts_by_community: vec![0; 8],
+            quotient_positions: vec![(32_768, 32_768); 8],
+            interactions,
+            ..Default::default()
+        };
+        let weak_edge_index = analysis.hierarchy_interactions[0]
+            .iter()
+            .position(|summary| summary.first_community == 0 && summary.second_community == 3)
+            .expect("global weak tie exists");
+        assert!(analysis.hierarchy_interactions[0][weak_edge_index].is_low_relative_strength);
+        let focus: HashSet<_> = (0..6).collect();
+
+        let render_data = super::dense_topology_focus_render_data(&analysis, focus.clone());
+
+        assert!(!render_data.focus_hierarchy_low_relative_strength_by_level[0][weak_edge_index]);
+        let overview = super::dense_community_graph_overview_with_focus_render_data(
+            &analysis,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0)),
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+            Some(&focus),
+            Some(&render_data),
+        );
+        assert_eq!(
+            overview.nodes.len(),
+            2,
+            "in the focused induced graph equal-strength cross ties reconnect the two dense groups"
+        );
+        assert!(
+            overview
+                .edges
+                .iter()
+                .all(|edge| edge.low_relative_strength_interaction_count == 0)
+        );
+    }
+
+    #[test]
     fn focused_parent_recomputes_cut_metrics_on_its_induced_graph() {
         let groups: Vec<_> = (0..4)
             .map(|index| vec![Uuid::from_u128(index + 1)])
@@ -68717,6 +69008,58 @@ mod tests {
     }
 
     #[test]
+    fn hierarchy_marks_edges_weaker_than_both_endpoint_mean_strengths() {
+        let interactions = vec![
+            (0, 1, 10),
+            (0, 2, 10),
+            (1, 2, 10),
+            (3, 4, 10),
+            (3, 5, 10),
+            (4, 5, 10),
+            (0, 3, 1),
+            (1, 4, 1),
+        ]
+        .into_iter()
+        .map(
+            |(first_community, second_community, distinct_endpoint_pair_count)| {
+                super::CommunityInteraction {
+                    first_community,
+                    second_community,
+                    relationship_record_count: distinct_endpoint_pair_count,
+                    distinct_endpoint_pair_count,
+                    ..Default::default()
+                }
+            },
+        )
+        .collect::<Vec<_>>();
+        let levels = vec![(0..6).map(|community| vec![community]).collect()];
+
+        let (summaries, neighbors) = super::build_hierarchy_interactions(&interactions, &levels, 6);
+
+        assert!(
+            super::quotient_graph_bridges(&neighbors[0]).is_empty(),
+            "the two dense groups are joined by two independent ties, so neither tie is a bridge"
+        );
+        for pair in [(0, 3), (1, 4)] {
+            assert!(
+                summaries[0]
+                    .iter()
+                    .find(|summary| (summary.first_community, summary.second_community) == pair)
+                    .is_some_and(|summary| summary.is_low_relative_strength)
+            );
+        }
+        for pair in [(0, 1), (3, 4)] {
+            assert!(
+                !summaries[0]
+                    .iter()
+                    .find(|summary| (summary.first_community, summary.second_community) == pair)
+                    .expect("intra-group tie exists")
+                    .is_low_relative_strength
+            );
+        }
+    }
+
+    #[test]
     fn dense_screen_compression_preserves_proxy_and_articulation_vertices() {
         let groups: Vec<_> = (0..3)
             .map(|index| vec![Uuid::from_u128(index + 1)])
@@ -69094,6 +69437,110 @@ mod tests {
                 && super::dense_community_graph_edge_stroke(edge).color
                     != super::DENSE_COMMUNITY_BRIDGE_COLOR
         }));
+    }
+
+    #[test]
+    fn dense_screen_compression_preserves_low_strength_multi_edge_cut_signal() {
+        let interactions: Vec<_> = [
+            (0, 1, 10),
+            (0, 2, 10),
+            (1, 2, 10),
+            (3, 4, 10),
+            (3, 5, 10),
+            (4, 5, 10),
+            (0, 3, 1),
+            (1, 4, 1),
+        ]
+        .into_iter()
+        .map(
+            |(first_community, second_community, distinct_endpoint_pair_count)| {
+                super::CommunityInteraction {
+                    first_community,
+                    second_community,
+                    relationship_record_count: distinct_endpoint_pair_count,
+                    distinct_endpoint_pair_count,
+                    ..Default::default()
+                }
+            },
+        )
+        .collect();
+        let groups = (0..6)
+            .map(|index| vec![Uuid::from_u128(index + 1)])
+            .collect::<Vec<_>>();
+        let hierarchy_levels = vec![(0..6).map(|community| vec![community]).collect()];
+        let (hierarchy_interactions, hierarchy_neighbors) =
+            super::build_hierarchy_interactions(&interactions, &hierarchy_levels, 6);
+        let hierarchy_bridges: Vec<_> = hierarchy_neighbors
+            .iter()
+            .map(|neighbors| super::quotient_graph_bridges(neighbors))
+            .collect();
+        let hierarchy_articulation_vertices: Vec<_> = hierarchy_neighbors
+            .iter()
+            .map(|neighbors| super::quotient_graph_articulation_vertices(neighbors))
+            .collect();
+        let hierarchy_core_numbers: Vec<_> = hierarchy_neighbors
+            .iter()
+            .map(|neighbors| super::quotient_graph_core_numbers(neighbors))
+            .collect();
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels,
+            hierarchy_interactions,
+            hierarchy_neighbors,
+            hierarchy_bridges,
+            hierarchy_articulation_vertices,
+            hierarchy_core_numbers,
+            proxy_counts_by_community: vec![0; 6],
+            articulation_counts_by_community: vec![0; 6],
+            quotient_positions: vec![(32_768, 32_768); 6],
+            interactions,
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+
+        let overview =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+
+        assert_eq!(overview.nodes.len(), 3);
+        assert!(overview.nodes.iter().any(|node| node.communities == [0]));
+        assert!(overview.nodes.iter().any(|node| node.communities == [1, 2]));
+        assert!(
+            overview
+                .nodes
+                .iter()
+                .any(|node| node.communities == [3, 4, 5])
+        );
+        let weak_edges: Vec<_> = overview
+            .edges
+            .iter()
+            .filter(|edge| edge.low_relative_strength_interaction_count > 0)
+            .collect();
+        assert_eq!(weak_edges.len(), 2);
+        assert!(weak_edges.iter().all(|edge| {
+            edge.low_relative_strength_interaction_count == 1
+                && super::dense_community_graph_edge_stroke(edge).color
+                    == super::DENSE_COMMUNITY_LOW_STRENGTH_COLOR
+                && super::dense_community_graph_edge_hover_text(
+                    edge,
+                    edge.first_node,
+                    edge.second_node,
+                )
+                .contains("LOW RELATIVE STRENGTH 1 of 1 ties")
+        }));
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.internal_distinct_endpoint_pair_count)
+                .sum::<usize>()
+                + overview
+                    .edges
+                    .iter()
+                    .map(|edge| edge.distinct_endpoint_pair_count)
+                    .sum::<usize>(),
+            62,
+            "coarsening retains all 60 dense-clique pairs and both weak cross-cut pairs"
+        );
     }
 
     #[test]
