@@ -41534,9 +41534,11 @@ fn quotient_screen_component_root(parent: &mut [usize], mut vertex: usize) -> us
     root
 }
 
-/// Contract screen-cell quotient vertices only along positive local modularity
-/// gain edges. Cut-marked ties are carried as incompatibilities, so an
-/// alternate route cannot erase a protected tie.
+/// Contract screen-cell quotient vertices in descending modularity gain order.
+/// Recheck each source tie against current component volumes before merging;
+/// its weight is a lower bound on the aggregate tie between merged components.
+/// Cut-marked ties remain incompatibilities, so an alternate route cannot
+/// erase a protected tie.
 fn quotient_screen_component_roots(
     vertex_count: usize,
     visible_cells: &[Option<(i32, i32)>],
@@ -41549,6 +41551,7 @@ fn quotient_screen_component_roots(
         .map(|vertex| internal_volumes.get(vertex).copied().unwrap_or(0))
         .collect();
     let mut incompatible = vec![HashSet::<usize>::new(); vertex_count];
+    let mut merge_edges = Vec::new();
 
     for &(first, second, weight, is_cut) in edges {
         if first >= vertex_count || second >= vertex_count || first == second || weight == 0 {
@@ -41567,35 +41570,30 @@ fn quotient_screen_component_roots(
         if is_cut {
             incompatible[first].insert(second);
             incompatible[second].insert(first);
+            continue;
         }
+        merge_edges.push((first, second, weight));
     }
 
     let total_degree = volume
         .iter()
         .fold(0_usize, |total, value| total.saturating_add(*value));
-
-    let mut candidates: Vec<_> = edges
-        .iter()
-        .filter_map(|&(first, second, weight, is_cut)| {
-            if first >= vertex_count
-                || second >= vertex_count
-                || first >= second
-                || weight == 0
-                || is_cut
-                || visible_cells.get(first).copied().flatten().is_none()
-                || visible_cells.get(first) != visible_cells.get(second)
-                || protected_vertices.get(first).copied().unwrap_or(true)
-                || protected_vertices.get(second).copied().unwrap_or(true)
-            {
-                return None;
-            }
-            let gain =
-                quotient_modularity_merge_gain(weight, volume[first], volume[second], total_degree);
-            (gain > 0.0).then_some((gain, first, second))
-        })
-        .collect();
+    if total_degree == 0 {
+        return parent;
+    }
+    let mut candidates = Vec::new();
+    for (first, second, weight) in merge_edges {
+        if incompatible[first].contains(&second) {
+            continue;
+        }
+        let gain =
+            quotient_modularity_merge_gain(weight, volume[first], volume[second], total_degree);
+        if gain > 0.0 {
+            candidates.push((gain, first, second, weight));
+        }
+    }
     candidates.sort_unstable_by(
-        |(first_gain, first_a, first_b), (second_gain, second_a, second_b)| {
+        |(first_gain, first_a, first_b, _), (second_gain, second_a, second_b, _)| {
             second_gain
                 .total_cmp(first_gain)
                 .then_with(|| first_a.cmp(second_a))
@@ -41603,27 +41601,41 @@ fn quotient_screen_component_roots(
         },
     );
 
-    for (_, first, second) in candidates {
+    for (_, first, second, source_edge_weight) in candidates {
         let first = quotient_screen_component_root(&mut parent, first);
         let second = quotient_screen_component_root(&mut parent, second);
         if first == second || incompatible[first].contains(&second) {
             continue;
         }
+        let current_gain = quotient_modularity_merge_gain(
+            source_edge_weight,
+            volume[first],
+            volume[second],
+            total_degree,
+        );
+        if current_gain <= 0.0 {
+            continue;
+        }
+
         let (root, child) = if first < second {
             (first, second)
         } else {
             (second, first)
         };
+        parent[child] = root;
+        volume[root] = volume[root].saturating_add(volume[child]);
+        volume[child] = 0;
+
         let mut merged_incompatible = std::mem::take(&mut incompatible[root]);
         merged_incompatible.extend(std::mem::take(&mut incompatible[child]));
         merged_incompatible.remove(&root);
         merged_incompatible.remove(&child);
         for &neighbor in &merged_incompatible {
             incompatible[neighbor].remove(&child);
+            incompatible[neighbor].remove(&root);
             incompatible[neighbor].insert(root);
         }
         incompatible[root] = merged_incompatible;
-        parent[child] = root;
     }
 
     parent
@@ -41994,7 +42006,7 @@ fn dense_community_graph_overview_with_focus_render_data(
             }
         }
     }
-    let parent = quotient_screen_component_roots(
+    let mut parent = quotient_screen_component_roots(
         topology_community_count,
         &visible_cells,
         &protected_hierarchy_vertices,
@@ -42013,10 +42025,7 @@ fn dense_community_graph_overview_with_focus_render_data(
         ) else {
             continue;
         };
-        let mut root = hierarchy_community;
-        while parent[root] != root {
-            root = parent[root];
-        }
+        let root = quotient_screen_component_root(&mut parent, hierarchy_community);
         cell_groups
             .entry((cell.0, cell.1, root))
             .or_default()
@@ -59199,6 +59208,24 @@ mod tests {
     }
 
     #[test]
+    fn screen_compression_recomputes_modularity_after_each_component_merge() {
+        let roots = super::quotient_screen_component_roots(
+            4,
+            &[Some((0, 0)); 4],
+            &[false; 4],
+            &[0, 100, 0, 1_000],
+            &[(0, 1, 1, false), (0, 2, 10, false)],
+        );
+
+        assert_eq!(roots[0], roots[2], "the stronger tie merges first");
+        assert_ne!(
+            roots[0], roots[1],
+            "the stale gain to vertex 1 becomes negative after that merge"
+        );
+        assert_eq!(roots[3], 3, "an isolate remains independently inspectable");
+    }
+
+    #[test]
     fn topology_graph_overview_cache_reuses_only_matching_view_inputs() {
         let analysis = std::sync::Arc::new(super::CommunityAnalysis::default());
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
@@ -66256,10 +66283,11 @@ mod tests {
             hierarchy_levels,
             hierarchy_neighbors: vec![hierarchy_neighbors],
             hierarchy_interactions,
-            // Production analysis precomputes this vector. Supplying exact
-            // zero counts here keeps the stress case on that hot path instead
-            // of measuring the compatibility fallback's 100k member scan.
+            // Production analysis precomputes these counts. Supplying exact
+            // zeroes here keeps the stress case on that hot path instead of
+            // measuring the compatibility fallback's 100k member scans.
             proxy_counts_by_community: vec![0; COMMUNITY_COUNT],
+            articulation_counts_by_community: vec![0; COMMUNITY_COUNT],
             quotient_positions,
             ..Default::default()
         }));
