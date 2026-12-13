@@ -67826,11 +67826,18 @@ mod tests {
             .collect();
         let analysis = super::CommunityAnalysis {
             groups,
-            hierarchy_levels: vec![vec![vec![0], vec![1], vec![2], vec![3]]],
-            hierarchy_neighbors: vec![vec![vec![1, 3], vec![0, 2], vec![1, 3], vec![0, 2]]],
-            hierarchy_bridges: vec![HashSet::new()],
-            hierarchy_articulation_vertices: vec![HashSet::new()],
-            hierarchy_core_numbers: vec![vec![2; 4]],
+            hierarchy_levels: vec![
+                vec![vec![0], vec![1], vec![2], vec![3]],
+                vec![vec![0], vec![1, 2], vec![3]],
+            ],
+            hierarchy_neighbors: vec![
+                vec![vec![1, 3], vec![0, 2], vec![1, 3], vec![0, 2]],
+                vec![vec![1, 2], vec![0, 2], vec![0, 1]],
+            ],
+            hierarchy_bridges: vec![HashSet::new(), HashSet::new()],
+            hierarchy_articulation_vertices: vec![HashSet::new(), HashSet::new()],
+            hierarchy_core_numbers: vec![vec![2; 4], vec![2; 3]],
+            hierarchy_positions: vec![vec![(32_768, 32_768); 4], vec![(32_768, 32_768); 3]],
             quotient_positions: vec![(32_768, 32_768); 4],
             interactions: vec![
                 super::CommunityInteraction {
@@ -67878,6 +67885,16 @@ mod tests {
             render_data.focus_hierarchy_core_numbers_by_level[0],
             [1, 1, 1, 0]
         );
+        assert_eq!(render_data.hierarchy_vertices_by_level[1], [0, 1]);
+        assert_eq!(
+            render_data.focus_hierarchy_bridges_by_level[1],
+            HashSet::from([(0, 1)]),
+            "the parent quotient has its own induced cut edge"
+        );
+        assert_eq!(
+            render_data.focus_hierarchy_core_numbers_by_level[1],
+            [1, 1, 0]
+        );
 
         let overview = super::dense_community_graph_overview_with_focus_render_data(
             &analysis,
@@ -67915,6 +67932,20 @@ mod tests {
             super::dense_community_graph_edge_stroke(edge).color
                 == super::DENSE_COMMUNITY_BRIDGE_COLOR
         }));
+
+        let parent_level_overview = super::dense_community_graph_overview_with_focus_render_data(
+            &analysis,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0)),
+            0.5,
+            egui::Vec2::ZERO,
+            0,
+            1,
+            Some(&focus),
+            Some(&render_data),
+        );
+        assert_eq!(parent_level_overview.nodes.len(), 2);
+        assert_eq!(parent_level_overview.edges.len(), 1);
+        assert!(parent_level_overview.edges[0].is_quotient_bridge);
     }
 
     #[test]
