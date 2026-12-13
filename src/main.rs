@@ -1000,6 +1000,10 @@ struct CommunityAnalysis {
     /// Complete distinct-pair neighbors per quotient vertex and hierarchy
     /// level, derived once to bound frame-time topology coarsening work.
     hierarchy_neighbors: Vec<Vec<Vec<usize>>>,
+    /// Core number for each quotient vertex at each hierarchy level. The
+    /// maximum non-trivial k-core is kept explicit during screen compression
+    /// so the dense structural backbone is not collapsed into one mark.
+    hierarchy_core_numbers: Vec<Vec<usize>>,
     /// Quotient bridge edges by hierarchy level. These graph cuts remain
     /// visible when screen-space coarsening merges other connected vertices.
     hierarchy_bridges: Vec<HashSet<(usize, usize)>>,
@@ -21867,6 +21871,10 @@ fn detected_community_analysis_snapshot(
         .iter()
         .map(|neighbors| quotient_graph_bridges(neighbors))
         .collect();
+    let hierarchy_core_numbers = hierarchy_neighbors
+        .iter()
+        .map(|neighbors| quotient_graph_core_numbers(neighbors))
+        .collect();
     let cross_community_record_count = interactions
         .iter()
         .map(|interaction| interaction.relationship_record_count)
@@ -21875,6 +21883,7 @@ fn detected_community_analysis_snapshot(
         groups,
         hierarchy_levels,
         hierarchy_neighbors,
+        hierarchy_core_numbers,
         hierarchy_bridges,
         community_by_entity,
         interactions,
@@ -21887,6 +21896,61 @@ fn detected_community_analysis_snapshot(
         quotient_positions: Vec::new(),
         hierarchy_positions: Vec::new(),
     }
+}
+
+/// Return the standard vertex core number (largest k for which a vertex is in
+/// the k-core) for each vertex in a simple undirected graph.
+fn quotient_graph_core_numbers(neighbors: &[Vec<usize>]) -> Vec<usize> {
+    let node_count = neighbors.len();
+    let mut degree: Vec<usize> = neighbors
+        .iter()
+        .map(|adjacent| adjacent.iter().filter(|&&node| node < node_count).count())
+        .collect();
+    let maximum_degree = degree.iter().copied().max().unwrap_or(0);
+    let mut bins = vec![0usize; maximum_degree + 1];
+    for &value in &degree {
+        bins[value] += 1;
+    }
+    let mut start = 0usize;
+    for count in &mut bins {
+        let next = start + *count;
+        *count = start;
+        start = next;
+    }
+    let mut vertices = vec![0usize; node_count];
+    let mut position = vec![0usize; node_count];
+    for vertex in 0..node_count {
+        let slot = bins[degree[vertex]];
+        position[vertex] = slot;
+        vertices[slot] = vertex;
+        bins[degree[vertex]] += 1;
+    }
+    for degree_value in (1..=maximum_degree).rev() {
+        bins[degree_value] = bins[degree_value - 1];
+    }
+    bins[0] = 0;
+
+    for index in 0..node_count {
+        let vertex = vertices[index];
+        for &neighbor in &neighbors[vertex] {
+            if neighbor >= node_count || degree[neighbor] <= degree[vertex] {
+                continue;
+            }
+            let neighbor_degree = degree[neighbor];
+            let neighbor_position = position[neighbor];
+            let first_position = bins[neighbor_degree];
+            let first_vertex = vertices[first_position];
+            if neighbor != first_vertex {
+                vertices[neighbor_position] = first_vertex;
+                vertices[first_position] = neighbor;
+                position[neighbor] = first_position;
+                position[first_vertex] = neighbor_position;
+            }
+            bins[neighbor_degree] += 1;
+            degree[neighbor] -= 1;
+        }
+    }
+    degree
 }
 
 fn quotient_neighbors(
@@ -40662,6 +40726,41 @@ fn dense_community_graph_overview_with_focus_render_data(
         ));
     }
 
+    let core_numbers = analysis
+        .hierarchy_core_numbers
+        .get(hierarchy_level)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let maximum_core_number = focus_vertices.map_or_else(
+        || core_numbers.iter().copied().max().unwrap_or(0),
+        |vertices| {
+            vertices
+                .iter()
+                .filter_map(|&vertex| core_numbers.get(vertex).copied())
+                .max()
+                .unwrap_or(0)
+        },
+    );
+    let mut core_representative_by_cell = HashMap::<(i32, i32), usize>::new();
+    if maximum_core_number >= 2 {
+        let core_candidates: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
+            Some(vertices) => Box::new(vertices.iter().copied()),
+            None => Box::new(0..topology_community_count),
+        };
+        for vertex in core_candidates {
+            let Some(cell) = visible_cells.get(vertex).copied().flatten() else {
+                continue;
+            };
+            if core_numbers.get(vertex).copied() != Some(maximum_core_number) {
+                continue;
+            }
+            core_representative_by_cell
+                .entry(cell)
+                .and_modify(|representative| *representative = (*representative).min(vertex))
+                .or_insert(vertex);
+        }
+    }
+
     // Screen proximity alone is not enough to collapse graph vertices: that
     // can visually invent a relationship between disconnected communities.
     // Within each collision cell, merge only vertices joined by a real
@@ -40669,6 +40768,8 @@ fn dense_community_graph_overview_with_focus_render_data(
     // the local quotient graph, and isolated vertices remain independently
     // inspectable. Vertices containing proxy or articulation entities remain
     // separate so their broker/cut role is not swallowed by visual coarsening.
+    // One maximum-core representative per visible cell remains as an anchor;
+    // dense-core peers in that cell can still coarsen.
     // Use the precomputed topology shortlist so edge pagination cannot alter
     // node identity or topology.
     let mut protected_hierarchy_vertices = vec![false; topology_community_count];
@@ -40681,8 +40782,11 @@ fn dense_community_graph_overview_with_focus_render_data(
         let base_communities = level_groups
             .map(|groups| groups[hierarchy_community].as_slice())
             .unwrap_or(&singleton);
-        protected_hierarchy_vertices[hierarchy_community] =
-            base_communities.iter().any(|&community_id| {
+        let is_core_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
+            core_representative_by_cell.get(&cell) == Some(&hierarchy_community)
+        });
+        protected_hierarchy_vertices[hierarchy_community] = is_core_representative
+            || base_communities.iter().any(|&community_id| {
                 analysis
                     .proxy_counts_by_community
                     .get(community_id)
@@ -67095,6 +67199,7 @@ mod tests {
                 vec![vec![1], vec![0]],
             ],
             hierarchy_bridges: vec![HashSet::from([(0, 2), (1, 2)]), HashSet::from([(0, 1)])],
+            hierarchy_core_numbers: vec![],
             hierarchy_positions: vec![
                 vec![
                     (20_000, 20_000),
@@ -67326,11 +67431,14 @@ mod tests {
         let neighbors = vec![vec![1, 2], vec![0, 2], vec![0, 1, 3], vec![2]];
         let bridges = super::quotient_graph_bridges(&neighbors);
         assert_eq!(bridges, HashSet::from([(2, 3)]));
+        let core_numbers = super::quotient_graph_core_numbers(&neighbors);
+        assert_eq!(core_numbers, [2, 2, 2, 1]);
         let analysis = super::CommunityAnalysis {
             groups,
             hierarchy_levels: vec![vec![vec![0], vec![1], vec![2], vec![3]]],
             hierarchy_neighbors: vec![neighbors],
             hierarchy_bridges: vec![bridges],
+            hierarchy_core_numbers: vec![core_numbers],
             quotient_positions: vec![same_position; 4],
             interactions: vec![
                 super::CommunityInteraction {
@@ -67365,16 +67473,35 @@ mod tests {
         let overview =
             super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
 
-        assert_eq!(overview.nodes.len(), 2);
-        assert!(
+        assert_eq!(overview.nodes.len(), 3);
+        assert_eq!(
             overview
                 .nodes
                 .iter()
-                .any(|node| node.communities == [0, 1, 2])
+                .map(|node| node.communities.len())
+                .max(),
+            Some(2),
+            "the core representative stays visible while its connected peer compresses"
         );
-        assert!(overview.nodes.iter().any(|node| node.communities == [3]));
-        assert_eq!(overview.edges.len(), 1);
-        assert_eq!(overview.edges[0].distinct_endpoint_pair_count, 1);
+        assert_eq!(overview.edges.len(), 2);
+        assert_eq!(
+            overview
+                .edges
+                .iter()
+                .map(|edge| edge.distinct_endpoint_pair_count)
+                .sum::<usize>(),
+            5,
+            "the inter-mark triangle ties and bridge remain represented"
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.internal_distinct_endpoint_pair_count)
+                .sum::<usize>(),
+            2,
+            "the compressed triangle tie remains accounted for internally"
+        );
     }
 
     #[test]
