@@ -67910,6 +67910,99 @@ mod tests {
     }
 
     #[test]
+    fn dense_screen_compression_conserves_aggregate_counts_across_edge_pages() {
+        const COMMUNITY_COUNT: usize = 25;
+        let groups: Vec<_> = (0..COMMUNITY_COUNT)
+            .map(|index| vec![Uuid::from_u128(index as u128 + 1)])
+            .collect();
+        let mut interactions = Vec::new();
+        for first in 0..COMMUNITY_COUNT {
+            for second in first + 1..COMMUNITY_COUNT {
+                let ordinal = interactions.len();
+                let record_count = ordinal % 17 + 1;
+                let forward_record_count = record_count / 2;
+                interactions.push(super::CommunityInteraction {
+                    first_community: first,
+                    second_community: second,
+                    relationship_record_count: record_count,
+                    first_to_second_record_count: forward_record_count,
+                    second_to_first_record_count: record_count - forward_record_count,
+                    distinct_endpoint_pair_count: ordinal % 5 + 1,
+                    ..Default::default()
+                });
+            }
+        }
+        assert_eq!(interactions.len(), 300);
+        let expected_records: usize = interactions
+            .iter()
+            .map(|interaction| interaction.relationship_record_count)
+            .sum();
+        let expected_distinct_pairs: usize = interactions
+            .iter()
+            .map(|interaction| interaction.distinct_endpoint_pair_count)
+            .sum();
+        let expected_forward_records: usize = interactions
+            .iter()
+            .map(|interaction| interaction.first_to_second_record_count)
+            .sum();
+        let expected_reverse_records: usize = interactions
+            .iter()
+            .map(|interaction| interaction.second_to_first_record_count)
+            .sum();
+        let analysis = super::CommunityAnalysis {
+            hierarchy_levels: vec![
+                (0..COMMUNITY_COUNT)
+                    .map(|community| vec![community])
+                    .collect(),
+            ],
+            quotient_positions: vec![(32_768, 32_768); COMMUNITY_COUNT],
+            groups,
+            interactions,
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+        let first_page =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+        let second_page = super::dense_community_graph_overview(
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
+            0,
+        );
+        assert_eq!(first_page.nodes.len(), 1);
+        assert_eq!(second_page.nodes.len(), 1);
+        assert!(first_page.edges.is_empty() && second_page.edges.is_empty());
+        assert_eq!(first_page.nodes[0].internal_interaction_count, 240);
+        assert_eq!(second_page.nodes[0].internal_interaction_count, 60);
+        assert_eq!(
+            first_page.nodes[0].internal_interaction_count
+                + second_page.nodes[0].internal_interaction_count,
+            300
+        );
+        assert_eq!(
+            first_page.nodes[0].internal_record_count + second_page.nodes[0].internal_record_count,
+            expected_records
+        );
+        assert_eq!(
+            first_page.nodes[0].internal_distinct_endpoint_pair_count
+                + second_page.nodes[0].internal_distinct_endpoint_pair_count,
+            expected_distinct_pairs
+        );
+        assert_eq!(
+            first_page.nodes[0].internal_directed_record_count
+                + second_page.nodes[0].internal_directed_record_count,
+            expected_forward_records + expected_reverse_records
+        );
+        assert_eq!(
+            first_page.nodes[0].internal_undirected_record_count
+                + second_page.nodes[0].internal_undirected_record_count,
+            0
+        );
+    }
+
+    #[test]
     fn dense_screen_compression_maps_base_ties_to_selected_hierarchy_level() {
         let groups: Vec<_> = (0..4)
             .map(|index| vec![Uuid::from_u128(index + 1)])
