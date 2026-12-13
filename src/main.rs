@@ -76,6 +76,8 @@ struct AppUpdatePhaseSample {
     chart_canvas_render_ns: u128,
     chart_canvas_panel_ns: u128,
     chart_most_connected_ns: u128,
+    chart_most_connected_rank_request_ns: u128,
+    chart_most_connected_relationship_filter_ns: u128,
     chart_navigator_ns: u128,
     chart_relationship_paint_ns: u128,
     chart_entity_paint_ns: u128,
@@ -35646,8 +35648,15 @@ impl eframe::App for App {
                             .id_salt("most_connected_section")
                             .default_open(true)
                             .show(ui, |ui| {
+                        #[cfg(test)]
+                        let rank_request_started = Instant::now();
                         let (mut ranking_summary, mut ranking_pending) =
                             self.most_connected_analysis_for_ui(ctx);
+                        #[cfg(test)]
+                        {
+                            measured_phases.chart_most_connected_rank_request_ns =
+                                rank_request_started.elapsed().as_nanos();
+                        }
                         let previous_measure = self.most_connected_measure;
                         let previous_relationship = self.most_connected_relationship.clone();
                         ui.label("Rank by");
@@ -35693,6 +35702,8 @@ impl eframe::App for App {
                             .unwrap_or_else(|| "Any relationship".to_owned());
                         ui.add_space(4.0);
                         ui.label("Connected by");
+                        #[cfg(test)]
+                        let relationship_filter_started = Instant::now();
                         let relationship_filter_response =
                             egui::ComboBox::from_id_salt("most_connected_relationship")
                                 .selected_text(analysis_filter_display(
@@ -35719,17 +35730,31 @@ impl eframe::App for App {
                                         {
                                             self.most_connected_relationship = None;
                                         }
-                                        for relationship_type in relationship_types.iter() {
-                                            ui.selectable_value(
-                                                &mut self.most_connected_relationship,
-                                                Some(relationship_type.clone()),
-                                                if relationship_type.is_empty() {
-                                                    "(Unlabeled)"
-                                                } else {
-                                                    relationship_type
+                                        egui::ScrollArea::vertical()
+                                            .max_height(320.0)
+                                            .show_rows(
+                                                ui,
+                                                ui.text_style_height(&egui::TextStyle::Button),
+                                                relationship_types.len(),
+                                                |ui, visible_rows| {
+                                                    for index in visible_rows {
+                                                        let Some(relationship_type) =
+                                                            relationship_types.get(index)
+                                                        else {
+                                                            continue;
+                                                        };
+                                                        ui.selectable_value(
+                                                            &mut self.most_connected_relationship,
+                                                            Some(relationship_type.clone()),
+                                                            if relationship_type.is_empty() {
+                                                                "(Unlabeled)"
+                                                            } else {
+                                                                relationship_type
+                                                            },
+                                                        );
+                                                    }
                                                 },
                                             );
-                                        }
                                     } else {
                                         ui.horizontal(|ui| {
                                             ui.spinner();
@@ -35742,6 +35767,11 @@ impl eframe::App for App {
                         relationship_filter_response
                             .response
                             .on_hover_text(&relationship_filter);
+                        #[cfg(test)]
+                        {
+                            measured_phases.chart_most_connected_relationship_filter_ns =
+                                relationship_filter_started.elapsed().as_nanos();
+                        }
                         let measure_note = match self.most_connected_measure {
                             MostConnectedMeasure::ConnectedEntities => {
                                 "Distinct counterpart entities; parallel links count once."
@@ -63066,6 +63096,8 @@ mod tests {
                     "chart_analysis_panel_ms": app_phases.chart_analysis_panel_ns as f64 / 1_000_000.0,
                     "chart_canvas_panel_ms": app_phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
                     "chart_most_connected_ms": app_phases.chart_most_connected_ns as f64 / 1_000_000.0,
+                    "most_connected_rank_request_ms": app_phases.chart_most_connected_rank_request_ns as f64 / 1_000_000.0,
+                    "most_connected_relationship_filter_ms": app_phases.chart_most_connected_relationship_filter_ns as f64 / 1_000_000.0,
                     "chart_navigator_ms": app_phases.chart_navigator_ns as f64 / 1_000_000.0,
                     "chart_relationship_paint_ms": app_phases.chart_relationship_paint_ns as f64 / 1_000_000.0,
                     "chart_entity_paint_ms": app_phases.chart_entity_paint_ns as f64 / 1_000_000.0,
