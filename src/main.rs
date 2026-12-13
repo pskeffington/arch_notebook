@@ -68475,6 +68475,29 @@ mod tests {
     }
 
     #[test]
+    fn detected_community_snapshot_caches_dense_silo_bridge_edges() {
+        let entities: Vec<_> = (0..8)
+            .map(|index| (Uuid::from_u128(index + 1), format!("Silo {index}")))
+            .collect();
+        let mut links = Vec::new();
+        for start in [0, 4] {
+            for left in start..start + 4 {
+                for right in left + 1..start + 4 {
+                    links.push((entities[left].0, entities[right].0, false));
+                }
+            }
+        }
+        links.push((entities[3].0, entities[4].0, false));
+
+        let analysis = super::detected_community_analysis_snapshot(&entities, &links);
+
+        assert_eq!(analysis.groups.len(), 2);
+        assert_eq!(analysis.hierarchy_levels.len(), 1);
+        assert_eq!(analysis.hierarchy_neighbors[0].len(), 2);
+        assert_eq!(analysis.hierarchy_bridges[0], HashSet::from([(0, 1)]));
+    }
+
+    #[test]
     fn detected_community_interactions_separate_record_pair_and_direction_counts() {
         let mut case = super::demo_case();
         case.entities = (0..8)
