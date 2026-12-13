@@ -68977,10 +68977,11 @@ mod tests {
             app.community_analysis_worker.is_none(),
             "production community hierarchy finishes within three minutes"
         );
-        let analysis = app
-            .community_analysis
-            .as_ref()
-            .expect("worker publishes community analysis");
+        let analysis = std::sync::Arc::clone(
+            app.community_analysis
+                .as_ref()
+                .expect("worker publishes community analysis"),
+        );
         assert_eq!(
             analysis.groups.iter().map(Vec::len).sum::<usize>(),
             ENTITY_COUNT
@@ -69023,7 +69024,7 @@ mod tests {
             "the initial overview zoom still selects the coarsest quotient level"
         );
         let quotient_view = super::dense_community_graph_overview(
-            analysis,
+            &analysis,
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
             0.25,
             egui::Vec2::ZERO,
@@ -69073,7 +69074,7 @@ mod tests {
         let parent_focus: HashSet<_> = parent_node.communities.iter().copied().collect();
         let child_level = coarsest_level.saturating_sub(1);
         let detail_view = super::dense_community_graph_overview_with_focus(
-            analysis,
+            &analysis,
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100_000.0, 100_000.0)),
             super::dense_topology_zoom_for_level(child_level, hierarchy_level_count),
             egui::Vec2::ZERO,
@@ -69146,6 +69147,109 @@ mod tests {
             let _ = render_context.tessellate(shapes, render_context.pixels_per_point());
             warm_quotient_frame_ns = warm_quotient_frame_ns.max(frame_started.elapsed().as_nanos());
         }
+        let parent_node_centers: Vec<_> = rendered_topology
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Circle(circle)
+                    if circle.stroke.color == egui::Color32::from_gray(225)
+                        && (3.0..=9.0).contains(&circle.radius) =>
+                {
+                    Some(circle.center)
+                }
+                _ => None,
+            })
+            .collect();
+        let parent_pointer = *parent_node_centers
+            .first()
+            .expect("actual quotient canvas paints clickable parent nodes");
+        let button_event = |pressed| egui::Event::PointerButton {
+            pos: parent_pointer,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        render_time += 1.0 / 60.0;
+        let _ = render_headless_app_frame_at(
+            &render_context,
+            &mut app,
+            &mut render_frame,
+            render_time,
+            vec![
+                egui::Event::PointerMoved(parent_pointer),
+                button_event(true),
+            ],
+            render_viewport,
+        );
+        render_time += 1.0 / 60.0;
+        let _ = render_headless_app_frame_at(
+            &render_context,
+            &mut app,
+            &mut render_frame,
+            render_time,
+            vec![button_event(false)],
+            render_viewport,
+        );
+        let clicked_parent_focus = app
+            .chart_topology_focus
+            .clone()
+            .expect("clicking a real quotient parent enters scoped drilldown");
+        assert!(app.topology_focus_worker.is_some());
+        let focus_deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while app.topology_focus_worker.is_some() && Instant::now() < focus_deadline {
+            app.poll_topology_focus_worker(&render_context);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            app.topology_focus_worker.is_none(),
+            "real 100k/1m parent focus index completes within ten seconds"
+        );
+        let focused_render_data = app
+            .topology_focus_render_data
+            .as_deref()
+            .expect("parent click publishes focused quotient rendering data");
+        let focused_detail_view = super::dense_community_graph_overview_with_focus_render_data(
+            &analysis,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100_000.0, 100_000.0)),
+            super::dense_topology_zoom_for_level(child_level, hierarchy_level_count),
+            egui::Vec2::ZERO,
+            0,
+            child_level,
+            Some(&clicked_parent_focus),
+            Some(focused_render_data),
+        );
+        let focused_detail_entity_count: usize = focused_detail_view
+            .nodes
+            .iter()
+            .map(|node| node.entity_count)
+            .sum();
+        let clicked_parent_entity_count: usize = clicked_parent_focus
+            .iter()
+            .map(|&community| analysis.groups[community].len())
+            .sum();
+        assert_eq!(focused_detail_entity_count, clicked_parent_entity_count);
+        assert!(
+            focused_detail_view
+                .community_to_node
+                .iter()
+                .enumerate()
+                .all(
+                    |(community, node)| clicked_parent_focus.contains(&community) || node.is_none()
+                )
+        );
+        render_time += 1.0 / 60.0;
+        let focused_shapes = render_headless_app_frame_at(
+            &render_context,
+            &mut app,
+            &mut render_frame,
+            render_time,
+            Vec::new(),
+            render_viewport,
+        );
+        assert!(
+            collect_headless_texts(&focused_shapes)
+                .iter()
+                .any(|text| text.starts_with("PARENT DETAIL ·"))
+        );
         if !cfg!(debug_assertions) {
             assert!(
                 cold_quotient_frame_ns < 16_700_000,
@@ -69158,7 +69262,7 @@ mod tests {
         }
         let peak_rss_after_worker_kib = process_peak_rss_kib();
         println!(
-            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} quotient_articulation_entities={} cold_quotient_frame_ms={:.3} warm_quotient_frame_ms={:.3} elapsed_ms={} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
+            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} quotient_articulation_entities={} clicked_focus_communities={} clicked_focus_entities={} clicked_boundary_ties={} clicked_boundary_pairs={} clicked_boundary_records={} cold_quotient_frame_ms={:.3} warm_quotient_frame_ms={:.3} elapsed_ms={} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
             hierarchy_level_count,
             community_counts,
             quotient_view.nodes.len(),
@@ -69178,6 +69282,11 @@ mod tests {
                 .iter()
                 .map(|node| node.articulation_count)
                 .sum::<usize>(),
+            focused_detail_view.focus_community_count,
+            focused_detail_entity_count,
+            focused_detail_view.boundary_interaction_count,
+            focused_detail_view.boundary_distinct_endpoint_pair_count,
+            focused_detail_view.boundary_record_count,
             cold_quotient_frame_ns as f64 / 1_000_000.0,
             warm_quotient_frame_ns as f64 / 1_000_000.0,
             started.elapsed().as_millis(),
