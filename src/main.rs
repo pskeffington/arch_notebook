@@ -69296,6 +69296,248 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "opt-in skewed hub/parallel-record topology stress for 100k entities / 1m links"]
+    fn hub_skew_and_parallel_records_preserve_structural_topology_at_scale() {
+        use std::time::Instant;
+
+        const ENTITY_COUNT: usize = 100_000;
+        const HUB_COUNT: usize = 100;
+        const LEAVES_PER_HUB: usize = (ENTITY_COUNT - HUB_COUNT) / HUB_COUNT;
+        const UNIQUE_PAIRS: usize = (ENTITY_COUNT - HUB_COUNT) + HUB_COUNT;
+        const LINK_COUNT: usize = 1_000_000;
+        const DUPLICATE_RECORD_COUNT: usize = LINK_COUNT - UNIQUE_PAIRS;
+
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is valid");
+        let entity_template = case.entities[0].clone();
+        let link_template = case.links[0].clone();
+        case.title = "Synthetic hub skew and repeated contacts · 100k / 1m".into();
+        case.active_chart_title = "100 hubs · 100k distinct pairs · 1m records".into();
+        case.entities = (0..ENTITY_COUNT)
+            .map(|index| Entity {
+                id: Uuid::from_u128(90_000_000 + index as u128),
+                name: format!("Hub stress entity {index:06}"),
+                detail: "Synthetic fictional hub-skew topology fixture".into(),
+                ..entity_template.clone()
+            })
+            .collect();
+        let mut links = Vec::with_capacity(LINK_COUNT);
+        for hub in 0..HUB_COUNT {
+            for leaf in 0..LEAVES_PER_HUB {
+                let leaf_index = HUB_COUNT + hub * LEAVES_PER_HUB + leaf;
+                links.push(super::Link {
+                    from: case.entities[hub].id,
+                    to: case.entities[leaf_index].id,
+                    connection_id: format!("HUB-SPOKE-{hub:03}-{leaf:04}"),
+                    directed: leaf % 2 == 0,
+                    ..link_template.clone()
+                });
+            }
+        }
+        for hub in 0..HUB_COUNT {
+            links.push(super::Link {
+                from: case.entities[hub].id,
+                to: case.entities[(hub + 1) % HUB_COUNT].id,
+                connection_id: format!("HUB-RING-{hub:03}"),
+                directed: hub % 2 == 0,
+                ..link_template.clone()
+            });
+        }
+        for duplicate in 0..DUPLICATE_RECORD_COUNT {
+            links.push(super::Link {
+                from: case.entities[0].id,
+                to: case.entities[HUB_COUNT].id,
+                connection_id: format!("HUB-REPEAT-{duplicate:07}"),
+                directed: duplicate % 2 == 0,
+                ..link_template.clone()
+            });
+        }
+        assert_eq!(links.len(), LINK_COUNT);
+        case.links = links;
+
+        let mut app =
+            super::App::automation_context(case, "/tmp/community-hub-skew-100k-1m.case.json");
+        let context = egui::Context::default();
+        let started = Instant::now();
+        let rss_before_kib = process_peak_rss_kib();
+        app.start_community_analysis(&context);
+        let deadline = started + std::time::Duration::from_secs(180);
+        while app.community_analysis_worker.is_some() && Instant::now() < deadline {
+            app.poll_community_analysis_worker(&context);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.community_analysis_worker.is_none());
+        let analysis = std::sync::Arc::clone(
+            app.community_analysis
+                .as_ref()
+                .expect("worker publishes hub-skew analysis"),
+        );
+        assert_eq!(
+            analysis.groups.iter().map(Vec::len).sum::<usize>(),
+            ENTITY_COUNT
+        );
+        assert!(
+            analysis
+                .articulation_points
+                .contains_key(&app.case.entities[0].id)
+        );
+        assert!(
+            analysis
+                .articulation_points
+                .contains_key(&app.case.entities[1].id)
+        );
+        assert!(
+            !analysis.proxies.is_empty(),
+            "hub-and-ring contacts should expose cross-community structural proxies"
+        );
+        let repeated_pair_records = app
+            .case
+            .links
+            .iter()
+            .filter(|link| {
+                link.from == app.case.entities[0].id && link.to == app.case.entities[HUB_COUNT].id
+            })
+            .count();
+        assert_eq!(repeated_pair_records, DUPLICATE_RECORD_COUNT + 1);
+        let hub_neighbor_count = app
+            .case
+            .links
+            .iter()
+            .filter(|link| {
+                link.from == app.case.entities[0].id || link.to == app.case.entities[0].id
+            })
+            .map(|link| {
+                if link.from == app.case.entities[0].id {
+                    link.to
+                } else {
+                    link.from
+                }
+            })
+            .collect::<HashSet<_>>()
+            .len();
+        assert_eq!(hub_neighbor_count, LEAVES_PER_HUB + 2);
+
+        let hierarchy_level = analysis.hierarchy_levels.len().saturating_sub(1);
+        let quotient = super::dense_community_graph_overview(
+            &analysis,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+            super::dense_topology_coarsest_overview_zoom(analysis.hierarchy_levels.len()),
+            egui::Vec2::ZERO,
+            0,
+            hierarchy_level,
+        );
+        assert_eq!(
+            quotient
+                .nodes
+                .iter()
+                .map(|node| node.entity_count)
+                .sum::<usize>(),
+            ENTITY_COUNT
+        );
+        assert_eq!(
+            quotient
+                .nodes
+                .iter()
+                .map(|node| node.proxy_count)
+                .sum::<usize>(),
+            analysis.proxies.len()
+        );
+        assert_eq!(
+            quotient
+                .nodes
+                .iter()
+                .map(|node| node.articulation_count)
+                .sum::<usize>(),
+            analysis.articulation_points.len()
+        );
+        assert!(quotient.edges.len() <= super::DENSE_CHART_COMMUNITY_EDGE_LIMIT);
+        let quotient_edge_pairs: usize = quotient
+            .edges
+            .iter()
+            .map(|edge| edge.distinct_endpoint_pair_count)
+            .sum();
+        let quotient_edge_records: usize = quotient
+            .edges
+            .iter()
+            .map(|edge| edge.relationship_record_count)
+            .sum();
+        assert_eq!(quotient_edge_pairs, HUB_COUNT);
+        assert_eq!(quotient_edge_records, HUB_COUNT);
+        app.page = super::WorkspacePage::Chart;
+        let render_context = egui::Context::default();
+        let mut render_frame = eframe::Frame::_new_kittest();
+        let render_viewport = egui::vec2(1_440.0, 900.0);
+        let mut render_time = 0.0;
+        let cold_render_started = Instant::now();
+        let rendered_shapes = render_headless_app_frame_at(
+            &render_context,
+            &mut app,
+            &mut render_frame,
+            render_time,
+            Vec::new(),
+            render_viewport,
+        );
+        let rendered_text = collect_headless_texts(&rendered_shapes);
+        let _ = render_context.tessellate(rendered_shapes, render_context.pixels_per_point());
+        let cold_graph_frame_ns = cold_render_started.elapsed().as_nanos();
+        assert!(
+            rendered_text
+                .iter()
+                .any(|text| text.starts_with("TOPOLOGY GRAPH ·"))
+        );
+        let graph_lod = rendered_text
+            .iter()
+            .find(|text| text.starts_with("GRAPH LOD ·"))
+            .expect("hub-skew chart discloses graph LOD");
+        assert!(graph_lod.contains("100 topology groups → 100 on-screen nodes"));
+        let mut warm_graph_frame_ns = 0u128;
+        for _ in 0..10 {
+            render_time += 1.0 / 60.0;
+            let frame_started = Instant::now();
+            let shapes = render_headless_app_frame_at(
+                &render_context,
+                &mut app,
+                &mut render_frame,
+                render_time,
+                Vec::new(),
+                render_viewport,
+            );
+            let _ = render_context.tessellate(shapes, render_context.pixels_per_point());
+            warm_graph_frame_ns = warm_graph_frame_ns.max(frame_started.elapsed().as_nanos());
+        }
+        if !cfg!(debug_assertions) {
+            assert!(
+                cold_graph_frame_ns < 16_700_000,
+                "hub-skew cold quotient frame took {cold_graph_frame_ns} ns"
+            );
+            assert!(
+                warm_graph_frame_ns < 16_700_000,
+                "hub-skew warmed quotient frame took {warm_graph_frame_ns} ns"
+            );
+        }
+        println!(
+            "COMMUNITY_HUB_SKEW_100K entities={ENTITY_COUNT} links={LINK_COUNT} unique_pairs={UNIQUE_PAIRS} duplicate_records={DUPLICATE_RECORD_COUNT} hubs={HUB_COUNT} hub_unique_neighbors={hub_neighbor_count} base_communities={} hierarchy_levels={} proxy_entities={} articulation_entities={} quotient_nodes={} quotient_edges={} quotient_edge_pairs={quotient_edge_pairs} quotient_edge_records={quotient_edge_records} quotient_entities={} cold_graph_frame_ms={:.3} warm_graph_frame_ms={:.3} elapsed_ms={} peak_rss_before_kib={:?} peak_rss_after_kib={:?}",
+            analysis.groups.len(),
+            analysis.hierarchy_levels.len(),
+            analysis.proxies.len(),
+            analysis.articulation_points.len(),
+            quotient.nodes.len(),
+            quotient.edges.len(),
+            quotient
+                .nodes
+                .iter()
+                .map(|node| node.entity_count)
+                .sum::<usize>(),
+            cold_graph_frame_ns as f64 / 1_000_000.0,
+            warm_graph_frame_ns as f64 / 1_000_000.0,
+            started.elapsed().as_millis(),
+            rss_before_kib,
+            process_peak_rss_kib(),
+        );
+    }
+
+    #[test]
     fn articulation_points_flow_into_compressed_community_counts() {
         let ids: Vec<_> = (1..=5).map(Uuid::from_u128).collect();
         let points = super::network_articulation_points_for_graph(
