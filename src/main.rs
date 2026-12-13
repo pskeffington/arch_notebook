@@ -66082,6 +66082,14 @@ mod tests {
         );
         assert!(find_headless_text_point(&visible_proxies, "CROSS-COMMUNITY PROXIES").is_some());
         assert!(find_headless_text_point(&visible_proxies, "A3").is_some());
+        assert!(
+            find_headless_text_point(
+                &visible_proxies,
+                "Ranked by sampled normalized betweenness (64/"
+            )
+            .is_some()
+        );
+        assert!(find_headless_text_point(&visible_proxies, "B ").is_some());
         let (interaction_key, interaction_label, final_group_label, final_group_entity) = {
             let interaction = &community_analysis.interactions[0];
             let interaction_key = (interaction.first_community, interaction.second_community);
