@@ -12,6 +12,7 @@ This connects visual compression to graph semantics: community hierarchy supplie
 - Internal ties in the focused subgraph remain represented: PASS (headless regression).
 - Parent boundary ties and source-record volume are counted: PASS (headless regression: 2 boundary interactions, 7 records).
 - Large fixture parent scope excludes unrelated base communities and accounts exactly for selected parent entities: PASS (production hierarchy test on 100k entities / 1m records).
+- Rendered quotient node click enters parent focus, starts the background index, and displays the focused detail state: PASS (headless egui press/release regression).
 - Large fixture native parent click no longer expands every base community: BLOCKED (native pointer input was unavailable in this desktop session).
 - Native GPU/compositor timing and real Clinton corpus: NOT RUN / unavailable in this workspace.
 
@@ -20,9 +21,11 @@ This connects visual compression to graph semantics: community hierarchy supplie
 - `cargo fmt --all`: PASS.
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --workspace --locked`: PASS; pre-existing dead-code warnings remain.
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked dense_ -- --nocapture`: PASS (32 passed, 0 failed, 3 ignored; quotient, bridge, screen-coarsening and dense-chart regressions).
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked clicking_rendered_parent_node_starts_scoped_topology_drilldown -- --nocapture`: PASS (headless pointer press/release on a painted parent node; background index publishes and parent-detail label renders).
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked topology_parent_focus_index_is_prepared_on_worker_and_reused_for_rendering -- --nocapture`: PASS (cached index preserves local ties and boundary totals).
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked dense_quotient_graph_coarsens_nodes_and_aggregates_intercommunity_edges -- --nocapture`: PASS (1 passed).
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --nocapture`: PASS (1 passed; 83.48 s total, 51.483 s worker, 50,000 base communities → 8 parents, 100,000 source entities accounted for, peak RSS 1,112,956 → 1,541,988 KiB; focused child LOD excludes all outside communities).
-- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked`: PASS (235 passed, 0 failed, 20 ignored; 80.06 s).
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked`: PASS (237 passed, 0 failed, 20 ignored; 78.90 s).
 - `git diff --check`: PASS.
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-focus-build cargo build --release --locked`: PASS (optimized application build; binary SHA-256 `93dfe154d902262e1d1f555343aab5c58061be0c9545e99213f74a064fe0da0d`).
 - Native process start: PASS (the release process remained live). Native visual review and pointer interaction: BLOCKED; screenshot capture aborted and `xwininfo` could not open the display. GPU/compositor timing was not measured.

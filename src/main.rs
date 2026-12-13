@@ -66828,6 +66828,245 @@ mod tests {
     }
 
     #[test]
+    fn topology_parent_focus_index_is_prepared_on_worker_and_reused_for_rendering() {
+        let groups: Vec<_> = (0..4)
+            .map(|index| vec![Uuid::from_u128(index + 1)])
+            .collect();
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels: vec![
+                vec![vec![0], vec![1], vec![2], vec![3]],
+                vec![vec![0, 1], vec![2, 3]],
+            ],
+            hierarchy_positions: vec![
+                vec![
+                    (10_000, 10_000),
+                    (20_000, 20_000),
+                    (60_000, 10_000),
+                    (62_000, 20_000),
+                ],
+                vec![(15_000, 15_000), (65_000, 15_000)],
+            ],
+            quotient_positions: vec![
+                (10_000, 10_000),
+                (20_000, 20_000),
+                (60_000, 10_000),
+                (62_000, 20_000),
+            ],
+            interactions: vec![
+                super::CommunityInteraction {
+                    first_community: 0,
+                    second_community: 1,
+                    relationship_record_count: 3,
+                    distinct_endpoint_pair_count: 2,
+                    ..Default::default()
+                },
+                super::CommunityInteraction {
+                    first_community: 0,
+                    second_community: 2,
+                    relationship_record_count: 5,
+                    distinct_endpoint_pair_count: 4,
+                    ..Default::default()
+                },
+                super::CommunityInteraction {
+                    first_community: 2,
+                    second_community: 3,
+                    relationship_record_count: 7,
+                    distinct_endpoint_pair_count: 6,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut app = super::App::automation_context(
+            super::demo_case(),
+            "/tmp/topology-parent-focus-worker.case.json",
+        );
+        app.community_analysis = Some(std::sync::Arc::new(analysis.clone()));
+        let focus = HashSet::from([0, 1]);
+        let context = egui::Context::default();
+
+        app.start_topology_focus_render(focus.clone(), &context);
+
+        assert!(app.topology_focus_worker.is_some());
+        assert!(app.topology_focus_render_data.is_none());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while app.topology_focus_worker.is_some() && std::time::Instant::now() < deadline {
+            app.poll_topology_focus_worker(&context);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(app.topology_focus_worker.is_none());
+        let render_data = app
+            .topology_focus_render_data
+            .as_deref()
+            .expect("worker publishes the focused interaction index");
+        assert_eq!(render_data.internal_interaction_indices, [0]);
+        assert_eq!(render_data.boundary_interaction_count, 1);
+        assert_eq!(render_data.boundary_record_count, 5);
+        assert_eq!(render_data.boundary_distinct_endpoint_pair_count, 4);
+
+        let overview = super::dense_community_graph_overview_with_focus_render_data(
+            &analysis,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0)),
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+            Some(&focus),
+            Some(render_data),
+        );
+        assert!(overview.community_to_node[0].is_some());
+        assert!(overview.community_to_node[1].is_some());
+        assert!(overview.community_to_node[2].is_none());
+        assert!(overview.community_to_node[3].is_none());
+        assert_eq!(overview.boundary_record_count, 5);
+    }
+
+    #[test]
+    fn clicking_rendered_parent_node_starts_scoped_topology_drilldown() {
+        let mut case = super::demo_case();
+        const COMMUNITY_SIZE: usize = 800;
+        let mut groups = Vec::new();
+        for community in 0..4 {
+            let group: Vec<_> = (0..COMMUNITY_SIZE)
+                .map(|member| {
+                    let index = community * COMMUNITY_SIZE + member;
+                    let mut entity =
+                        layout_entity(&format!("Topology entity {index:04}"), "PERSON", false);
+                    entity.id = Uuid::from_u128(index as u128 + 50_000);
+                    entity
+                })
+                .collect();
+            groups.push(group.iter().map(|entity| entity.id).collect::<Vec<_>>());
+            case.entities.extend(group);
+        }
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels: vec![
+                vec![vec![0], vec![1], vec![2], vec![3]],
+                vec![vec![0, 1], vec![2, 3]],
+            ],
+            hierarchy_neighbors: vec![
+                vec![vec![2], vec![2], vec![0, 1], vec![]],
+                vec![vec![1], vec![0]],
+            ],
+            hierarchy_bridges: vec![HashSet::from([(0, 2), (1, 2)]), HashSet::from([(0, 1)])],
+            hierarchy_positions: vec![
+                vec![
+                    (20_000, 20_000),
+                    (25_000, 25_000),
+                    (45_000, 20_000),
+                    (50_000, 25_000),
+                ],
+                vec![(22_500, 22_500), (47_500, 22_500)],
+            ],
+            quotient_positions: vec![
+                (20_000, 20_000),
+                (25_000, 25_000),
+                (45_000, 20_000),
+                (50_000, 25_000),
+            ],
+            interactions: vec![
+                super::CommunityInteraction {
+                    first_community: 0,
+                    second_community: 2,
+                    relationship_record_count: 3,
+                    distinct_endpoint_pair_count: 3,
+                    ..Default::default()
+                },
+                super::CommunityInteraction {
+                    first_community: 1,
+                    second_community: 2,
+                    relationship_record_count: 2,
+                    distinct_endpoint_pair_count: 2,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut app =
+            super::App::automation_context(case, "/tmp/topology-parent-focus-pointer.case.json");
+        app.page = super::WorkspacePage::Chart;
+        app.chart_zoom = super::dense_topology_coarsest_overview_zoom(2);
+        app.community_analysis = Some(std::sync::Arc::new(analysis));
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let text = collect_headless_texts(&shapes);
+        assert!(
+            text.iter()
+                .any(|label| label.starts_with("GRAPH LOD · level 2/2")),
+            "the test must render the quotient graph before clicking"
+        );
+        let node_centers: Vec<_> = shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Circle(circle)
+                    if circle.stroke.color == egui::Color32::from_gray(225)
+                        && (3.0..=9.0).contains(&circle.radius) =>
+                {
+                    Some(circle.center)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            node_centers.len() >= 2,
+            "two parent quotient nodes should be painted and clickable"
+        );
+        let pointer = node_centers[0];
+        let button_event = |pressed| egui::Event::PointerButton {
+            pos: pointer,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        time += 1.0 / 60.0;
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerMoved(pointer), button_event(true)],
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![button_event(false)],
+        );
+
+        assert!(
+            app.chart_topology_focus.is_some(),
+            "clicking a multi-community quotient node should enter its parent focus"
+        );
+        assert!(app.topology_focus_worker.is_some());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while app.topology_focus_worker.is_some() && std::time::Instant::now() < deadline {
+            app.poll_topology_focus_worker(&context);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(app.topology_focus_worker.is_none());
+        assert!(app.topology_focus_render_data.is_some());
+        let focused_shapes = render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time + 1.0 / 60.0,
+            Vec::new(),
+        );
+        assert!(
+            collect_headless_texts(&focused_shapes)
+                .iter()
+                .any(|label| label.contains("PARENT DETAIL")),
+            "focused parent scope should be visible after the worker publishes"
+        );
+    }
+
+    #[test]
     fn dense_screen_compression_preserves_disconnected_quotient_components() {
         let groups: Vec<_> = (0..5)
             .map(|index| vec![Uuid::from_u128(index + 1)])
