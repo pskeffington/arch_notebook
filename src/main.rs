@@ -2549,6 +2549,47 @@ struct CaseFile {
     saved_sql_searches: Vec<SavedSqlSearch>,
 }
 
+struct CaseFingerprintWriter([std::collections::hash_map::DefaultHasher; 2]);
+
+impl Write for CaseFingerprintWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0[0].write(bytes);
+        self.0[1].write(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn case_fingerprint(case: &CaseFile) -> Result<[u64; 2], serde_json::Error> {
+    let mut second = std::collections::hash_map::DefaultHasher::new();
+    second.write_u8(0xA7);
+    let mut writer =
+        CaseFingerprintWriter([std::collections::hash_map::DefaultHasher::new(), second]);
+    serde_json::to_writer(&mut writer, case)?;
+    Ok([writer.0[0].finish(), writer.0[1].finish()])
+}
+
+#[cfg(test)]
+#[test]
+fn case_fingerprint_matches_compact_json_without_buffering_the_document() {
+    let mut case: CaseFile =
+        serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+            .expect("correctness fixture is valid");
+    let json = serde_json::to_string(&case).expect("fixture serializes");
+    let round_trip: CaseFile = serde_json::from_str(&json).expect("compact JSON round-trips");
+    assert_eq!(
+        case_fingerprint(&case).unwrap(),
+        case_fingerprint(&round_trip).unwrap()
+    );
+
+    let before_edit = case_fingerprint(&case).unwrap();
+    case.description.push_str(" · changed");
+    assert_ne!(case_fingerprint(&case).unwrap(), before_edit);
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct ChartDocument {
     id: Uuid,
@@ -3879,7 +3920,7 @@ struct InterchangeApplyMetadata {
 
 type DelimitedImportWorker = Receiver<DelimitedImportCompletion>;
 
-type CaseLoadWorkerResult = (String, Result<(CaseFile, String, String), String>);
+type CaseLoadWorkerResult = (String, Result<(CaseFile, String, [u64; 2]), String>);
 type CaseOpenDirectoryResult = (PathBuf, Result<(Vec<(PathBuf, bool)>, bool), String>);
 
 struct CancellableCaseReader<R> {
@@ -4129,7 +4170,7 @@ struct App {
     case_open_directory_loading: bool,
     case_open_directory_error: Option<String>,
     case_open_entries_truncated: bool,
-    saved_case_json: Option<String>,
+    saved_case_fingerprint: Option<[u64; 2]>,
     disk_case_json: Option<String>,
     case_disk_signature: Option<(u64, SystemTime)>,
     case_disk_check_at: Instant,
@@ -4731,7 +4772,7 @@ impl Default for App {
             }
             Err(error) => format!("USER DATA SETUP FAILED · {error}"),
         };
-        let saved_case_json = serde_json::to_string(&case).ok();
+        let saved_case_fingerprint = case_fingerprint(&case).ok();
         let initial_chart_zoom = clamp_chart_zoom(case.active_chart_zoom);
         let analysis_pane_width = load_analysis_pane_width(&data_dir);
         let initial_chart_pan = chart_pan_from_saved(case.active_chart_pan);
@@ -4917,7 +4958,7 @@ impl Default for App {
             case_open_directory_loading: false,
             case_open_directory_error: None,
             case_open_entries_truncated: false,
-            saved_case_json,
+            saved_case_fingerprint,
             disk_case_json,
             case_disk_signature,
             case_disk_check_at: Instant::now(),
@@ -10383,7 +10424,7 @@ impl App {
     fn automation_context(case: CaseFile, case_path: &str) -> Self {
         let mut case = case;
         normalize_chart_viewports(&mut case);
-        let saved_case_json = serde_json::to_string(&case).ok();
+        let saved_case_fingerprint = case_fingerprint(&case).ok();
         let chart_zoom = clamp_chart_zoom(case.active_chart_zoom);
         let chart_pan = chart_pan_from_saved(case.active_chart_pan);
         let editor_chart_id = case.active_chart_id;
@@ -10557,7 +10598,7 @@ impl App {
             case_open_directory_loading: false,
             case_open_directory_error: None,
             case_open_entries_truncated: false,
-            saved_case_json,
+            saved_case_fingerprint,
             disk_case_json: None,
             case_disk_signature,
             case_disk_check_at: Instant::now(),
@@ -10672,11 +10713,17 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn current_case_json(&self) -> Option<String> {
         let mut case = self.case.clone();
         case.active_chart_zoom = clamp_chart_zoom(self.chart_zoom);
         case.active_chart_pan = [self.chart_pan.x, self.chart_pan.y];
         serde_json::to_string(&case).ok()
+    }
+
+    fn current_case_fingerprint(&mut self) -> Option<[u64; 2]> {
+        self.sync_active_chart_viewport();
+        case_fingerprint(&self.case).ok()
     }
 
     fn poll_external_case_update(&mut self) {
@@ -10963,8 +11010,8 @@ impl App {
         });
     }
 
-    fn has_unsaved_changes(&self) -> bool {
-        self.current_case_json() != self.saved_case_json
+    fn has_unsaved_changes(&mut self) -> bool {
+        self.current_case_fingerprint() != self.saved_case_fingerprint
             || self.editing_automation_job.is_some()
             || (self.editing_automation_job.is_none()
                 && !self.automation_job_name.trim().is_empty())
@@ -11116,7 +11163,7 @@ impl App {
             Ok(disk_case_json) => {
                 self.disk_case_json = Some(disk_case_json);
                 self.note_case_disk_synchronized();
-                self.saved_case_json = self.current_case_json();
+                self.saved_case_fingerprint = self.current_case_fingerprint();
                 self.case_path_input = self.case_path.clone();
                 self.status = format!("CASE SAVED · {}", self.case_path);
             }
@@ -11144,7 +11191,7 @@ impl App {
                 }
                 self.disk_case_json = Some(disk_case_json);
                 self.note_case_disk_synchronized();
-                self.saved_case_json = self.current_case_json();
+                self.saved_case_fingerprint = self.current_case_fingerprint();
                 self.status = format!("CASE SAVED · {}", self.case_path);
             }
             Err(error) => self.status = format!("SAVE AS FAILED · {error}"),
@@ -11200,9 +11247,9 @@ impl App {
                     case.active_chart_zoom = clamp_chart_zoom(case.active_chart_zoom);
                     let pan = chart_pan_from_saved(case.active_chart_pan);
                     case.active_chart_pan = [pan.x, pan.y];
-                    let saved_case_json =
-                        serde_json::to_string(&case).map_err(|error| error.to_string())?;
-                    Ok((case, contents, saved_case_json))
+                    let saved_case_fingerprint =
+                        case_fingerprint(&case).map_err(|error| error.to_string())?;
+                    Ok((case, contents, saved_case_fingerprint))
                 })();
                 if worker_cancellation.load(Ordering::Acquire) {
                     worker_progress.store(3, Ordering::Release);
@@ -11278,10 +11325,10 @@ impl App {
     fn apply_loaded_case(
         &mut self,
         requested_path: String,
-        result: Result<(CaseFile, String, String), String>,
+        result: Result<(CaseFile, String, [u64; 2]), String>,
     ) {
         match result {
-            Ok((c, disk_case_json, saved_case_json)) => {
+            Ok((c, disk_case_json, saved_case_fingerprint)) => {
                 let cleared_one_run_overrides =
                     !self.automation_run_parameter_text.trim().is_empty();
                 let fit_on_load = chart_view_needs_initial_fit(&c);
@@ -11311,7 +11358,7 @@ impl App {
                 self.disk_case_json = Some(disk_case_json);
                 self.note_case_disk_synchronized();
                 let focused_external_run = self.focus_reloaded_external_run();
-                self.saved_case_json = Some(saved_case_json);
+                self.saved_case_fingerprint = Some(saved_case_fingerprint);
                 self.sql_snapshot_source = None;
                 self.sql_snapshot_index = None;
                 self.sql_comparison_baseline_id = None;
@@ -27109,7 +27156,7 @@ impl eframe::App for App {
                             self.case = case;
                             self.disk_case_json = Some(disk_case_json);
                             self.note_case_disk_synchronized();
-                            self.saved_case_json = self.current_case_json();
+                            self.saved_case_fingerprint = self.current_case_fingerprint();
                             self.selected_link = selected_link;
                             if chart_fit_entities.is_some() {
                                 self.chart_fit_entities = chart_fit_entities;
@@ -27138,7 +27185,7 @@ impl eframe::App for App {
                             self.case = case;
                             self.disk_case_json = Some(disk_case_json);
                             self.note_case_disk_synchronized();
-                            self.saved_case_json = self.current_case_json();
+                            self.saved_case_fingerprint = self.current_case_fingerprint();
                             self.selected_link = selected_link;
                             if chart_fit_entities.is_some() {
                                 self.chart_fit_entities = chart_fit_entities;
@@ -58831,6 +58878,19 @@ mod tests {
             })
     }
 
+    fn process_rss_kib() -> Option<usize> {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()?
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("VmRSS:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+    }
+
     fn wait_for_case_load(app: &mut App, context: &egui::Context) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while app.case_load_worker.is_some() && std::time::Instant::now() < deadline {
@@ -65546,6 +65606,7 @@ mod tests {
             )),
             "chart painter emits a direction arrow on the quotient edge"
         );
+        app.chart_pan = egui::Vec2::ZERO;
         app.chart_zoom = 0.5;
         time += 1.0 / 60.0;
         let coarse_shapes =
@@ -65605,7 +65666,7 @@ mod tests {
             "clicking the parent zooms to its child level"
         );
         time += 1.0 / 60.0;
-        let child_shapes =
+        let mut child_shapes =
             render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         assert!(
             collect_headless_texts(&child_shapes)
@@ -65626,10 +65687,24 @@ mod tests {
                 _ => None,
             }
         }
-        let community_center = child_shapes
-            .iter()
-            .find_map(|clipped| first_community_node_center(&clipped.shape))
-            .expect("base-level community node is painted for selection");
+        let community_node_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let community_center = loop {
+            let community_center = child_shapes
+                .iter()
+                .find_map(|clipped| first_community_node_center(&clipped.shape));
+            if let Some(center) = community_center {
+                break center;
+            }
+            assert!(
+                std::time::Instant::now() < community_node_deadline,
+                "base-level community node is painted for selection: {:?}",
+                collect_headless_texts(&child_shapes)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            time += 1.0 / 60.0;
+            child_shapes =
+                render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        };
         let expected_members: HashSet<_> = app
             .community_analysis
             .as_ref()
@@ -71213,15 +71288,22 @@ mod tests {
         let case = synthetic_100k_entity_1m_link_case();
         assert_eq!(case.entities.len(), ENTITY_COUNT);
         assert_eq!(case.links.len(), LINK_COUNT);
+        let rss_after_fixture_kib = process_rss_kib();
         let mut app =
             super::App::automation_context(case, "/tmp/community-hierarchy-100k-1m.case.json");
+        let rss_after_app_setup_kib = process_rss_kib();
         let context = egui::Context::default();
         let started = Instant::now();
         let peak_rss_before_worker_kib = process_peak_rss_kib();
+        let rss_before_worker_kib = process_rss_kib();
         app.start_community_analysis(&context);
         let deadline = started + std::time::Duration::from_secs(180);
+        let mut rss_during_worker_max_kib = rss_before_worker_kib;
         while app.community_analysis_worker.is_some() && Instant::now() < deadline {
             app.poll_community_analysis_worker(&context);
+            rss_during_worker_max_kib = rss_during_worker_max_kib
+                .zip(process_rss_kib())
+                .map(|(maximum, current)| maximum.max(current));
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(
@@ -71233,6 +71315,7 @@ mod tests {
                 .as_ref()
                 .expect("worker publishes community analysis"),
         );
+        let rss_after_analysis_kib = process_rss_kib();
         assert_eq!(
             analysis.groups.iter().map(Vec::len).sum::<usize>(),
             ENTITY_COUNT
@@ -71473,6 +71556,7 @@ mod tests {
             app.poll_topology_focus_worker(&render_context);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        let rss_after_focus_kib = process_rss_kib();
         assert!(
             app.topology_focus_worker.is_none(),
             "real 100k/1m parent focus index completes within ten seconds"
@@ -71536,7 +71620,7 @@ mod tests {
         }
         let peak_rss_after_worker_kib = process_peak_rss_kib();
         println!(
-            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} quotient_articulation_entities={} quotient_articulation_communities={} clicked_focus_communities={} clicked_focus_entities={} clicked_boundary_ties={} clicked_boundary_pairs={} clicked_boundary_records={} cold_quotient_frame_ms={:.3} warm_quotient_frame_ms={:.3} elapsed_ms={} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
+            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} quotient_articulation_entities={} quotient_articulation_communities={} clicked_focus_communities={} clicked_focus_entities={} clicked_boundary_ties={} clicked_boundary_pairs={} clicked_boundary_records={} cold_quotient_frame_ms={:.3} warm_quotient_frame_ms={:.3} elapsed_ms={} rss_after_fixture_kib={:?} rss_after_app_setup_kib={:?} rss_before_worker_kib={:?} rss_during_worker_max_kib={:?} rss_after_analysis_kib={:?} rss_after_focus_kib={:?} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
             hierarchy_level_count,
             community_counts,
             quotient_view.nodes.len(),
@@ -71569,6 +71653,12 @@ mod tests {
             cold_quotient_frame_ns as f64 / 1_000_000.0,
             warm_quotient_frame_ns as f64 / 1_000_000.0,
             started.elapsed().as_millis(),
+            rss_after_fixture_kib,
+            rss_after_app_setup_kib,
+            rss_before_worker_kib,
+            rss_during_worker_max_kib,
+            rss_after_analysis_kib,
+            rss_after_focus_kib,
             peak_rss_before_worker_kib,
             peak_rss_after_worker_kib,
         );
@@ -77260,7 +77350,7 @@ mod tests {
             .current_case_json()
             .expect("serialize the cancellation case");
         std::fs::write(&case_path, &saved_json).expect("save the fixture case before automation");
-        app.saved_case_json = Some(saved_json.clone());
+        app.saved_case_fingerprint = app.current_case_fingerprint();
         app.disk_case_json = Some(saved_json);
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
