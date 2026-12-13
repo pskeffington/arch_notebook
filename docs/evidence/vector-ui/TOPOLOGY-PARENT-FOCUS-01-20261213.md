@@ -40,8 +40,15 @@ This optimization changes focused-view protection, adjacency, and grouping trave
 
 ## 10k-community quotient render stress
 
-- `CARGO_TARGET_DIR=/tmp/arch-notebook-focus-20261213 cargo test --release --locked --offline dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --nocapture`: PASS (1 passed; synthetic 100k entities / 1m links / 10k quotient communities; 56 on-screen nodes, 240 logical visible edges; maximum preparation frame 12.202 ms, maximum warmed render+tessellation frame 3.851 ms; 1.71 s test runtime). The opt-in test enforces a 16.7 ms gate in release mode. This fixture measures synthetic quotient rendering, not the Clinton dataset or native GPU/compositor presentation.
-- The same opt-in stress in debug mode passed topology and edge-bound assertions but measured 83.238 ms preparation and 38.147 ms warmed frames; these debug timings are diagnostic and do not satisfy the optimized-profile gate.
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-focus-20261213 cargo test --release --locked --offline dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --nocapture`: PASS (1 passed; synthetic 100k entities / 1m links / 10k quotient communities; 56 on-screen nodes, 240 logical visible edges; maximum preparation frame 15.438 ms, maximum warmed render+tessellation frame 3.961 ms; 1.89 s test runtime). The opt-in test enforces a 16.7 ms gate in release mode. Preparation is close to the limit. This fixture measures synthetic quotient rendering, not the Clinton dataset or native GPU/compositor presentation.
+- Earlier runs of the same stress measured 12.202/3.851 ms and debug measured 83.238/38.147 ms; the latter are diagnostic only. Timing varies with host load.
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked`: PASS on the edge-encoding change (239 passed, 0 failed, 20 ignored; 81.01 s).
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-focus-20261213 cargo build --release --locked --offline`: PASS (optimized app; 2m32s; SHA-256 `07512ec7f6ba1167cc52d3f0ad11d9bc0c16080ed037aa380f785f9e5539fc8e`).
+- `git diff --check`: PASS.
+
+## Structural edge encoding refinement
+
+Quotient layout, hierarchy edge ranking, and visible edge thickness/opacity now use distinct endpoint-pair counts. Relationship record volume remains separately visible in edge hover text, with forward/reverse/undirected record counts unchanged. This prevents repeated records on one entity pair from visually outweighing ties supported by more distinct entity pairs. `dense_quotient_edge_visual_strength_uses_distinct_pairs_not_record_volume` verifies a one-pair edge repeated 10,000 times renders weaker than an eight-pair edge with two records, and that adding one million repeated records leaves the eight-pair stroke unchanged. The dense topology legend states the mapping explicitly.
 
 ## Participation-coefficient integration
 

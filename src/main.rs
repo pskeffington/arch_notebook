@@ -33153,7 +33153,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are graph nodes · ties encode cross-group records · gold rings mark proxies · violet rings mark articulation entities · inspect nodes for members".to_owned()
+                                "TOPOLOGY GRAPH · communities are nodes · tie strength = distinct entity pairs · hover shows record volume · gold rings = proxies · violet rings = articulation entities".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -33263,17 +33263,14 @@ impl eframe::App for App {
                                 };
                                 let from = from_node.center;
                                 let to = to_node.center;
-                                let records = edge.relationship_record_count.max(1);
-                                let weight = (0.8 + (records as f32).log2() * 0.34).clamp(0.8, 4.0);
-                                let alpha = (95.0 + (records as f32).log2() * 18.0)
-                                    .clamp(95.0, 210.0) as u8;
-                                let color = egui::Color32::from_rgba_unmultiplied(111, 184, 211, alpha);
-                                p.line_segment([from, to], egui::Stroke::new(weight, color));
+                                let stroke = dense_community_graph_edge_stroke(edge);
+                                let color = stroke.color;
+                                p.line_segment([from, to], stroke);
                                 if edge.first_to_second_record_count > 0 {
-                                    paint_dense_community_arrow(&p, from, to, color, weight);
+                                    paint_dense_community_arrow(&p, from, to, color, stroke.width);
                                 }
                                 if edge.second_to_first_record_count > 0 {
-                                    paint_dense_community_arrow(&p, to, from, color, weight);
+                                    paint_dense_community_arrow(&p, to, from, color, stroke.width);
                                 }
                                 if let Some(pointer) = pointer {
                                     let distance = point_segment_distance_sq(pointer, from, to);
@@ -40422,6 +40419,19 @@ struct DenseCommunityGraphEdge {
     undirected_record_count: usize,
     distinct_endpoint_pair_count: usize,
     source_interaction_count: usize,
+}
+
+fn dense_community_graph_edge_stroke(edge: &DenseCommunityGraphEdge) -> egui::Stroke {
+    // Visual strength follows unique entity pairs, matching the quotient
+    // graph weights. Repeated records remain available in the hover summary
+    // without making a narrow tie appear structurally dominant.
+    let distinct_pairs = edge.distinct_endpoint_pair_count.max(1) as f32;
+    let weight = (0.8 + distinct_pairs.log2() * 0.34).clamp(0.8, 4.0);
+    let alpha = (95.0 + distinct_pairs.log2() * 18.0).clamp(95.0, 210.0) as u8;
+    egui::Stroke::new(
+        weight,
+        egui::Color32::from_rgba_unmultiplied(111, 184, 211, alpha),
+    )
 }
 
 #[derive(Debug, Default)]
@@ -64377,8 +64387,14 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|text| text.contains("violet rings mark articulation entities")),
-            "the dense topology legend explains the articulation mark"
+                .any(|text| text.contains("violet rings = articulation entities")),
+            "the dense topology legend explains articulation marks"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("tie strength = distinct entity pairs")),
+            "the dense topology legend discloses pair-weighted edge strength"
         );
         fn has_articulation_ring(shape: &egui::Shape) -> bool {
             match shape {
@@ -64802,7 +64818,12 @@ mod tests {
 
         let mut max_warmed_frame_ns = 0u128;
         let mut quotient_edge_shapes = 0usize;
-        let expected_edge_color = egui::Color32::from_rgba_unmultiplied(111, 184, 211, 210);
+        let expected_edge_color =
+            super::dense_community_graph_edge_stroke(&super::DenseCommunityGraphEdge {
+                distinct_endpoint_pair_count: 10,
+                ..Default::default()
+            })
+            .color;
         fn count_quotient_lines(shape: &egui::Shape, expected_color: egui::Color32) -> usize {
             match shape {
                 egui::Shape::LineSegment { stroke, .. } if stroke.color == expected_color => 1,
@@ -66734,6 +66755,31 @@ mod tests {
         assert_eq!(interactions[0].relationship_record_count, 12);
         assert_eq!(interactions[1].distinct_endpoint_pair_count, 1);
         assert_eq!(interactions[1].relationship_record_count, 10_000);
+    }
+
+    #[test]
+    fn dense_quotient_edge_visual_strength_uses_distinct_pairs_not_record_volume() {
+        let narrow_but_repeated = super::DenseCommunityGraphEdge {
+            relationship_record_count: 10_000,
+            distinct_endpoint_pair_count: 1,
+            ..Default::default()
+        };
+        let broad_low_volume = super::DenseCommunityGraphEdge {
+            relationship_record_count: 2,
+            distinct_endpoint_pair_count: 8,
+            ..Default::default()
+        };
+        let narrow_stroke = super::dense_community_graph_edge_stroke(&narrow_but_repeated);
+        let broad_stroke = super::dense_community_graph_edge_stroke(&broad_low_volume);
+        assert!(broad_stroke.width > narrow_stroke.width);
+        assert!(broad_stroke.color.a() > narrow_stroke.color.a());
+        let same_topology_more_records =
+            super::dense_community_graph_edge_stroke(&super::DenseCommunityGraphEdge {
+                relationship_record_count: 1_000_000,
+                distinct_endpoint_pair_count: 8,
+                ..Default::default()
+            });
+        assert_eq!(broad_stroke, same_topology_more_records);
     }
 
     #[test]
