@@ -21537,7 +21537,9 @@ fn detected_community_analysis_snapshot(
         })
         .collect();
     let mut interactions: HashMap<(usize, usize), CommunityInteraction> = HashMap::new();
-    let mut endpoint_pairs: HashMap<(usize, usize), HashSet<(Uuid, Uuid)>> = HashMap::new();
+    // Every normalized endpoint pair belongs to exactly one community pair,
+    // so one flat set avoids allocating a separate HashSet per interaction.
+    let mut endpoint_pairs = HashSet::<(Uuid, Uuid)>::new();
     let mut neighbors_by_entity: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
     let mut communities_by_entity: HashMap<Uuid, HashSet<usize>> = HashMap::new();
     let mut records_by_entity: HashMap<Uuid, usize> = HashMap::new();
@@ -21590,17 +21592,14 @@ fn detected_community_analysis_snapshot(
         }
         interaction.link_indices.push(link_index);
         let endpoint_pair = if from < to { (from, to) } else { (to, from) };
-        endpoint_pairs
-            .entry((first_community, second_community))
-            .or_default()
-            .insert(endpoint_pair);
+        if endpoint_pairs.insert(endpoint_pair) {
+            interaction.distinct_endpoint_pair_count += 1;
+        }
     }
 
     let mut interactions: Vec<CommunityInteraction> = interactions
-        .into_iter()
-        .map(|(pair, mut interaction)| {
-            interaction.distinct_endpoint_pair_count =
-                endpoint_pairs.get(&pair).map_or(0, HashSet::len);
+        .into_values()
+        .map(|mut interaction| {
             interaction.link_indices.sort_unstable();
             interaction
         })
@@ -57192,6 +57191,19 @@ mod tests {
         case
     }
 
+    fn process_peak_rss_kib() -> Option<usize> {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()?
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("VmHWM:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+    }
+
     fn wait_for_case_load(app: &mut App, context: &egui::Context) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while app.case_load_worker.is_some() && std::time::Instant::now() < deadline {
@@ -67634,6 +67646,7 @@ mod tests {
             super::App::automation_context(case, "/tmp/community-hierarchy-100k-1m.case.json");
         let context = egui::Context::default();
         let started = Instant::now();
+        let peak_rss_before_worker_kib = process_peak_rss_kib();
         app.start_community_analysis(&context);
         let deadline = started + std::time::Duration::from_secs(180);
         while app.community_analysis_worker.is_some() && Instant::now() < deadline {
@@ -67670,11 +67683,14 @@ mod tests {
         );
         let hierarchy_level_count = analysis.hierarchy_levels.len();
         let community_counts: Vec<_> = analysis.hierarchy_levels.iter().map(Vec::len).collect();
+        let peak_rss_after_worker_kib = process_peak_rss_kib();
         println!(
-            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} elapsed_ms={}",
+            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} elapsed_ms={} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
             hierarchy_level_count,
             community_counts,
             started.elapsed().as_millis(),
+            peak_rss_before_worker_kib,
+            peak_rss_after_worker_kib,
         );
     }
 
