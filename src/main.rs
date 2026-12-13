@@ -68108,6 +68108,65 @@ mod tests {
     }
 
     #[test]
+    fn compressed_silo_topology_preserves_proxies_and_structural_summary() {
+        let (entities, links, _origin, brokers, _silos) =
+            super::proximity::clinton_scale_silo_mesh_fixture();
+        let mut analysis = super::detected_community_analysis_snapshot(
+            &entities,
+            &links
+                .iter()
+                .map(|(from, to, directed)| (*from, *to, *directed))
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(analysis.articulation_points.len(), 0);
+        assert!(analysis.hierarchy_levels.len() > 1);
+        assert!(analysis.hierarchy_levels.last().unwrap().len() < analysis.groups.len());
+        assert!(
+            brokers.iter().all(|broker| analysis
+                .proxies
+                .iter()
+                .any(|proxy| proxy.entity_id == *broker)),
+            "the silo brokers should remain cross-community proxies"
+        );
+
+        analysis.quotient_positions = super::community_quotient_layout(&analysis);
+        analysis.hierarchy_positions = super::community_hierarchy_quotient_layout(&analysis);
+        let coarsest_level = analysis.hierarchy_levels.len().saturating_sub(1);
+        let overview = super::dense_community_graph_overview(
+            &analysis,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+            super::dense_topology_zoom_for_level(coarsest_level, analysis.hierarchy_levels.len()),
+            egui::Vec2::ZERO,
+            0,
+            coarsest_level,
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.entity_count)
+                .sum::<usize>(),
+            entities.len()
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.proxy_count)
+                .sum::<usize>(),
+            analysis.proxies.len()
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.articulation_count)
+                .sum::<usize>(),
+            0
+        );
+    }
+
+    #[test]
     fn detected_community_interactions_separate_record_pair_and_direction_counts() {
         let mut case = super::demo_case();
         case.entities = (0..8)
