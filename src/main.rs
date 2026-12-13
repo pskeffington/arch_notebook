@@ -67267,6 +67267,8 @@ mod tests {
             vec![vec![0, 1, 2], vec![3, 4, 5]],
         ];
         let hierarchy_bridges = vec![HashSet::new(), HashSet::from([(0, 1)])];
+        let mut reversed_interactions = interactions.clone();
+        reversed_interactions.reverse();
 
         super::prioritize_hierarchy_bridge_interactions(
             &mut interactions,
@@ -67274,7 +67276,24 @@ mod tests {
             &hierarchy_bridges,
             6,
         );
+        super::prioritize_hierarchy_bridge_interactions(
+            &mut reversed_interactions,
+            &hierarchy_levels,
+            &hierarchy_bridges,
+            6,
+        );
 
+        assert_eq!(
+            interactions
+                .iter()
+                .map(|interaction| (interaction.first_community, interaction.second_community))
+                .collect::<Vec<_>>(),
+            reversed_interactions
+                .iter()
+                .map(|interaction| (interaction.first_community, interaction.second_community))
+                .collect::<Vec<_>>(),
+            "edge order must not depend on analysis input order"
+        );
         assert_eq!(
             interactions[..2]
                 .iter()
