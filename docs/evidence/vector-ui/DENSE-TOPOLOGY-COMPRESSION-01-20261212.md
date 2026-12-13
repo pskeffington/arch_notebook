@@ -1,5 +1,15 @@
 # Dense chart topology compression — 2026-12-12
 
+## Current HEAD 100k/1m topology QA — 2026-12-12
+
+- **Source:** `1efc21086512c435f3a2caaa596c0a4480db713d`, branch `codex/ui-00-chart-nested-conditions`.
+- **Production proximity worker and sampled map:** `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::million_link_topology_analysis_runs_in_worker_and_renders_bounded_map -- --ignored --exact --nocapture` — **PASS**, generated 100,000 entities / 1,000,000 links; launch frame 0.023 ms, worker 3,537.729 ms, max topology-poll phase 3.776 ms, max complete frame 6.111 ms, all 100,000 reachable, 88,959 contact groups, 866,169 group interactions, 100,000 proxies, 48 sampled groups and 48 sampled interactions.
+- **Production community hierarchy and quotient:** `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --exact --nocapture` — **PASS**, 50,000 base communities → 8 parents; 8 quotient nodes / 4 edges represent all 100,000 entities and proxies. No articulation entities exist in this fixture. Worker plus quotient preparation 5,198 ms.
+- **Quotient-render frame stress:** `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture` — **PASS**, 100,000 entities / 1,000,000 links and 10,000 injected communities; 56 visible nodes, 240 visible edges, 13.187 ms maximum preparation, 3.647 ms warmed frame. The injected partition is a renderer stress input, not detector output.
+- **Community member drill-down:** after parent → child navigation, clicking a base community now fits the chart to that exact community's members. The regression verifies its 750-member focus set and waits for the community-aware overview worker before confirming the focused-group UI.
+- **Full optimized suite on this source:** **PASS**, 232 passed, 0 failed, 20 ignored, 16.88 s. The focused drill-down test, `cargo check --locked --offline`, formatting, and diff checks also passed. Three pre-existing dead-code warnings remain.
+- **Open acceptance:** these are generated-data, CPU/headless results. Real Clinton-mailbox behavior and native GPU/display review remain unverified. The branch is locally clean but remote synchronization is blocked by GitHub host DNS resolution failure.
+
 ## Topology-first layout follow-up
 
 - **Source commit:** `bec6483e44ab4d2208217a570a11327c4af0174d`.
