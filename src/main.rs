@@ -33867,6 +33867,8 @@ impl eframe::App for App {
                         }
                         if let Some(members) = clicked_community_members {
                             self.set_chart_focus_group(Some(members.iter().copied().collect()));
+                            self.chart_fit_entities = Some(members.clone());
+                            self.chart_fit_path = None;
                             self.selected = chart_focus_group_representative(&members);
                             self.selected_entities.clear();
                             if let Some(selected) = self.selected {
@@ -64097,6 +64099,66 @@ mod tests {
                 .any(|text| text.starts_with("GRAPH LOD · level 1/2 · 2 topology groups")),
             "a rendered parent click reveals its two child communities: {:?}",
             collect_headless_texts(&child_shapes)
+        );
+        fn first_community_node_center(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Circle(circle)
+                    if circle.fill == super::dense_community_marker_color(0)
+                        && circle.radius > 3.0 =>
+                {
+                    Some(circle.center)
+                }
+                egui::Shape::Vec(children) => children.iter().find_map(first_community_node_center),
+                _ => None,
+            }
+        }
+        let community_center = child_shapes
+            .iter()
+            .find_map(|clipped| first_community_node_center(&clipped.shape))
+            .expect("base-level community node is painted for selection");
+        let expected_members: HashSet<_> = app
+            .community_analysis
+            .as_ref()
+            .expect("community analysis remains available")
+            .groups[0]
+            .iter()
+            .copied()
+            .collect();
+        let _ = click_headless_point(&context, &mut app, &mut frame, &mut time, community_center);
+        assert_eq!(
+            app.chart_focus_group.as_ref(),
+            Some(&expected_members),
+            "clicking a base community focuses its exact member entities"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let focused_shapes = loop {
+            let shapes =
+                render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
+            let overview_ready = app
+                .chart_entity_position_cache
+                .as_ref()
+                .and_then(|cache| cache.dense_overview.as_ref())
+                .is_some_and(|overview| {
+                    overview.focus_group_revision == app.chart_focus_group_revision
+                        && overview.overview.community_aware
+                        && overview.overview.visible_entity_count > 0
+                });
+            if overview_ready {
+                break shapes;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "focused community overview worker completes within five seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            time += 1.0 / 60.0;
+        };
+        assert!(
+            collect_headless_texts(&focused_shapes)
+                .iter()
+                .any(|text| text.starts_with("FOCUSED GROUP OVERVIEW ·")),
+            "community selection transitions into the focused group view: {:?}",
+            collect_headless_texts(&focused_shapes)
         );
     }
 
