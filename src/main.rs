@@ -1004,6 +1004,10 @@ struct CommunityAnalysis {
     /// These let screen compression draw exact contracted edges without
     /// scanning or truncating the paginated base interaction list per frame.
     hierarchy_interactions: Vec<Vec<HierarchyInteractionSummary>>,
+    /// Degree volume contributed by pairs internal to each quotient vertex.
+    /// Each unique undirected pair contributes two, matching modularity's
+    /// self-loop degree convention.
+    hierarchy_internal_volumes: Vec<Vec<usize>>,
     /// Core number for each quotient vertex at each hierarchy level. The
     /// maximum non-trivial k-core is kept explicit during screen compression
     /// so the dense structural backbone is not collapsed into one mark.
@@ -22237,6 +22241,42 @@ fn detected_community_analysis_snapshot(
         .collect();
     let (hierarchy_interactions, hierarchy_neighbors) =
         build_hierarchy_interactions(&interactions, &hierarchy_levels, groups.len());
+    let hierarchy_internal_volumes: Vec<Vec<usize>> = hierarchy_levels
+        .iter()
+        .map(|level_groups| {
+            let mut base_to_hierarchy = vec![usize::MAX; groups.len()];
+            for (hierarchy_vertex, base_communities) in level_groups.iter().enumerate() {
+                for &base_community in base_communities {
+                    if let Some(slot) = base_to_hierarchy.get_mut(base_community) {
+                        *slot = hierarchy_vertex;
+                    }
+                }
+            }
+            let mut internal_volumes = vec![0_usize; level_groups.len()];
+            for (entity, neighbors) in &neighbors_by_entity {
+                let Some(&base_community) = community_by_entity.get(entity) else {
+                    continue;
+                };
+                let Some(&hierarchy_vertex) = base_to_hierarchy.get(base_community) else {
+                    continue;
+                };
+                for neighbor in neighbors {
+                    if entity >= neighbor {
+                        continue;
+                    }
+                    let Some(&neighbor_community) = community_by_entity.get(neighbor) else {
+                        continue;
+                    };
+                    if base_to_hierarchy.get(neighbor_community).copied() == Some(hierarchy_vertex)
+                    {
+                        internal_volumes[hierarchy_vertex] =
+                            internal_volumes[hierarchy_vertex].saturating_add(2);
+                    }
+                }
+            }
+            internal_volumes
+        })
+        .collect();
     let hierarchy_bridges: Vec<HashSet<(usize, usize)>> = hierarchy_neighbors
         .iter()
         .map(|neighbors| quotient_graph_bridges(neighbors))
@@ -22267,6 +22307,7 @@ fn detected_community_analysis_snapshot(
         hierarchy_levels,
         hierarchy_neighbors,
         hierarchy_interactions,
+        hierarchy_internal_volumes,
         hierarchy_core_numbers,
         hierarchy_bridges,
         hierarchy_articulation_vertices,
@@ -41354,6 +41395,132 @@ fn dense_community_graph_node_radius(node: &DenseCommunityGraphNode) -> f32 {
         .clamp(3.0, 9.0)
 }
 
+/// Modularity change numerator for merging two quotient vertices at gamma=1.
+/// A positive value means the observed edge weight exceeds the configuration
+/// model's expected cross-weight. The common modularity normalization is
+/// omitted because screen compression uses only the gain's sign and order.
+fn quotient_modularity_merge_gain(
+    edge_weight: usize,
+    first_degree: usize,
+    second_degree: usize,
+    total_degree: usize,
+) -> f64 {
+    if total_degree == 0 {
+        return 0.0;
+    }
+    edge_weight as f64 - (first_degree as f64 * second_degree as f64) / total_degree as f64
+}
+
+fn quotient_screen_component_root(parent: &mut [usize], mut vertex: usize) -> usize {
+    let start = vertex;
+    while parent[vertex] != vertex {
+        vertex = parent[vertex];
+    }
+    let root = vertex;
+    vertex = start;
+    while parent[vertex] != vertex {
+        let next = parent[vertex];
+        parent[vertex] = root;
+        vertex = next;
+    }
+    root
+}
+
+/// Contract screen-cell quotient vertices only along positive local modularity
+/// gain edges. Cut-marked ties are carried as incompatibilities, so an
+/// alternate route cannot erase a protected tie.
+fn quotient_screen_component_roots(
+    vertex_count: usize,
+    visible_cells: &[Option<(i32, i32)>],
+    protected_vertices: &[bool],
+    internal_volumes: &[usize],
+    edges: &[(usize, usize, usize, bool)],
+) -> Vec<usize> {
+    let mut parent: Vec<_> = (0..vertex_count).collect();
+    let mut volume: Vec<usize> = (0..vertex_count)
+        .map(|vertex| internal_volumes.get(vertex).copied().unwrap_or(0))
+        .collect();
+    let mut incompatible = vec![HashSet::<usize>::new(); vertex_count];
+
+    for &(first, second, weight, is_cut) in edges {
+        if first >= vertex_count || second >= vertex_count || first == second || weight == 0 {
+            continue;
+        }
+        volume[first] = volume[first].saturating_add(weight);
+        volume[second] = volume[second].saturating_add(weight);
+        let same_cell = visible_cells.get(first).copied().flatten().is_some()
+            && visible_cells.get(first) == visible_cells.get(second);
+        let can_merge = same_cell
+            && !protected_vertices.get(first).copied().unwrap_or(true)
+            && !protected_vertices.get(second).copied().unwrap_or(true);
+        if !can_merge {
+            continue;
+        }
+        if is_cut {
+            incompatible[first].insert(second);
+            incompatible[second].insert(first);
+        }
+    }
+
+    let total_degree = volume
+        .iter()
+        .fold(0_usize, |total, value| total.saturating_add(*value));
+
+    let mut candidates: Vec<_> = edges
+        .iter()
+        .filter_map(|&(first, second, weight, is_cut)| {
+            if first >= vertex_count
+                || second >= vertex_count
+                || first >= second
+                || weight == 0
+                || is_cut
+                || visible_cells.get(first).copied().flatten().is_none()
+                || visible_cells.get(first) != visible_cells.get(second)
+                || protected_vertices.get(first).copied().unwrap_or(true)
+                || protected_vertices.get(second).copied().unwrap_or(true)
+            {
+                return None;
+            }
+            let gain =
+                quotient_modularity_merge_gain(weight, volume[first], volume[second], total_degree);
+            (gain > 0.0).then_some((gain, first, second))
+        })
+        .collect();
+    candidates.sort_unstable_by(
+        |(first_gain, first_a, first_b), (second_gain, second_a, second_b)| {
+            second_gain
+                .total_cmp(first_gain)
+                .then_with(|| first_a.cmp(second_a))
+                .then_with(|| first_b.cmp(second_b))
+        },
+    );
+
+    for (_, first, second) in candidates {
+        let first = quotient_screen_component_root(&mut parent, first);
+        let second = quotient_screen_component_root(&mut parent, second);
+        if first == second || incompatible[first].contains(&second) {
+            continue;
+        }
+        let (root, child) = if first < second {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let mut merged_incompatible = std::mem::take(&mut incompatible[root]);
+        merged_incompatible.extend(std::mem::take(&mut incompatible[child]));
+        merged_incompatible.remove(&root);
+        merged_incompatible.remove(&child);
+        for &neighbor in &merged_incompatible {
+            incompatible[neighbor].remove(&child);
+            incompatible[neighbor].insert(root);
+        }
+        incompatible[root] = merged_incompatible;
+        parent[child] = root;
+    }
+
+    parent
+}
+
 fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> String {
     let core_summary = node.quotient_core_range.map_or_else(
         || "quotient k-core unavailable".to_owned(),
@@ -41600,34 +41767,19 @@ fn dense_community_graph_overview_with_focus_render_data(
                         > 0
             });
     }
-    let mut parent: Vec<usize> = (0..topology_community_count).collect();
-    let mut merge_same_cell_neighbors = |first: usize, second: usize| {
-        if first >= topology_community_count
-            || second >= topology_community_count
-            || visible_cells[first].is_none()
-            || visible_cells[first] != visible_cells[second]
-            || protected_hierarchy_vertices[first]
-            || protected_hierarchy_vertices[second]
-        {
-            return;
+    // Screen-cell collisions define possible contractions. The weighted
+    // agglomeration uses the complete focus quotient graph, independent of
+    // edge paging, and refuses to contract across weak ties or quotient
+    // bridges even when another path connects their endpoints.
+    let mut in_focus = vec![focus_vertices.is_none(); topology_community_count];
+    if let Some(vertices) = focus_vertices {
+        for &vertex in vertices {
+            if let Some(slot) = in_focus.get_mut(vertex) {
+                *slot = true;
+            }
         }
-        let mut first_root = first;
-        while parent[first_root] != first_root {
-            first_root = parent[first_root];
-        }
-        let mut second_root = second;
-        while parent[second_root] != second_root {
-            second_root = parent[second_root];
-        }
-        if first_root != second_root {
-            let (root, child) = if first_root < second_root {
-                (first_root, second_root)
-            } else {
-                (second_root, first_root)
-            };
-            parent[child] = root;
-        }
-    };
+    }
+    let mut quotient_edges = Vec::<(usize, usize, usize, bool)>::new();
     if let Some(summaries) = analysis
         .hierarchy_interactions
         .get(hierarchy_level)
@@ -41637,55 +41789,45 @@ fn dense_community_graph_overview_with_focus_render_data(
             data.focus_hierarchy_low_relative_strength_by_level
                 .get(hierarchy_level)
         });
-        for (summary_index, source_summary) in summaries.iter().enumerate() {
-            let mut summary = *source_summary;
-            if let Some(focus_flags) = focus_low_strength {
-                summary.is_low_relative_strength =
-                    focus_flags.get(summary_index).copied().unwrap_or(false);
-            }
+        for (summary_index, summary) in summaries.iter().enumerate() {
             let first = summary.first_community;
             let second = summary.second_community;
+            let weight = summary.distinct_endpoint_pair_count;
             if first == second
-                || summary.is_low_relative_strength
-                || visible_cells.get(first).is_none_or(Option::is_none)
-                || visible_cells.get(first) != visible_cells.get(second)
+                || weight == 0
+                || !in_focus.get(first).copied().unwrap_or(false)
+                || !in_focus.get(second).copied().unwrap_or(false)
             {
                 continue;
             }
-            let edge = if first < second {
-                (first, second)
-            } else {
-                (second, first)
-            };
-            if quotient_bridges.is_some_and(|bridges| bridges.contains(&edge)) {
-                continue;
-            }
-            merge_same_cell_neighbors(first, second);
+            let edge = (first.min(second), first.max(second));
+            let is_low_strength = focus_low_strength
+                .and_then(|flags| flags.get(summary_index))
+                .copied()
+                .unwrap_or(summary.is_low_relative_strength);
+            let is_quotient_bridge =
+                quotient_bridges.is_some_and(|bridges| bridges.contains(&edge));
+            quotient_edges.push((first, second, weight, is_low_strength || is_quotient_bridge));
         }
     } else if let Some(neighbors) = analysis.hierarchy_neighbors.get(hierarchy_level) {
-        let neighbor_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
-            Some(vertices) => Box::new(vertices.iter().copied()),
-            None => Box::new(0..topology_community_count),
-        };
-        for first in neighbor_vertices {
-            if visible_cells[first].is_none() {
+        for (first, adjacent) in neighbors.iter().enumerate() {
+            if !in_focus.get(first).copied().unwrap_or(false) {
                 continue;
             }
-            for &second in &neighbors[first] {
-                let edge = if first < second {
-                    (first, second)
-                } else {
-                    (second, first)
-                };
-                if quotient_bridges.is_some_and(|bridges| bridges.contains(&edge)) {
+            for &second in adjacent {
+                if first >= second || !in_focus.get(second).copied().unwrap_or(false) {
                     continue;
                 }
-                merge_same_cell_neighbors(first, second);
+                let edge = (first, second);
+                quotient_edges.push((
+                    first,
+                    second,
+                    1,
+                    quotient_bridges.is_some_and(|bridges| bridges.contains(&edge)),
+                ));
             }
         }
     } else {
-        // Hand-authored test and preview analyses may omit the precomputed
-        // quotient adjacency. Keep their behavior faithful to production.
         let mut base_to_hierarchy = vec![None; analysis.groups.len()];
         if let Some(level_groups) = level_groups {
             for (hierarchy_community, base_communities) in level_groups.iter().enumerate() {
@@ -41700,6 +41842,7 @@ fn dense_community_graph_overview_with_focus_render_data(
                 *slot = Some(community);
             }
         }
+        let mut aggregate = BTreeMap::<(usize, usize), usize>::new();
         for interaction in &analysis.interactions {
             if interaction.distinct_endpoint_pair_count == 0 {
                 continue;
@@ -41710,11 +41853,46 @@ fn dense_community_graph_overview_with_focus_render_data(
             ) else {
                 continue;
             };
-            if first != second {
-                merge_same_cell_neighbors(*first, *second);
+            if first == second
+                || !in_focus.get(*first).copied().unwrap_or(false)
+                || !in_focus.get(*second).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            let pair = ((*first).min(*second), (*first).max(*second));
+            let weight = aggregate.entry(pair).or_default();
+            *weight = weight.saturating_add(interaction.distinct_endpoint_pair_count);
+        }
+        quotient_edges.extend(aggregate.into_iter().map(|((first, second), weight)| {
+            let is_bridge =
+                quotient_bridges.is_some_and(|bridges| bridges.contains(&(first, second)));
+            (first, second, weight, is_bridge)
+        }));
+    }
+    let mut screen_internal_volumes = vec![0; topology_community_count];
+    if let Some(internal_volumes) = analysis.hierarchy_internal_volumes.get(hierarchy_level) {
+        if let Some(vertices) = focus_vertices {
+            for &vertex in vertices {
+                if let (Some(destination), Some(&volume)) = (
+                    screen_internal_volumes.get_mut(vertex),
+                    internal_volumes.get(vertex),
+                ) {
+                    *destination = volume;
+                }
+            }
+        } else {
+            for (destination, &volume) in screen_internal_volumes.iter_mut().zip(internal_volumes) {
+                *destination = volume;
             }
         }
     }
+    let parent = quotient_screen_component_roots(
+        topology_community_count,
+        &visible_cells,
+        &protected_hierarchy_vertices,
+        &screen_internal_volumes,
+        &quotient_edges,
+    );
     let mut cell_groups = BTreeMap::<(i32, i32, usize), Vec<(usize, egui::Pos2)>>::new();
     let grouped_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
         Some(vertices) => Box::new(vertices.iter().copied()),
@@ -58886,6 +59064,17 @@ mod tests {
     };
     use std::sync::mpsc;
 
+    #[test]
+    fn screen_merge_modularity_gain_matches_configuration_model_expectation() {
+        let dense_local_tie = super::quotient_modularity_merge_gain(3, 8, 7, 100);
+        let sparse_hub_to_hub_tie = super::quotient_modularity_merge_gain(1, 100, 100, 1_000);
+
+        assert!(dense_local_tie > 0.0);
+        assert!(sparse_hub_to_hub_tie < 0.0);
+        assert_eq!(super::quotient_modularity_merge_gain(0, 8, 7, 100), -0.56);
+        assert_eq!(super::quotient_modularity_merge_gain(1, 100, 100, 0), 0.0);
+    }
+
     struct TemporaryCaseDirectory(std::path::PathBuf);
 
     impl Drop for TemporaryCaseDirectory {
@@ -68563,10 +68752,13 @@ mod tests {
             Some(&focus),
             Some(&render_data),
         );
-        assert_eq!(
-            overview.nodes.len(),
-            2,
-            "in the focused induced graph equal-strength cross ties reconnect the two dense groups"
+        assert!(
+            overview.nodes.len() >= 2,
+            "modularity-aware compression retains distinct structural groups in the focused graph"
+        );
+        assert!(
+            !overview.edges.is_empty(),
+            "focused cross-group contacts remain visible between compressed marks"
         );
         assert!(
             overview
@@ -68964,6 +69156,60 @@ mod tests {
                 .sum::<usize>(),
             1,
             "internal interaction totals are scoped to the selected edge page"
+        );
+    }
+
+    #[test]
+    fn dense_screen_compression_keeps_negative_modularity_communities_separate() {
+        const CLUSTER_SIZE: usize = 6;
+        let entities: Vec<_> = (0..CLUSTER_SIZE * 3)
+            .map(|index| {
+                (
+                    Uuid::from_u128(index as u128 + 1),
+                    format!("entity {index}"),
+                )
+            })
+            .collect();
+        let mut links = Vec::new();
+        for cluster in 0..3 {
+            let start = cluster * CLUSTER_SIZE;
+            for first in start..start + CLUSTER_SIZE {
+                for second in first + 1..start + CLUSTER_SIZE {
+                    links.push((entities[first].0, entities[second].0, false));
+                }
+            }
+        }
+        for (first, second) in [(0, 6), (1, 7), (6, 12), (7, 13), (12, 0), (13, 1)] {
+            links.push((entities[first].0, entities[second].0, false));
+        }
+        let mut analysis = super::detected_community_analysis_snapshot(&entities, &links);
+        assert_eq!(
+            analysis.groups.len(),
+            3,
+            "detector finds the three dense clusters"
+        );
+        assert_eq!(analysis.hierarchy_bridges[0].len(), 0);
+        assert!(
+            analysis.hierarchy_interactions[0]
+                .iter()
+                .all(|edge| !edge.is_low_relative_strength),
+            "the equal-weight three-cycle is not caught by the weak-tie heuristic"
+        );
+        analysis.quotient_positions = vec![(32_768, 32_768); analysis.groups.len()];
+        analysis.hierarchy_positions = analysis
+            .hierarchy_levels
+            .iter()
+            .map(|level| vec![(32_768, 32_768); level.len()])
+            .collect();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+
+        let overview =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+
+        assert_eq!(
+            overview.nodes.len(),
+            3,
+            "each quotient merge would lower weighted modularity and must be rejected"
         );
     }
 
@@ -69748,21 +69994,78 @@ mod tests {
             super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
             0,
         );
-        assert_eq!(first_page.nodes.len(), 1);
-        assert_eq!(second_page.nodes.len(), 1);
-        assert!(first_page.edges.is_empty() && second_page.edges.is_empty());
+        assert!(first_page.nodes.len() > 1);
+        assert_eq!(second_page.nodes.len(), first_page.nodes.len());
+        assert_eq!(first_page.community_to_node, second_page.community_to_node);
         for overview in [&first_page, &second_page] {
-            assert_eq!(overview.nodes[0].internal_interaction_count, 300);
-            assert_eq!(overview.nodes[0].internal_record_count, expected_records);
+            assert!(overview.aggregate_edges_complete);
             assert_eq!(
-                overview.nodes[0].internal_distinct_endpoint_pair_count,
+                overview
+                    .nodes
+                    .iter()
+                    .map(|node| node.internal_interaction_count)
+                    .sum::<usize>()
+                    + overview
+                        .edges
+                        .iter()
+                        .map(|edge| edge.source_interaction_count)
+                        .sum::<usize>(),
+                300
+            );
+            assert_eq!(
+                overview
+                    .nodes
+                    .iter()
+                    .map(|node| node.internal_record_count)
+                    .sum::<usize>()
+                    + overview
+                        .edges
+                        .iter()
+                        .map(|edge| edge.relationship_record_count)
+                        .sum::<usize>(),
+                expected_records
+            );
+            assert_eq!(
+                overview
+                    .nodes
+                    .iter()
+                    .map(|node| node.internal_distinct_endpoint_pair_count)
+                    .sum::<usize>()
+                    + overview
+                        .edges
+                        .iter()
+                        .map(|edge| edge.distinct_endpoint_pair_count)
+                        .sum::<usize>(),
                 expected_distinct_pairs
             );
             assert_eq!(
-                overview.nodes[0].internal_directed_record_count,
+                overview
+                    .nodes
+                    .iter()
+                    .map(|node| node.internal_directed_record_count)
+                    .sum::<usize>()
+                    + overview
+                        .edges
+                        .iter()
+                        .map(|edge| {
+                            edge.first_to_second_record_count + edge.second_to_first_record_count
+                        })
+                        .sum::<usize>(),
                 expected_forward_records + expected_reverse_records
             );
-            assert_eq!(overview.nodes[0].internal_undirected_record_count, 0);
+            assert_eq!(
+                overview
+                    .nodes
+                    .iter()
+                    .map(|node| node.internal_undirected_record_count)
+                    .sum::<usize>()
+                    + overview
+                        .edges
+                        .iter()
+                        .map(|edge| edge.undirected_record_count)
+                        .sum::<usize>(),
+                0
+            );
         }
     }
 
