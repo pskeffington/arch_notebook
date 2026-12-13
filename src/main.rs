@@ -59075,6 +59075,21 @@ mod tests {
         assert_eq!(super::quotient_modularity_merge_gain(1, 100, 100, 0), 0.0);
     }
 
+    #[test]
+    fn screen_compression_prefers_stronger_modularity_merge_before_protected_cut() {
+        let roots = super::quotient_screen_component_roots(
+            3,
+            &[Some((0, 0)); 3],
+            &[false; 3],
+            &[0; 3],
+            &[(0, 1, 10, false), (1, 2, 1, false), (0, 2, 1, true)],
+        );
+
+        assert_eq!(roots[0], roots[1]);
+        assert_ne!(roots[0], roots[2]);
+        assert_eq!(roots[2], 2);
+    }
+
     struct TemporaryCaseDirectory(std::path::PathBuf);
 
     impl Drop for TemporaryCaseDirectory {
@@ -66233,6 +66248,16 @@ mod tests {
             visible_quotient_edges,
             super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
             "the overview paints the complete configured edge budget"
+        );
+        eprintln!(
+            "DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms={:.3} dense_overview_ms={:.3} chart_prepare_ms={:.3} scene_setup_ms={:.3} canvas_render_ms={:.3} canvas_panel_ms={:.3} total_update_ms={:.3}",
+            max_prepare_frame_ns as f64 / 1_000_000.0,
+            max_prepare_dense_overview_ns as f64 / 1_000_000.0,
+            max_prepare_phases.chart_prepare_ns as f64 / 1_000_000.0,
+            max_prepare_phases.chart_scene_setup_ns as f64 / 1_000_000.0,
+            max_prepare_phases.chart_canvas_render_ns as f64 / 1_000_000.0,
+            max_prepare_phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
+            max_prepare_phases.total_ns as f64 / 1_000_000.0,
         );
         if !cfg!(debug_assertions) {
             assert!(
@@ -76104,7 +76129,6 @@ mod tests {
         let geometry_deadline = geometry_wait_started + std::time::Duration::from_secs(5);
         let mut first_complete_frame_ns = None;
         let mut complete_texts = Vec::new();
-        let mut render_time = first_canvas_ns;
         let first_canvas_texts = collect_headless_texts(&first_canvas_shapes);
         if first_canvas_texts
             .iter()
@@ -76129,7 +76153,7 @@ mod tests {
                 Vec::new(),
                 viewport,
             );
-            render_time = render_started.elapsed().as_nanos();
+            let render_time = render_started.elapsed().as_nanos();
             complete_texts = collect_headless_texts(&shapes);
             if complete_texts
                 .iter()
@@ -76150,11 +76174,75 @@ mod tests {
                 .any(|text| text.starts_with("DENSE OVERVIEW ·")),
             "large visible entity sets should render their condensed overview: {complete_texts:?}"
         );
+        let community_analysis_started = std::time::Instant::now();
+        app.start_community_analysis(&context);
+        let community_analysis_deadline =
+            community_analysis_started + std::time::Duration::from_secs(60);
+        while app.community_analysis_worker.is_some()
+            && std::time::Instant::now() < community_analysis_deadline
+        {
+            app.poll_community_analysis_worker(&context);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            app.community_analysis_worker.is_none(),
+            "a loaded million-link case reaches production community analysis within 60 seconds"
+        );
+        let analysis = app
+            .community_analysis
+            .as_ref()
+            .expect("loaded case publishes community analysis");
+        assert_eq!(
+            analysis.groups.iter().map(Vec::len).sum::<usize>(),
+            100_000,
+            "the analyzed quotient accounts for every loaded entity"
+        );
+        assert_eq!(
+            analysis.hierarchy_internal_volumes.len(),
+            analysis.hierarchy_levels.len()
+        );
+        let hierarchy_levels = analysis.hierarchy_levels.len();
+        let base_community_count = analysis.groups.len();
+        let topology_zoom = super::dense_topology_coarsest_overview_zoom(hierarchy_levels);
+        app.chart_zoom = topology_zoom;
+        time += 1.0 / 60.0;
+        let topology_started = std::time::Instant::now();
+        let topology_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        let topology_frame_ns = topology_started.elapsed().as_nanos();
+        let topology_texts = collect_headless_texts(&topology_shapes);
+        assert!(
+            topology_texts
+                .iter()
+                .any(|text| text.starts_with("TOPOLOGY GRAPH ·")),
+            "the File → Open case reaches the production topology graph: {topology_texts:?}"
+        );
+        assert!(
+            topology_texts
+                .iter()
+                .any(|text| text.starts_with("GRAPH LOD ·")),
+            "the loaded topology graph discloses its hierarchy LOD"
+        );
+        assert!(
+            topology_frame_ns < 16_700_000,
+            "first topology frame took {:.3} ms",
+            topology_frame_ns as f64 / 1_000_000.0
+        );
         println!(
-            "FILE_OPEN_MILLION width={} height={} bytes={fixture_bytes} sha256={fixture_sha256} entities=100000 links=1000000 load_ms={} loading_frame_ms={loading_frame_ms} loading_ui_frames={loading_ui_frames} max_loading_ui_frame_ns={max_loading_ui_frame_ns} first_canvas_ns={first_canvas_ns} geometry_wait_ms={geometry_wait_ms} first_complete_frame_ns={complete_frame_ns} final_poll_frame_ns={render_time}",
+            "FILE_OPEN_MILLION width={} height={} bytes={fixture_bytes} sha256={fixture_sha256} entities=100000 links=1000000 load_ms={} loading_frame_ms={loading_frame_ms} loading_ui_frames={loading_ui_frames} max_loading_ui_frame_ns={max_loading_ui_frame_ns} first_canvas_ns={first_canvas_ns} geometry_wait_ms={geometry_wait_ms} first_complete_frame_ns={complete_frame_ns} community_analysis_ms={} hierarchy_levels={} base_communities={} topology_frame_ms={:.3}",
             viewport.x,
             viewport.y,
             load_started.elapsed().as_millis(),
+            community_analysis_started.elapsed().as_millis(),
+            hierarchy_levels,
+            base_community_count,
+            topology_frame_ns as f64 / 1_000_000.0,
         );
         drop(app);
     }
