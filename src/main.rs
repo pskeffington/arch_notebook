@@ -33425,7 +33425,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are nodes · tie strength = distinct entity pairs · hover shows record volume · gold rings = proxies · violet rings = articulation entities".to_owned()
+                                "TOPOLOGY GRAPH · communities are nodes · tie strength = distinct entity pairs · amber edges = quotient bridges · hover shows record volume · gold rings = proxies · violet rings = articulation entities".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -33554,9 +33554,10 @@ impl eframe::App for App {
                                         nearest_hover = Some((
                                             distance,
                                             format!(
-                                                "Graph node {} ↔ {} · {} source community pairs on this page · {} relationship records · {} distinct entity pairs · {} forward / {} reverse / {} undirected. Exact records are available in Analysis.",
+                                                "Graph node {} ↔ {}{} · {} source community pairs on this page · {} relationship records · {} distinct entity pairs · {} forward / {} reverse / {} undirected. Exact records are available in Analysis.",
                                                 edge.first_node + 1,
                                                 edge.second_node + 1,
+                                                if edge.is_quotient_bridge { " · QUOTIENT BRIDGE CUT" } else { "" },
                                                 edge.source_interaction_count,
                                                 edge.relationship_record_count,
                                                 edge.distinct_endpoint_pair_count,
@@ -40679,6 +40680,7 @@ struct DenseEntityOverview {
 }
 
 const DENSE_COMMUNITY_GRAPH_CELL_SIZE: f32 = 40.0;
+const DENSE_COMMUNITY_BRIDGE_COLOR: egui::Color32 = egui::Color32::from_rgb(245, 190, 92);
 
 #[derive(Debug, Default)]
 struct DenseCommunityGraphNode {
@@ -40704,6 +40706,7 @@ struct DenseCommunityGraphEdge {
     undirected_record_count: usize,
     distinct_endpoint_pair_count: usize,
     source_interaction_count: usize,
+    is_quotient_bridge: bool,
 }
 
 fn dense_community_graph_edge_stroke(edge: &DenseCommunityGraphEdge) -> egui::Stroke {
@@ -40713,10 +40716,12 @@ fn dense_community_graph_edge_stroke(edge: &DenseCommunityGraphEdge) -> egui::St
     let distinct_pairs = edge.distinct_endpoint_pair_count.max(1) as f32;
     let weight = (0.8 + distinct_pairs.log2() * 0.34).clamp(0.8, 4.0);
     let alpha = (95.0 + distinct_pairs.log2() * 18.0).clamp(95.0, 210.0) as u8;
-    egui::Stroke::new(
-        weight,
-        egui::Color32::from_rgba_unmultiplied(111, 184, 211, alpha),
-    )
+    let color = if edge.is_quotient_bridge {
+        DENSE_COMMUNITY_BRIDGE_COLOR
+    } else {
+        egui::Color32::from_rgba_unmultiplied(111, 184, 211, alpha)
+    };
+    egui::Stroke::new(weight, color)
 }
 
 #[derive(Debug, Default)]
@@ -41191,6 +41196,21 @@ fn dense_community_graph_overview_with_focus_render_data(
         overview.nodes.push(node);
     }
 
+    let mut base_to_hierarchy = vec![None; analysis.groups.len()];
+    if let Some(level_groups) = level_groups {
+        for (hierarchy_community, base_communities) in level_groups.iter().enumerate() {
+            for &base_community in base_communities {
+                if let Some(slot) = base_to_hierarchy.get_mut(base_community) {
+                    *slot = Some(hierarchy_community);
+                }
+            }
+        }
+    } else {
+        for (community, slot) in base_to_hierarchy.iter_mut().enumerate() {
+            *slot = Some(community);
+        }
+    }
+
     let local_interactions: Vec<_> = if focus_communities.is_some() {
         focus_render_data
             .into_iter()
@@ -41217,6 +41237,27 @@ fn dense_community_graph_overview_with_focus_render_data(
             overview.community_to_node.get(interaction.second_community),
         ) else {
             continue;
+        };
+        let is_quotient_bridge = match (
+            base_to_hierarchy
+                .get(interaction.first_community)
+                .copied()
+                .flatten(),
+            base_to_hierarchy
+                .get(interaction.second_community)
+                .copied()
+                .flatten(),
+            analysis.hierarchy_bridges.get(hierarchy_level),
+        ) {
+            (Some(first), Some(second), Some(bridges)) if first != second => {
+                let edge = if first < second {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                bridges.contains(&edge)
+            }
+            _ => false,
         };
         if from_node == to_node {
             let node = &mut overview.nodes[*from_node];
@@ -41257,6 +41298,7 @@ fn dense_community_graph_overview_with_focus_render_data(
         edge.undirected_record_count += interaction.undirected_record_count;
         edge.distinct_endpoint_pair_count += interaction.distinct_endpoint_pair_count;
         edge.source_interaction_count += 1;
+        edge.is_quotient_bridge |= is_quotient_bridge;
     }
     overview.edges = edges.into_values().collect();
     overview.hierarchy_level = hierarchy_level;
@@ -64675,6 +64717,8 @@ mod tests {
                 vec![(16_384, 32_768), (49_152, 32_768)],
                 vec![(32_768, 16_384)],
             ],
+            hierarchy_neighbors: vec![vec![vec![1], vec![0]], vec![vec![]]],
+            hierarchy_bridges: vec![HashSet::from([(0, 1)]), HashSet::new()],
             community_by_entity,
             interactions: vec![interaction],
             articulation_counts_by_community: vec![1, 0],
@@ -64720,6 +64764,12 @@ mod tests {
                 .iter()
                 .any(|text| text.contains("tie strength = distinct entity pairs")),
             "the dense topology legend discloses pair-weighted edge strength"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("amber edges = quotient bridges")),
+            "the dense topology legend distinguishes graph cuts"
         );
         fn has_articulation_ring(shape: &egui::Shape) -> bool {
             match shape {
@@ -64855,13 +64905,13 @@ mod tests {
                 && texts.iter().any(|text| text == "More ties →"),
             "topology toolbar exposes ranked edge navigation: {texts:?}"
         );
-        let expected_edge_color = egui::Color32::from_rgba_unmultiplied(111, 184, 211, 123);
+        let expected_edge_color = super::DENSE_COMMUNITY_BRIDGE_COLOR;
         assert!(
             shapes.iter().any(|clipped| matches!(
                 clipped.shape,
                 egui::Shape::LineSegment { stroke, .. } if stroke.color == expected_edge_color
             )),
-            "chart painter emits the weighted quotient edge"
+            "chart painter highlights the quotient bridge edge"
         );
         assert!(
             shapes.iter().any(|clipped| matches!(
@@ -67907,6 +67957,23 @@ mod tests {
             2,
             "the compressed triangle tie remains accounted for internally"
         );
+        let bridge_edges: Vec<_> = overview
+            .edges
+            .iter()
+            .filter(|edge| edge.is_quotient_bridge)
+            .collect();
+        assert_eq!(bridge_edges.len(), 1);
+        assert_eq!(bridge_edges[0].distinct_endpoint_pair_count, 1);
+        assert_eq!(
+            super::dense_community_graph_edge_stroke(bridge_edges[0]).color,
+            super::DENSE_COMMUNITY_BRIDGE_COLOR,
+            "the preserved quotient cut must be visually distinct from ordinary ties"
+        );
+        assert!(overview.edges.iter().any(|edge| {
+            !edge.is_quotient_bridge
+                && super::dense_community_graph_edge_stroke(edge).color
+                    != super::DENSE_COMMUNITY_BRIDGE_COLOR
+        }));
     }
 
     #[test]
