@@ -988,6 +988,10 @@ struct NetworkAnalysisMethodCard {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct CommunityAnalysis {
     groups: Vec<Vec<Uuid>>,
+    /// Successively coarser modularity partitions, each represented as groups
+    /// of indexes into `groups` so the graph can switch levels without
+    /// duplicating source entity IDs.
+    hierarchy_levels: Vec<Vec<Vec<usize>>>,
     community_by_entity: HashMap<Uuid, usize>,
     interactions: Vec<CommunityInteraction>,
     proxies: Vec<CommunityProxy>,
@@ -21281,10 +21285,38 @@ fn detected_community_analysis_snapshot(
     entities: &[(Uuid, String)],
     links: &[(Uuid, Uuid, bool)],
 ) -> CommunityAnalysis {
-    let groups = community::detected_communities(
+    let hierarchy = community::detected_community_hierarchy(
         entities.iter().map(|(id, name)| (*id, name.as_str())),
         links.iter().map(|(from, to, _)| (*from, *to)),
     );
+    let groups = hierarchy.first().cloned().unwrap_or_default();
+    let base_community_by_entity: HashMap<Uuid, usize> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(community, members)| {
+            members
+                .iter()
+                .copied()
+                .map(move |entity| (entity, community))
+        })
+        .collect();
+    let hierarchy_levels: Vec<Vec<Vec<usize>>> = hierarchy
+        .iter()
+        .map(|level| {
+            level
+                .iter()
+                .map(|members| {
+                    let mut communities: Vec<_> = members
+                        .iter()
+                        .filter_map(|entity| base_community_by_entity.get(entity).copied())
+                        .collect();
+                    communities.sort_unstable();
+                    communities.dedup();
+                    communities
+                })
+                .collect()
+        })
+        .collect();
     let community_by_entity: HashMap<Uuid, usize> = groups
         .iter()
         .enumerate()
@@ -21410,6 +21442,7 @@ fn detected_community_analysis_snapshot(
         .collect();
     CommunityAnalysis {
         groups,
+        hierarchy_levels,
         community_by_entity,
         interactions,
         proxies,
@@ -32622,12 +32655,14 @@ impl eframe::App for App {
                                     self.chart_zoom,
                                     self.chart_pan,
                                     self.community_graph_edge_offset,
+                                    dense_topology_hierarchy_level(
+                                        analysis.hierarchy_levels.len(),
+                                        self.chart_zoom,
+                                    ),
                                 )
                             })
                             .unwrap_or_default();
-                        if topology_quotient_mode
-                            && let Some(analysis) = self.community_analysis.as_deref()
-                        {
+                        if topology_quotient_mode {
                             let internal_tie_count: usize = community_graph_overview
                                 .nodes
                                 .iter()
@@ -32637,8 +32672,10 @@ impl eframe::App for App {
                                 rect.left_top() + egui::vec2(16.0, 46.0),
                                 egui::Align2::LEFT_TOP,
                                 format!(
-                                    "GRAPH LOD · {} communities → {} on-screen nodes · {} external ties on this page · {} internal ties on this page",
-                                    analysis.groups.len(),
+                                    "GRAPH LOD · level {}/{} · {} topology groups → {} on-screen nodes · {} external ties on this page · {} internal ties on this page",
+                                    community_graph_overview.hierarchy_level + 1,
+                                    community_graph_overview.hierarchy_level_count,
+                                    community_graph_overview.topology_community_count,
                                     community_graph_overview.nodes.len(),
                                     community_graph_overview.edges.len(),
                                     internal_tie_count,
@@ -33633,6 +33670,10 @@ impl eframe::App for App {
                                     1.0,
                                     egui::Vec2::ZERO,
                                     self.community_graph_edge_offset,
+                                    dense_topology_hierarchy_level(
+                                        analysis.hierarchy_levels.len(),
+                                        self.chart_zoom,
+                                    ),
                                 )
                             })
                         } else {
@@ -39716,6 +39757,17 @@ struct DenseCommunityGraphOverview {
     nodes: Vec<DenseCommunityGraphNode>,
     community_to_node: Vec<Option<usize>>,
     edges: Vec<DenseCommunityGraphEdge>,
+    hierarchy_level: usize,
+    hierarchy_level_count: usize,
+    topology_community_count: usize,
+}
+
+fn dense_topology_hierarchy_level(level_count: usize, zoom: f32) -> usize {
+    if level_count <= 1 {
+        return 0;
+    }
+    let zoom_out_fraction = ((1.0 - zoom.clamp(0.25, 1.0)) / 0.75).clamp(0.0, 1.0);
+    (zoom_out_fraction * (level_count - 1) as f32).round() as usize
 }
 
 fn dense_community_graph_node_radius(node: &DenseCommunityGraphNode) -> f32 {
@@ -39728,14 +39780,35 @@ fn dense_community_graph_overview(
     zoom: f32,
     pan: egui::Vec2,
     edge_offset: usize,
+    hierarchy_level: usize,
 ) -> DenseCommunityGraphOverview {
+    let hierarchy_level_count = analysis.hierarchy_levels.len().max(1);
+    let hierarchy_level = hierarchy_level.min(hierarchy_level_count - 1);
+    let level_groups = analysis.hierarchy_levels.get(hierarchy_level);
+    let topology_community_count = level_groups.map_or(analysis.groups.len(), Vec::len);
     let mut cells = BTreeMap::<(i32, i32), Vec<(usize, egui::Pos2)>>::new();
-    for community_id in 0..analysis.groups.len() {
-        let Some(position) =
-            community_graph_screen_position(analysis, community_id, rect, zoom, pan)
-        else {
+    for hierarchy_community in 0..topology_community_count {
+        let singleton = [hierarchy_community];
+        let base_communities = level_groups
+            .map(|groups| groups[hierarchy_community].as_slice())
+            .unwrap_or(&singleton);
+        let mut x = 0.0;
+        let mut y = 0.0;
+        let mut positioned = 0usize;
+        for &community_id in base_communities {
+            let Some(position) =
+                community_graph_screen_position(analysis, community_id, rect, zoom, pan)
+            else {
+                continue;
+            };
+            x += position.x;
+            y += position.y;
+            positioned += 1;
+        }
+        if positioned == 0 {
             continue;
-        };
+        }
+        let position = egui::pos2(x / positioned as f32, y / positioned as f32);
         if !rect.expand(12.0).contains(position) {
             continue;
         }
@@ -39746,7 +39819,7 @@ fn dense_community_graph_overview(
         cells
             .entry(cell)
             .or_default()
-            .push((community_id, position));
+            .push((hierarchy_community, position));
     }
 
     let mut overview = DenseCommunityGraphOverview {
@@ -39758,24 +39831,30 @@ fn dense_community_graph_overview(
         let mut node = DenseCommunityGraphNode::default();
         let mut x = 0.0;
         let mut y = 0.0;
-        for (community_id, position) in members {
-            overview.community_to_node[community_id] = Some(node_id);
-            node.communities.push(community_id);
-            node.entity_count += analysis.groups[community_id].len();
-            node.proxy_count += analysis
-                .proxy_counts_by_community
-                .get(community_id)
-                .copied()
-                .unwrap_or_else(|| {
-                    analysis.groups[community_id]
-                        .iter()
-                        .filter(|entity_id| analysis.proxy_entity_ids.contains(entity_id))
-                        .count()
-                });
+        let member_count = members.len() as f32;
+        for (hierarchy_community, position) in members {
+            let singleton = [hierarchy_community];
+            let base_communities = level_groups
+                .map(|groups| groups[hierarchy_community].as_slice())
+                .unwrap_or(&singleton);
+            for &community_id in base_communities {
+                overview.community_to_node[community_id] = Some(node_id);
+                node.communities.push(community_id);
+                node.entity_count += analysis.groups[community_id].len();
+                node.proxy_count += analysis
+                    .proxy_counts_by_community
+                    .get(community_id)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        analysis.groups[community_id]
+                            .iter()
+                            .filter(|entity_id| analysis.proxy_entity_ids.contains(entity_id))
+                            .count()
+                    });
+            }
             x += position.x;
             y += position.y;
         }
-        let member_count = node.communities.len() as f32;
         node.center = egui::pos2(x / member_count, y / member_count);
         overview.nodes.push(node);
     }
@@ -39834,6 +39913,9 @@ fn dense_community_graph_overview(
         edge.source_interaction_count += 1;
     }
     overview.edges = edges.into_values().collect();
+    overview.hierarchy_level = hierarchy_level;
+    overview.hierarchy_level_count = hierarchy_level_count;
+    overview.topology_community_count = topology_community_count;
     overview
 }
 
@@ -63184,6 +63266,7 @@ mod tests {
                     .map(|entity| entity.id)
                     .collect(),
             ],
+            hierarchy_levels: vec![vec![vec![0], vec![1]], vec![vec![0, 1]]],
             community_by_entity,
             interactions: vec![interaction],
             quotient_positions: vec![(16_384, 32_768), (49_152, 32_768)],
@@ -63349,6 +63432,16 @@ mod tests {
                     if path.stroke.color == egui::epaint::ColorMode::Solid(expected_edge_color)
             )),
             "chart painter emits a direction arrow on the quotient edge"
+        );
+        app.chart_zoom = 0.5;
+        time += 1.0 / 60.0;
+        let coarse_shapes =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(
+            collect_headless_texts(&coarse_shapes)
+                .iter()
+                .any(|text| text.starts_with("GRAPH LOD · level 2/2 · 1 topology groups")),
+            "zooming out selects the weighted parent quotient level"
         );
     }
 
@@ -65429,6 +65522,10 @@ mod tests {
                 ids[4..6].to_vec(),
                 ids[6..8].to_vec(),
             ],
+            hierarchy_levels: vec![
+                vec![vec![0], vec![1], vec![2], vec![3]],
+                vec![vec![0, 1], vec![2, 3]],
+            ],
             quotient_positions: vec![
                 (19_661, 19_661),
                 (20_316, 20_316),
@@ -65470,7 +65567,7 @@ mod tests {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
 
         let overview =
-            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0);
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
 
         assert_eq!(overview.nodes.len(), 2);
         assert_eq!(overview.nodes[0].communities.len(), 2);
@@ -65486,6 +65583,28 @@ mod tests {
         assert_eq!(overview.edges[0].distinct_endpoint_pair_count, 7);
         assert_eq!(overview.edges[0].first_to_second_record_count, 3);
         assert_eq!(overview.edges[0].second_to_first_record_count, 4);
+
+        let coarse =
+            super::dense_community_graph_overview(&analysis, rect, 0.5, egui::Vec2::ZERO, 0, 1);
+        assert_eq!(coarse.hierarchy_level, 1);
+        assert_eq!(coarse.hierarchy_level_count, 2);
+        assert_eq!(coarse.topology_community_count, 2);
+        assert_eq!(
+            coarse
+                .nodes
+                .iter()
+                .map(|node| node.entity_count)
+                .sum::<usize>(),
+            8
+        );
+        assert_eq!(
+            super::dense_topology_hierarchy_level(3, 1.0),
+            0,
+            "default zoom starts at detected communities"
+        );
+        assert_eq!(super::dense_topology_hierarchy_level(3, 0.5), 1);
+        assert_eq!(super::dense_topology_hierarchy_level(3, 0.25), 2);
+        assert_eq!(super::dense_topology_hierarchy_level(8, 0.25), 7);
     }
 
     #[test]
@@ -66977,6 +67096,54 @@ mod tests {
                 .iter()
                 .map(|item| item.relationship_record_count)
                 .sum::<usize>()
+        );
+    }
+
+    #[test]
+    #[ignore = "opt-in production community hierarchy worker stress for 100k entities / 1m links"]
+    fn community_hierarchy_worker_handles_100k_entities_and_1m_links() {
+        use std::time::Instant;
+
+        const ENTITY_COUNT: usize = 100_000;
+        const LINK_COUNT: usize = 1_000_000;
+        let case = synthetic_100k_entity_1m_link_case();
+        assert_eq!(case.entities.len(), ENTITY_COUNT);
+        assert_eq!(case.links.len(), LINK_COUNT);
+        let mut app =
+            super::App::automation_context(case, "/tmp/community-hierarchy-100k-1m.case.json");
+        let context = egui::Context::default();
+        let started = Instant::now();
+        app.start_community_analysis(&context);
+        let deadline = started + std::time::Duration::from_secs(180);
+        while app.community_analysis_worker.is_some() && Instant::now() < deadline {
+            app.poll_community_analysis_worker(&context);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            app.community_analysis_worker.is_none(),
+            "production community hierarchy finishes within three minutes"
+        );
+        let analysis = app
+            .community_analysis
+            .as_ref()
+            .expect("worker publishes community analysis");
+        assert_eq!(
+            analysis.groups.iter().map(Vec::len).sum::<usize>(),
+            ENTITY_COUNT
+        );
+        assert!(analysis.hierarchy_levels.first().is_some_and(|level| {
+            level.len() == analysis.groups.len() && level.iter().all(|group| group.len() == 1)
+        }));
+        assert!(analysis.hierarchy_levels.len() <= 8);
+        println!(
+            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} elapsed_ms={}",
+            analysis.hierarchy_levels.len(),
+            analysis
+                .hierarchy_levels
+                .iter()
+                .map(Vec::len)
+                .collect::<Vec<_>>(),
+            started.elapsed().as_millis(),
         );
     }
 

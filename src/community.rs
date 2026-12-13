@@ -177,6 +177,230 @@ where
         .collect()
 }
 
+/// Build successively coarser partitions by applying the same modularity
+/// local-move heuristic to each weighted quotient graph. Quotient edge weight
+/// is the number of distinct underlying entity pairs between its endpoints.
+/// The returned levels start with the existing entity-level partition; each
+/// later level contains unions of groups from the previous level.
+pub(super) fn detected_community_hierarchy<'a, E, L>(entities: E, edges: L) -> Vec<Vec<Vec<Uuid>>>
+where
+    E: IntoIterator<Item = (Uuid, &'a str)>,
+    L: IntoIterator<Item = (Uuid, Uuid)>,
+{
+    const MAX_LEVELS: usize = 8;
+
+    let entities: Vec<_> = entities.into_iter().collect();
+    let edges: Vec<_> = edges.into_iter().collect();
+    let base_groups = detected_communities(entities.iter().copied(), edges.iter().copied());
+    if base_groups.len() < 2 {
+        return vec![base_groups];
+    }
+
+    let mut levels = vec![base_groups.clone()];
+    let mut current_groups = base_groups;
+    let community_by_entity: HashMap<Uuid, usize> = current_groups
+        .iter()
+        .enumerate()
+        .flat_map(|(community, members)| {
+            members
+                .iter()
+                .copied()
+                .map(move |entity| (entity, community))
+        })
+        .collect();
+
+    let mut unique_entity_pairs = HashSet::new();
+    for (from, to) in edges {
+        if from == to
+            || !community_by_entity.contains_key(&from)
+            || !community_by_entity.contains_key(&to)
+        {
+            continue;
+        }
+        unique_entity_pairs.insert(if from < to { (from, to) } else { (to, from) });
+    }
+
+    let mut quotient_weights = HashMap::<(usize, usize), usize>::new();
+    for (from, to) in unique_entity_pairs {
+        let (Some(&from), Some(&to)) =
+            (community_by_entity.get(&from), community_by_entity.get(&to))
+        else {
+            continue;
+        };
+        *quotient_weights
+            .entry(if from < to { (from, to) } else { (to, from) })
+            .or_default() += 1;
+    }
+
+    for _ in 1..MAX_LEVELS {
+        let weighted_edges: Vec<_> = quotient_weights
+            .iter()
+            .map(|(&(from, to), &weight)| (from, to, weight))
+            .collect();
+        let partition = partition_weighted_graph(current_groups.len(), &weighted_edges);
+        if partition.len() >= current_groups.len() || partition.is_empty() {
+            break;
+        }
+
+        let mut next_groups = Vec::with_capacity(partition.len());
+        let mut current_to_next = vec![0; current_groups.len()];
+        for (next_id, child_ids) in partition.iter().enumerate() {
+            let mut members = Vec::new();
+            for &child_id in child_ids {
+                current_to_next[child_id] = next_id;
+                members.extend(current_groups[child_id].iter().copied());
+            }
+            members.sort_unstable();
+            next_groups.push(members);
+        }
+
+        let mut next_weights = HashMap::<(usize, usize), usize>::new();
+        for ((from, to), weight) in quotient_weights {
+            let from = current_to_next[from];
+            let to = current_to_next[to];
+            *next_weights
+                .entry(if from < to { (from, to) } else { (to, from) })
+                .or_default() += weight;
+        }
+
+        levels.push(next_groups.clone());
+        current_groups = next_groups;
+        quotient_weights = next_weights;
+    }
+
+    levels
+}
+
+fn partition_weighted_graph(node_count: usize, edges: &[(usize, usize, usize)]) -> Vec<Vec<usize>> {
+    if node_count == 0 {
+        return Vec::new();
+    }
+    let mut weights = HashMap::<(usize, usize), usize>::new();
+    for &(from, to, weight) in edges {
+        if from >= node_count || to >= node_count || weight == 0 {
+            continue;
+        }
+        *weights
+            .entry(if from < to { (from, to) } else { (to, from) })
+            .or_default() += weight;
+    }
+
+    let mut adjacency = vec![Vec::<(usize, usize)>::new(); node_count];
+    for ((from, to), weight) in weights {
+        adjacency[from].push((to, weight));
+        if from != to {
+            adjacency[to].push((from, weight));
+        }
+    }
+    for neighbors in &mut adjacency {
+        neighbors.sort_unstable_by_key(|(node, _)| *node);
+    }
+    let degree: Vec<usize> = adjacency
+        .iter()
+        .enumerate()
+        .map(|(node, neighbors)| {
+            neighbors
+                .iter()
+                .map(|(neighbor, weight)| {
+                    if *neighbor == node {
+                        *weight * 2
+                    } else {
+                        *weight
+                    }
+                })
+                .sum()
+        })
+        .collect();
+    let twice_edges: usize = degree.iter().sum();
+    let mut community: Vec<usize> = (0..node_count).collect();
+    if twice_edges > 0 {
+        let mut community_degree: Vec<f64> = degree.iter().map(|weight| *weight as f64).collect();
+        let mut links_by_community = HashMap::<usize, usize>::new();
+        let mut candidates = Vec::new();
+        for _ in 0..MAX_SWEEPS {
+            let mut moved = false;
+            for node in 0..node_count {
+                let node_degree = degree[node] as f64;
+                if node_degree == 0.0 {
+                    continue;
+                }
+                let current = community[node];
+                community_degree[current] -= node_degree;
+                links_by_community.clear();
+                for &(neighbor, weight) in &adjacency[node] {
+                    if neighbor == node {
+                        continue;
+                    }
+                    *links_by_community.entry(community[neighbor]).or_default() += weight;
+                }
+                candidates.clear();
+                candidates.extend(links_by_community.keys().copied());
+                candidates.sort_unstable();
+
+                let mut best = current;
+                let mut best_score = modularity_move_score(
+                    links_by_community.get(&current).copied().unwrap_or(0),
+                    node_degree,
+                    community_degree[current],
+                    twice_edges as f64,
+                );
+                for &candidate in &candidates {
+                    let score = modularity_move_score(
+                        links_by_community[&candidate],
+                        node_degree,
+                        community_degree[candidate],
+                        twice_edges as f64,
+                    );
+                    if score > best_score + MOVE_EPSILON {
+                        best = candidate;
+                        best_score = score;
+                    }
+                }
+                community[node] = best;
+                community_degree[best] += node_degree;
+                moved |= best != current;
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+
+    let mut by_label = HashMap::<usize, Vec<usize>>::new();
+    for (node, label) in community.into_iter().enumerate() {
+        by_label.entry(label).or_default().push(node);
+    }
+    let mut groups = Vec::new();
+    for members in by_label.values() {
+        let allowed: HashSet<usize> = members.iter().copied().collect();
+        let mut visited = HashSet::new();
+        for &seed in members {
+            if !visited.insert(seed) {
+                continue;
+            }
+            let mut queue = VecDeque::from([seed]);
+            let mut group = Vec::new();
+            while let Some(node) = queue.pop_front() {
+                group.push(node);
+                for &(neighbor, _) in &adjacency[node] {
+                    if allowed.contains(&neighbor) && visited.insert(neighbor) {
+                        queue.push_back(neighbor);
+                    }
+                }
+            }
+            group.sort_unstable();
+            groups.push(group);
+        }
+    }
+    groups.sort_by(|first, second| {
+        second
+            .len()
+            .cmp(&first.len())
+            .then_with(|| first.first().cmp(&second.first()))
+    });
+    groups
+}
+
 fn modularity_move_score(
     edges_into_candidate: usize,
     node_degree: f64,
@@ -188,7 +412,7 @@ fn modularity_move_score(
 
 #[cfg(test)]
 mod tests {
-    use super::detected_communities;
+    use super::{detected_communities, detected_community_hierarchy, partition_weighted_graph};
     use std::collections::{HashMap, HashSet, VecDeque};
     use uuid::Uuid;
 
@@ -198,6 +422,89 @@ mod tests {
 
     fn partition(nodes: &[(Uuid, &str)], edges: &[(Uuid, Uuid)]) -> Vec<Vec<Uuid>> {
         detected_communities(nodes.iter().copied(), edges.iter().copied())
+    }
+
+    #[test]
+    fn weighted_quotient_partition_uses_distinct_pair_weights_deterministically() {
+        let edges = [
+            (0, 0, 1),
+            (1, 1, 1),
+            (2, 2, 1),
+            (3, 3, 1),
+            (0, 1, 12),
+            (1, 2, 1),
+            (2, 3, 12),
+        ];
+        let first = partition_weighted_graph(4, &edges);
+        let second = partition_weighted_graph(4, &edges);
+        assert_eq!(first, second);
+        assert_eq!(first, vec![vec![0, 1], vec![2, 3]]);
+    }
+
+    #[test]
+    fn community_hierarchy_does_not_merge_dense_communities_on_one_bridge() {
+        let nodes: Vec<_> = (0..8).map(|index| (id(index + 1), "entity")).collect();
+        let mut edges = Vec::new();
+        for start in [0, 4] {
+            for left in start..start + 4 {
+                for right in left + 1..start + 4 {
+                    edges.push((id(left + 1), id(right + 1)));
+                }
+            }
+        }
+        edges.push((id(4), id(5)));
+
+        let hierarchy = detected_community_hierarchy(
+            nodes.iter().map(|(entity, name)| (*entity, *name)),
+            edges.iter().copied(),
+        );
+
+        assert_eq!(hierarchy[0].len(), 2);
+        assert_eq!(hierarchy.len(), 1);
+        assert_total_and_connected(&nodes, &edges, &hierarchy[0]);
+    }
+
+    #[test]
+    fn community_hierarchy_finds_a_reproducible_parent_partition() {
+        let nodes: Vec<_> = (1..=12).map(|index| (id(index), "entity")).collect();
+        let edges: Vec<_> = [
+            (1, 2),
+            (1, 4),
+            (1, 5),
+            (2, 3),
+            (2, 5),
+            (2, 10),
+            (3, 4),
+            (3, 9),
+            (3, 11),
+            (4, 10),
+            (5, 6),
+            (5, 7),
+            (5, 8),
+            (5, 9),
+            (5, 10),
+            (6, 10),
+            (8, 9),
+        ]
+        .into_iter()
+        .map(|(from, to)| (id(from), id(to)))
+        .collect();
+        let detect = || {
+            detected_community_hierarchy(
+                nodes.iter().map(|(entity, name)| (*entity, *name)),
+                edges.iter().copied(),
+            )
+        };
+        let hierarchy = detect();
+
+        assert_eq!(hierarchy, detect(), "hierarchy is deterministic");
+        assert_eq!(hierarchy.len(), 2);
+        assert_eq!(
+            hierarchy[1].iter().map(Vec::len).collect::<Vec<_>>(),
+            [5, 4, 2, 1]
+        );
+        assert_total_and_connected(&nodes, &edges, &hierarchy[0]);
+        assert_total_and_connected(&nodes, &edges, &hierarchy[1]);
     }
 
     fn assert_total_and_connected(
