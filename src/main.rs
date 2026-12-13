@@ -997,9 +997,12 @@ struct CommunityAnalysis {
     /// of indexes into `groups` so the graph can switch levels without
     /// duplicating source entity IDs.
     hierarchy_levels: Vec<Vec<Vec<usize>>>,
-    /// Strongest distinct-pair neighbors per quotient vertex and hierarchy
+    /// Complete distinct-pair neighbors per quotient vertex and hierarchy
     /// level, derived once to bound frame-time topology coarsening work.
     hierarchy_neighbors: Vec<Vec<Vec<usize>>>,
+    /// Quotient bridge edges by hierarchy level. These graph cuts remain
+    /// visible when screen-space coarsening merges other connected vertices.
+    hierarchy_bridges: Vec<HashSet<(usize, usize)>>,
     community_by_entity: HashMap<Uuid, usize>,
     interactions: Vec<CommunityInteraction>,
     proxies: Vec<CommunityProxy>,
@@ -21716,7 +21719,7 @@ fn detected_community_analysis_snapshot(
                 .count()
         })
         .collect();
-    let hierarchy_neighbors = hierarchy_levels
+    let hierarchy_neighbors: Vec<Vec<Vec<usize>>> = hierarchy_levels
         .iter()
         .map(|level_groups| {
             let mut base_to_level = vec![None; groups.len()];
@@ -21752,10 +21755,15 @@ fn detected_community_analysis_snapshot(
             quotient_neighbors(level_groups.len(), quotient_weights)
         })
         .collect();
+    let hierarchy_bridges = hierarchy_neighbors
+        .iter()
+        .map(|neighbors| quotient_graph_bridges(neighbors))
+        .collect();
     CommunityAnalysis {
         groups,
         hierarchy_levels,
         hierarchy_neighbors,
+        hierarchy_bridges,
         community_by_entity,
         interactions,
         proxies,
@@ -21790,6 +21798,57 @@ fn quotient_neighbors(
             adjacent.into_iter().map(|(neighbor, _)| neighbor).collect()
         })
         .collect()
+}
+
+fn quotient_graph_bridges(neighbors: &[Vec<usize>]) -> HashSet<(usize, usize)> {
+    let node_count = neighbors.len();
+    let mut discovery = vec![0usize; node_count];
+    let mut low = vec![0usize; node_count];
+    let mut parent = vec![None; node_count];
+    let mut bridges = HashSet::new();
+    let mut time = 0usize;
+
+    for root in 0..node_count {
+        if discovery[root] != 0 {
+            continue;
+        }
+        time += 1;
+        discovery[root] = time;
+        low[root] = time;
+        let mut stack = vec![(root, 0usize)];
+        while let Some((node, next_neighbor)) = stack.last_mut() {
+            let current = *node;
+            let neighbor = neighbors[current].get(*next_neighbor).copied();
+            if let Some(neighbor) = neighbor {
+                *next_neighbor += 1;
+                if neighbor >= node_count || neighbor == current {
+                    continue;
+                }
+                if discovery[neighbor] == 0 {
+                    parent[neighbor] = Some(current);
+                    time += 1;
+                    discovery[neighbor] = time;
+                    low[neighbor] = time;
+                    stack.push((neighbor, 0));
+                } else if parent[current] != Some(neighbor) {
+                    low[current] = low[current].min(discovery[neighbor]);
+                }
+            } else {
+                let (finished, _) = stack.pop().expect("DFS frame exists");
+                if let Some(predecessor) = parent[finished] {
+                    if low[finished] > discovery[predecessor] {
+                        bridges.insert(if predecessor < finished {
+                            (predecessor, finished)
+                        } else {
+                            (finished, predecessor)
+                        });
+                    }
+                    low[predecessor] = low[predecessor].min(low[finished]);
+                }
+            }
+        }
+    }
+    bridges
 }
 
 fn network_analysis_method_card(case: &CaseFile) -> NetworkAnalysisMethodCard {
@@ -40321,11 +40380,20 @@ fn dense_community_graph_overview(
         }
     };
     if let Some(neighbors) = analysis.hierarchy_neighbors.get(hierarchy_level) {
+        let bridges = analysis.hierarchy_bridges.get(hierarchy_level);
         for (first, adjacent) in neighbors.iter().enumerate() {
             if visible_cells[first].is_none() {
                 continue;
             }
             for &second in adjacent {
+                let edge = if first < second {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                if bridges.is_some_and(|bridges| bridges.contains(&edge)) {
+                    continue;
+                }
                 merge_same_cell_neighbors(first, second);
             }
         }
@@ -66493,6 +66561,66 @@ mod tests {
         assert_eq!(overview.nodes[1].communities, [2]);
         assert_eq!(overview.nodes[1].proxy_count, 1);
         assert_eq!(overview.nodes[1].articulation_count, 1);
+        assert_eq!(overview.edges.len(), 1);
+        assert_eq!(overview.edges[0].distinct_endpoint_pair_count, 1);
+    }
+
+    #[test]
+    fn dense_screen_compression_preserves_quotient_bridge_cuts() {
+        let groups: Vec<_> = (0..4)
+            .map(|index| vec![Uuid::from_u128(index + 1)])
+            .collect();
+        let same_position = (32_768, 32_768);
+        let neighbors = vec![vec![1, 2], vec![0, 2], vec![0, 1, 3], vec![2]];
+        let bridges = super::quotient_graph_bridges(&neighbors);
+        assert_eq!(bridges, HashSet::from([(2, 3)]));
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels: vec![vec![vec![0], vec![1], vec![2], vec![3]]],
+            hierarchy_neighbors: vec![neighbors],
+            hierarchy_bridges: vec![bridges],
+            quotient_positions: vec![same_position; 4],
+            interactions: vec![
+                super::CommunityInteraction {
+                    first_community: 0,
+                    second_community: 1,
+                    distinct_endpoint_pair_count: 2,
+                    ..Default::default()
+                },
+                super::CommunityInteraction {
+                    first_community: 0,
+                    second_community: 2,
+                    distinct_endpoint_pair_count: 2,
+                    ..Default::default()
+                },
+                super::CommunityInteraction {
+                    first_community: 1,
+                    second_community: 2,
+                    distinct_endpoint_pair_count: 2,
+                    ..Default::default()
+                },
+                super::CommunityInteraction {
+                    first_community: 2,
+                    second_community: 3,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+
+        let overview =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+
+        assert_eq!(overview.nodes.len(), 2);
+        assert!(
+            overview
+                .nodes
+                .iter()
+                .any(|node| node.communities == [0, 1, 2])
+        );
+        assert!(overview.nodes.iter().any(|node| node.communities == [3]));
         assert_eq!(overview.edges.len(), 1);
         assert_eq!(overview.edges[0].distinct_endpoint_pair_count, 1);
     }
