@@ -67949,6 +67949,62 @@ mod tests {
     }
 
     #[test]
+    fn focused_topology_worker_recomputes_cuts_for_a_25k_vertex_induced_path() {
+        const NODE_COUNT: usize = 50_000;
+        const FOCUS_COUNT: usize = NODE_COUNT / 2;
+
+        let groups: Vec<_> = (0..NODE_COUNT)
+            .map(|index| vec![Uuid::from_u128(index as u128 + 1)])
+            .collect();
+        let neighbors: Vec<Vec<usize>> = (0..NODE_COUNT)
+            .map(|vertex| {
+                vec![
+                    (vertex + 1) % NODE_COUNT,
+                    (vertex + NODE_COUNT - 1) % NODE_COUNT,
+                ]
+            })
+            .collect();
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels: vec![(0..NODE_COUNT).map(|community| vec![community]).collect()],
+            hierarchy_neighbors: vec![neighbors],
+            hierarchy_bridges: vec![HashSet::new()],
+            hierarchy_articulation_vertices: vec![HashSet::new()],
+            hierarchy_core_numbers: vec![vec![2; NODE_COUNT]],
+            ..Default::default()
+        };
+        let focus: HashSet<_> = (0..FOCUS_COUNT).collect();
+        let started = std::time::Instant::now();
+
+        let render_data = super::dense_topology_focus_render_data(&analysis, focus);
+
+        let elapsed = started.elapsed();
+        assert_eq!(
+            render_data.hierarchy_vertices_by_level[0].len(),
+            FOCUS_COUNT
+        );
+        assert_eq!(
+            render_data.focus_hierarchy_bridges_by_level[0].len(),
+            FOCUS_COUNT - 1,
+            "removing the two boundary edges from the ring leaves a path"
+        );
+        assert_eq!(
+            render_data.focus_hierarchy_articulation_vertices_by_level[0].len(),
+            FOCUS_COUNT - 2
+        );
+        let core_numbers = &render_data.focus_hierarchy_core_numbers_by_level[0];
+        assert_eq!(core_numbers.len(), NODE_COUNT);
+        assert!(core_numbers[..FOCUS_COUNT].iter().all(|&core| core == 1));
+        assert!(core_numbers[FOCUS_COUNT..].iter().all(|&core| core == 0));
+        eprintln!(
+            "FOCUS_TOPOLOGY_SCALE nodes={NODE_COUNT} focused={FOCUS_COUNT} bridges={} articulations={} elapsed_ms={}",
+            render_data.focus_hierarchy_bridges_by_level[0].len(),
+            render_data.focus_hierarchy_articulation_vertices_by_level[0].len(),
+            elapsed.as_millis(),
+        );
+    }
+
+    #[test]
     fn clicking_rendered_parent_node_starts_scoped_topology_drilldown() {
         let mut case = super::demo_case();
         const COMMUNITY_SIZE: usize = 800;
