@@ -312,3 +312,9 @@ The final screen-space coarsening step now uses the quotient graph. Communities 
 - **Scale memory/performance check:** optimized and debug opt-in `community_hierarchy_worker_handles_100k_entities_and_1m_links` were attempted. In each run, the test executable was launched but the command session stopped emitting output and no cargo/rustc/test process remained; neither run produced a test result. Status: **BLOCKED / no scale claim**. The 100k/1m adjacency-cache memory and runtime impact is still unmeasured.
 - **Tradeoff:** retaining all quotient adjacency consumes O(V+E) additional neighbor-index storage instead of O(V·32) bounded storage. It removes false omissions in graph connectivity but requires the outstanding scale run to quantify the cost.
 - **Outcome:** complete quotient-tie coverage for screen coarsening **PASS** in focused and graph-group tests; 100k/1m performance and memory impact **BLOCKED**; native GUI/GPU and Clinton-corpus acceptance remain open.
+
+### Post-commit stress retry
+
+- **Source:** `38027efab6cf8a72c7f5f7718274c0c0a46bed63`.
+- **Command:** `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --exact --nocapture`.
+- **Result:** **BLOCKED / no test result**. Cargo printed `Compiling arch-notebook`; the cargo/rustc process then disappeared and the command session emitted no completion or test output. This retry does not change the 100k/1m performance or memory assessment.
