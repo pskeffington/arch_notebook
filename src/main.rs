@@ -2585,6 +2585,26 @@ fn case_fingerprint_matches_compact_json_without_buffering_the_document() {
         case_fingerprint(&round_trip).unwrap()
     );
 
+    let mut app = App::automation_context(round_trip, "/tmp/case-fingerprint-check.case.json");
+    let original_zoom = app.chart_zoom;
+    assert!(!app.has_unsaved_changes());
+    app.chart_zoom = clamp_chart_zoom(original_zoom * 1.2);
+    assert!(
+        app.has_unsaved_changes_hint(),
+        "viewport edits set the fast dirty hint"
+    );
+    assert!(app.has_unsaved_changes(), "viewport edits remain dirty");
+    app.chart_zoom = original_zoom;
+    assert!(
+        app.has_unsaved_changes_hint(),
+        "the hint remains conservative until an exact check confirms the saved state"
+    );
+    assert!(
+        !app.has_unsaved_changes(),
+        "restoring the saved viewport clears dirty state"
+    );
+    assert!(!app.has_unsaved_changes_hint());
+
     let before_edit = case_fingerprint(&case).unwrap();
     case.description.push_str(" · changed");
     assert_ne!(case_fingerprint(&case).unwrap(), before_edit);
@@ -4171,6 +4191,7 @@ struct App {
     case_open_directory_error: Option<String>,
     case_open_entries_truncated: bool,
     saved_case_fingerprint: Option<[u64; 2]>,
+    case_dirty_hint: bool,
     disk_case_json: Option<String>,
     case_disk_signature: Option<(u64, SystemTime)>,
     case_disk_check_at: Instant,
@@ -4959,6 +4980,7 @@ impl Default for App {
             case_open_directory_error: None,
             case_open_entries_truncated: false,
             saved_case_fingerprint,
+            case_dirty_hint: false,
             disk_case_json,
             case_disk_signature,
             case_disk_check_at: Instant::now(),
@@ -6610,6 +6632,7 @@ impl App {
         }
         self.sql_saved_search_name = search.name.clone();
         self.case.saved_sql_searches.push(search);
+        self.mark_case_modified();
         self.sql_saved_search_id = Some(id);
         self.sql_loaded_saved_search_id = Some(id);
         self.status = "SQL SEARCH SAVED IN CASE · SAVE CASE TO KEEP IT".into();
@@ -6646,6 +6669,7 @@ impl App {
         }
         self.sql_saved_search_name = search.name.clone();
         self.case.saved_sql_searches[index] = search;
+        self.mark_case_modified();
         self.sql_loaded_saved_search_id = Some(id);
         self.status = "SQL SEARCH UPDATED IN CASE · SAVE CASE TO KEEP IT".into();
     }
@@ -6853,6 +6877,7 @@ impl App {
         self.sql_saved_search_id = Some(search.id);
         self.sql_saved_search_name = search.name.clone();
         self.case.saved_sql_searches.push(search);
+        self.mark_case_modified();
         self.load_sql_review_search();
         self.status =
             "SQL SEARCH PACKAGE IMPORTED · LOADED FOR REVIEW · NOT EXECUTED · SAVE CASE TO KEEP"
@@ -7438,8 +7463,17 @@ impl App {
 
     fn sync_active_chart_viewport(&mut self) {
         self.chart_zoom = clamp_chart_zoom(self.chart_zoom);
+        if self.case.active_chart_zoom != self.chart_zoom
+            || self.case.active_chart_pan != [self.chart_pan.x, self.chart_pan.y]
+        {
+            self.case_dirty_hint = true;
+        }
         self.case.active_chart_zoom = self.chart_zoom;
         self.case.active_chart_pan = [self.chart_pan.x, self.chart_pan.y];
+    }
+
+    fn mark_case_modified(&mut self) {
+        self.case_dirty_hint = true;
     }
 
     fn reset_chart_creation_drafts(&mut self) {
@@ -8192,6 +8226,7 @@ impl App {
     }
 
     fn invalidate_network_groups(&mut self) {
+        self.mark_case_modified();
         self.most_connected_graph_revision = self.most_connected_graph_revision.wrapping_add(1);
         self.proximity_analysis_snapshot = None;
         self.chart_entity_index_cache = None;
@@ -10599,6 +10634,7 @@ impl App {
             case_open_directory_error: None,
             case_open_entries_truncated: false,
             saved_case_fingerprint,
+            case_dirty_hint: false,
             disk_case_json: None,
             case_disk_signature,
             case_disk_check_at: Instant::now(),
@@ -11011,7 +11047,18 @@ impl App {
     }
 
     fn has_unsaved_changes(&mut self) -> bool {
-        self.current_case_fingerprint() != self.saved_case_fingerprint
+        let content_changed = self.current_case_fingerprint() != self.saved_case_fingerprint;
+        self.case_dirty_hint = content_changed;
+        content_changed
+            || self.editing_automation_job.is_some()
+            || (self.editing_automation_job.is_none()
+                && !self.automation_job_name.trim().is_empty())
+    }
+
+    fn has_unsaved_changes_hint(&self) -> bool {
+        self.case_dirty_hint
+            || self.case.active_chart_zoom != clamp_chart_zoom(self.chart_zoom)
+            || self.case.active_chart_pan != [self.chart_pan.x, self.chart_pan.y]
             || self.editing_automation_job.is_some()
             || (self.editing_automation_job.is_none()
                 && !self.automation_job_name.trim().is_empty())
@@ -11164,6 +11211,7 @@ impl App {
                 self.disk_case_json = Some(disk_case_json);
                 self.note_case_disk_synchronized();
                 self.saved_case_fingerprint = self.current_case_fingerprint();
+                self.case_dirty_hint = false;
                 self.case_path_input = self.case_path.clone();
                 self.status = format!("CASE SAVED · {}", self.case_path);
             }
@@ -11192,6 +11240,7 @@ impl App {
                 self.disk_case_json = Some(disk_case_json);
                 self.note_case_disk_synchronized();
                 self.saved_case_fingerprint = self.current_case_fingerprint();
+                self.case_dirty_hint = false;
                 self.status = format!("CASE SAVED · {}", self.case_path);
             }
             Err(error) => self.status = format!("SAVE AS FAILED · {error}"),
@@ -11359,6 +11408,7 @@ impl App {
                 self.note_case_disk_synchronized();
                 let focused_external_run = self.focus_reloaded_external_run();
                 self.saved_case_fingerprint = Some(saved_case_fingerprint);
+                self.case_dirty_hint = false;
                 self.sql_snapshot_source = None;
                 self.sql_snapshot_index = None;
                 self.sql_comparison_baseline_id = None;
@@ -27171,6 +27221,7 @@ impl eframe::App for App {
                             }
                             self.status = status;
                             self.invalidate_network_groups();
+                            self.case_dirty_hint = false;
                         }
                         AutomationWorkerResult::FailedCase {
                             case,
@@ -27201,6 +27252,7 @@ impl eframe::App for App {
                             self.status =
                                 format!("AUTOMATION FAILED · {error} · SAVED CHECKPOINTS RELOADED");
                             self.invalidate_network_groups();
+                            self.case_dirty_hint = false;
                         }
                         AutomationWorkerResult::UnsavedCase {
                             case,
@@ -27547,7 +27599,10 @@ impl eframe::App for App {
                 egui::Frame::new().fill(panel).inner_margin(egui::Margin::symmetric(22, 13)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("◈  ARCH NOTEBOOK").size(17.0).strong().color(cyan));
-                        ui.separator(); ui.add(egui::TextEdit::singleline(&mut self.case.title).desired_width(220.0));
+                        ui.separator();
+                        if ui.add(egui::TextEdit::singleline(&mut self.case.title).desired_width(220.0)).changed() {
+                            self.mark_case_modified();
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.menu_button("File", |ui| {
                                 if ui.button("Open case…").clicked() {
@@ -28450,7 +28505,9 @@ impl eframe::App for App {
                                     )
                                     .context_menu(|ui| {
                                         ui.label("Rename active chart");
-                                        ui.text_edit_singleline(&mut self.case.active_chart_title);
+                                        if ui.text_edit_singleline(&mut self.case.active_chart_title).changed() {
+                                            self.mark_case_modified();
+                                        }
                                         if ui.button("Duplicate active chart").clicked() {
                                             duplicate_chart_request = Some(self.case.active_chart_id);
                                             ui.close_menu();
@@ -28477,7 +28534,9 @@ impl eframe::App for App {
                                     }
                                     response.context_menu(|ui| {
                                         ui.label("Rename chart");
-                                        ui.text_edit_singleline(&mut chart.title);
+                                        if ui.text_edit_singleline(&mut chart.title).changed() {
+                                            self.case_dirty_hint = true;
+                                        }
                                         if ui.button("Duplicate chart").clicked() {
                                             duplicate_chart_request = Some(chart.id);
                                             ui.close_menu();
@@ -29133,10 +29192,13 @@ impl eframe::App for App {
                                 .on_hover_text(case_path_tooltip);
                                 if self.data_mode != DataMode::Automation {
                                     ui.label("Description");
-                                    ui.add(
+                                let description_changed = ui.add(
                                         egui::TextEdit::singleline(&mut self.case.description)
                                             .desired_width(260.0),
-                                    );
+                                    ).changed();
+                                if description_changed {
+                                    self.mark_case_modified();
+                                }
                                 }
                             });
                             if self.data_mode != DataMode::Automation {
@@ -29172,7 +29234,8 @@ impl eframe::App for App {
                             }
                             if self.data_mode==DataMode::Automation {
                                 let automation_case_saved =
-                                    self.disk_case_json.is_some() && !self.has_unsaved_changes();
+                                    self.disk_case_json.is_some()
+                                        && !self.has_unsaved_changes_hint();
                                 let run_parameter_overrides = parse_automation_parameter_overrides(
                                     &self.automation_run_parameter_text,
                                 );
@@ -29730,7 +29793,7 @@ impl eframe::App for App {
                                     let unsaved_job_edit = self.has_unsaved_automation_job_edit();
                                     let ready = enabled_job_count > 0
                                         && !unsaved_job_edit
-                                        && !self.has_unsaved_changes()
+                                        && !self.has_unsaved_changes_hint()
                                         && self.automation_worker.is_none()
                                         && self.automation_schedule_worker.is_none()
                                         && Path::new(self.case_path.trim()).is_file();
@@ -71292,6 +71355,24 @@ mod tests {
         let mut app =
             super::App::automation_context(case, "/tmp/community-hierarchy-100k-1m.case.json");
         let rss_after_app_setup_kib = process_rss_kib();
+        let mut exact_dirty_check_max_ns = 0_u128;
+        for _ in 0..3 {
+            let dirty_check_started = Instant::now();
+            assert!(!app.has_unsaved_changes());
+            exact_dirty_check_max_ns =
+                exact_dirty_check_max_ns.max(dirty_check_started.elapsed().as_nanos());
+        }
+        let mut fast_dirty_check_max_ns = 0_u128;
+        for _ in 0..100 {
+            let dirty_check_started = Instant::now();
+            assert!(!app.has_unsaved_changes_hint());
+            fast_dirty_check_max_ns =
+                fast_dirty_check_max_ns.max(dirty_check_started.elapsed().as_nanos());
+        }
+        assert!(
+            fast_dirty_check_max_ns < 16_700_000,
+            "100k/1m fast dirty hint took {fast_dirty_check_max_ns} ns"
+        );
         let context = egui::Context::default();
         let started = Instant::now();
         let peak_rss_before_worker_kib = process_peak_rss_kib();
@@ -71462,6 +71543,7 @@ mod tests {
         let render_viewport = egui::vec2(1_440.0, 900.0);
         let mut render_frame = eframe::Frame::_new_kittest();
         let mut render_time = 0.0;
+        super::clear_app_update_phase_sample();
         let cold_render_started = Instant::now();
         let rendered_topology = render_headless_app_frame_at(
             &render_context,
@@ -71474,6 +71556,7 @@ mod tests {
         let _ =
             render_context.tessellate(rendered_topology.clone(), render_context.pixels_per_point());
         let cold_quotient_frame_ns = cold_render_started.elapsed().as_nanos();
+        let cold_quotient_phases = super::take_app_update_phase_sample().unwrap_or_default();
         let topology_text = collect_headless_texts(&rendered_topology);
         assert!(
             topology_text
@@ -71611,7 +71694,9 @@ mod tests {
         if !cfg!(debug_assertions) {
             assert!(
                 cold_quotient_frame_ns < 16_700_000,
-                "actual 100k/1m cold quotient frame took {cold_quotient_frame_ns} ns"
+                "actual 100k/1m cold quotient frame took {cold_quotient_frame_ns} ns; phases={cold_quotient_phases:?}; exact_dirty_check_max_ms={:.3}; fast_dirty_check_max_us={:.3}",
+                exact_dirty_check_max_ns as f64 / 1_000_000.0,
+                fast_dirty_check_max_ns as f64 / 1_000_000.0
             );
             assert!(
                 warm_quotient_frame_ns < 16_700_000,
@@ -71620,7 +71705,7 @@ mod tests {
         }
         let peak_rss_after_worker_kib = process_peak_rss_kib();
         println!(
-            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} quotient_articulation_entities={} quotient_articulation_communities={} clicked_focus_communities={} clicked_focus_entities={} clicked_boundary_ties={} clicked_boundary_pairs={} clicked_boundary_records={} cold_quotient_frame_ms={:.3} warm_quotient_frame_ms={:.3} elapsed_ms={} rss_after_fixture_kib={:?} rss_after_app_setup_kib={:?} rss_before_worker_kib={:?} rss_during_worker_max_kib={:?} rss_after_analysis_kib={:?} rss_after_focus_kib={:?} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
+            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} quotient_articulation_entities={} quotient_articulation_communities={} clicked_focus_communities={} clicked_focus_entities={} clicked_boundary_ties={} clicked_boundary_pairs={} clicked_boundary_records={} cold_quotient_frame_ms={:.3} cold_quotient_phases={:?} warm_quotient_frame_ms={:.3} exact_dirty_check_max_ms={:.3} fast_dirty_check_max_us={:.3} elapsed_ms={} rss_after_fixture_kib={:?} rss_after_app_setup_kib={:?} rss_before_worker_kib={:?} rss_during_worker_max_kib={:?} rss_after_analysis_kib={:?} rss_after_focus_kib={:?} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
             hierarchy_level_count,
             community_counts,
             quotient_view.nodes.len(),
@@ -71651,7 +71736,10 @@ mod tests {
             focused_detail_view.boundary_distinct_endpoint_pair_count,
             focused_detail_view.boundary_record_count,
             cold_quotient_frame_ns as f64 / 1_000_000.0,
+            cold_quotient_phases,
             warm_quotient_frame_ns as f64 / 1_000_000.0,
+            exact_dirty_check_max_ns as f64 / 1_000_000.0,
+            fast_dirty_check_max_ns as f64 / 1_000.0,
             started.elapsed().as_millis(),
             rss_after_fixture_kib,
             rss_after_app_setup_kib,
