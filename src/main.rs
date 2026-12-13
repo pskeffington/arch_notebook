@@ -67870,11 +67870,58 @@ mod tests {
         );
         let hierarchy_level_count = analysis.hierarchy_levels.len();
         let community_counts: Vec<_> = analysis.hierarchy_levels.iter().map(Vec::len).collect();
+        let coarsest_level = hierarchy_level_count.saturating_sub(1);
+        let quotient_view = super::dense_community_graph_overview(
+            analysis,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+            0.25,
+            egui::Vec2::ZERO,
+            0,
+            coarsest_level,
+        );
+        assert_eq!(
+            quotient_view.topology_community_count,
+            community_counts[coarsest_level]
+        );
+        assert_eq!(
+            quotient_view
+                .nodes
+                .iter()
+                .map(|node| node.entity_count)
+                .sum::<usize>(),
+            ENTITY_COUNT,
+            "the rendered parent quotient accounts for every source entity"
+        );
+        assert_eq!(
+            quotient_view
+                .nodes
+                .iter()
+                .map(|node| node.proxy_count)
+                .sum::<usize>(),
+            analysis.proxies.len(),
+            "proxy entities remain represented after hierarchy compression"
+        );
+        assert!(
+            quotient_view.edges.len() <= super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
+            "the rendered quotient bounds edge work to the visible interaction page"
+        );
         let peak_rss_after_worker_kib = process_peak_rss_kib();
         println!(
-            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} elapsed_ms={} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
+            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} elapsed_ms={} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
             hierarchy_level_count,
             community_counts,
+            quotient_view.nodes.len(),
+            quotient_view.edges.len(),
+            quotient_view
+                .nodes
+                .iter()
+                .map(|node| node.entity_count)
+                .sum::<usize>(),
+            quotient_view
+                .nodes
+                .iter()
+                .map(|node| node.proxy_count)
+                .sum::<usize>(),
             started.elapsed().as_millis(),
             peak_rss_before_worker_kib,
             peak_rss_after_worker_kib,
