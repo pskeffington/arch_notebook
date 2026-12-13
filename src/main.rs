@@ -66220,6 +66220,79 @@ mod tests {
         time += 1.0 / 60.0;
         render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         assert_ne!(app.chart_pan, pan_before_proxy_focus);
+
+        let mut paged_case = app.case.clone();
+        for index in paged_case.entities.len()..=super::DENSE_CHART_ENTITY_LIMIT {
+            let mut entity = layout_entity(&format!("Pager entity {index:04}"), "PERSON", false);
+            entity.id = Uuid::from_u128(index as u128 + 1);
+            paged_case.entities.push(entity);
+        }
+        let mut paged_analysis = community_analysis.as_ref().clone();
+        let mut paged_interactions = Vec::new();
+        'community_pairs: for first in 0..paged_analysis.groups.len() {
+            for second in first + 1..paged_analysis.groups.len() {
+                let ordinal = paged_interactions.len();
+                paged_interactions.push(super::CommunityInteraction {
+                    first_community: first,
+                    second_community: second,
+                    relationship_record_count: 400 - ordinal,
+                    distinct_endpoint_pair_count: ordinal % 13 + 1,
+                    ..Default::default()
+                });
+                if paged_interactions.len() == 300 {
+                    break 'community_pairs;
+                }
+            }
+        }
+        assert_eq!(paged_interactions.len(), 300);
+        paged_interactions.sort_by(super::community_interaction_topology_order);
+        paged_analysis.interactions = paged_interactions;
+        paged_analysis.cross_community_record_count = 300;
+        let mut paged_app =
+            super::App::automation_context(paged_case, "/tmp/headless-community-pager.case.json");
+        paged_app.page = super::WorkspacePage::Chart;
+        paged_app.analysis_pane_width = 240.0;
+        paged_app.selected = None;
+        paged_app.selected_entities.clear();
+        paged_app.community_analysis = Some(std::sync::Arc::new(paged_analysis));
+        app = paged_app;
+        app.community_graph_edge_offset = 0;
+        let first_tie_page = scroll_headless_until_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            "TIES 1–240 / 300",
+            egui::pos2(100.0, 780.0),
+        );
+        assert!(find_headless_text_point(&first_tie_page, "More ties →").is_some());
+        click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &first_tie_page,
+            "More ties →",
+        );
+        assert_eq!(app.community_graph_edge_offset, 240);
+        let last_tie_page = scroll_headless_until_text_at(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            "TIES 241–300 / 300",
+            egui::pos2(100.0, 780.0),
+        );
+        assert!(find_headless_text_point(&last_tie_page, "← Ties").is_some());
+        click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &last_tie_page,
+            "← Ties",
+        );
+        assert_eq!(app.community_graph_edge_offset, 0);
     }
 
     #[test]

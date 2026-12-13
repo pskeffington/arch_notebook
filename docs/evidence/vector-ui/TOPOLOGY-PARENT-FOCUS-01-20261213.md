@@ -66,6 +66,15 @@ Each quotient hierarchy level now caches its standard unweighted vertex core num
 
 Quotient layout, hierarchy edge ranking, and visible edge thickness/opacity now use distinct endpoint-pair counts. Relationship record volume remains separately visible in edge hover text, with forward/reverse/undirected record counts unchanged. This prevents repeated records on one entity pair from visually outweighing ties supported by more distinct entity pairs. `dense_quotient_edge_visual_strength_uses_distinct_pairs_not_record_volume` verifies a one-pair edge repeated 10,000 times renders weaker than an eight-pair edge with two records, and that adding one million repeated records leaves the eight-pair stroke unchanged. The dense topology legend states the mapping explicitly.
 
+## Dense quotient tie paging regression
+
+The Analysis pane UI regression now reuses a 1,001-entity dense-chart fixture with 300 ranked cross-community ties. It scrolls the actual left panel to the topology toolbar, verifies the first page is `1–240 / 300`, activates `More ties →`, verifies `241–300 / 300`, and returns with `← Ties`. This covers the visible paging controls and offset state on a chart that satisfies production topology-mode thresholds; the earlier small fixture was ineligible for the toolbar and correctly did not render it.
+
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked headless_ui_drives_geodesic_and_detected_community_actions -- --nocapture`: PASS (headless UI covers proxy focus plus forward/backward paging of a 300-tie dense topology).
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked`: PASS (241 passed, 0 failed, 21 ignored; 79.84 s).
+- `cargo fmt --all -- --check` and `git diff --check`: PASS.
+- This is UI paging evidence, not a Clinton-corpus import or native GPU/compositor result.
+
 ## Integrated 100k/1m analysis-to-topology render
 
 The opt-in `community_hierarchy_worker_handles_100k_entities_and_1m_links` test sends the actual production community-analysis result through the chart canvas and tessellates the quotient view. In the optimized run, 100,000 entities and 1,000,000 records produced 50,000 base communities, then 8 parent quotient nodes and 4 quotient edges. The displayed parent quotient accounts for all source entities, proxy entities, and articulation entities. The test clicked a painted parent node, waited for the focused-index worker, and rendered `PARENT DETAIL`: the selected parent contained 4,938 base communities / 9,876 entities, and its boundary summary counted 36,394 ties, 43,460 distinct endpoint pairs, and 43,460 source records. No communities outside the selected parent appeared in the detail mapping. Cold frame was 11.263 ms and the maximum over ten warmed frames was 3.928 ms, under the 16.7 ms gate. The analysis-to-render test completed in 7.29 s; measured analysis elapsed time was 5.273 s and peak RSS grew from 1,105,688 to 1,531,296 KiB. This fixture is synthetic and does not establish Clinton-corpus or native GPU/compositor behavior.
