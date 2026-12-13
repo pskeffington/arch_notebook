@@ -6911,11 +6911,17 @@ impl App {
                         "COMMUNITY RESULT DISCARDED · CHART CHANGED WHILE ANALYZING".into();
                     return;
                 }
+                let hierarchy_level_count = result.analysis.hierarchy_levels.len().max(1);
+                let large_chart_initial_zoom =
+                    dense_topology_coarsest_overview_zoom(hierarchy_level_count);
                 self.community_analysis = Some(std::sync::Arc::new(result.analysis));
                 if self.case.entities.len() > DENSE_CHART_GROUP_OVERVIEW_LIMIT
                     && self.chart_focus_group.is_none()
                 {
-                    self.chart_zoom = 1.0;
+                    // A large chart should open its detected graph in the
+                    // coarsest quotient overview. Finer communities remain
+                    // reachable by zooming in or clicking a parent node.
+                    self.chart_zoom = large_chart_initial_zoom;
                     self.chart_pan = egui::Vec2::ZERO;
                     self.sync_active_chart_viewport();
                 }
@@ -40185,6 +40191,18 @@ fn dense_topology_zoom_for_level(level: usize, level_count: usize) -> f32 {
     1.0 - level.min(level_count - 1) as f32 / (level_count - 1) as f32 * 0.75
 }
 
+fn dense_topology_coarsest_overview_zoom(level_count: usize) -> f32 {
+    if level_count <= 1 {
+        return 1.0;
+    }
+    let coarsest = level_count - 1;
+    let coarse_center = dense_topology_zoom_for_level(coarsest, level_count);
+    let finer_center = dense_topology_zoom_for_level(coarsest - 1, level_count);
+    let level_boundary = (coarse_center + finer_center) * 0.5;
+    // Stay just inside the coarsest LOD while using more of the chart canvas.
+    (level_boundary - 0.01).max(coarse_center)
+}
+
 fn dense_topology_zoom_in(zoom: f32, level_count: usize) -> f32 {
     let current_level = dense_topology_hierarchy_level(level_count, zoom);
     if current_level > 0 {
@@ -40238,14 +40256,50 @@ fn dense_community_graph_overview(
     // Within each collision cell, merge only vertices joined by a real
     // quotient tie. Transitive merges therefore represent connected pieces of
     // the local quotient graph, and isolated vertices remain independently
-    // inspectable. Use the precomputed topology shortlist so edge pagination
-    // cannot alter node identity or topology.
+    // inspectable. Vertices containing proxy or articulation entities remain
+    // separate so their broker/cut role is not swallowed by visual coarsening.
+    // Use the precomputed topology shortlist so edge pagination cannot alter
+    // node identity or topology.
+    let protected_hierarchy_vertices: Vec<bool> = (0..topology_community_count)
+        .map(|hierarchy_community| {
+            let singleton = [hierarchy_community];
+            let base_communities = level_groups
+                .map(|groups| groups[hierarchy_community].as_slice())
+                .unwrap_or(&singleton);
+            base_communities.iter().any(|&community_id| {
+                analysis
+                    .proxy_counts_by_community
+                    .get(community_id)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        usize::from(
+                            analysis.groups[community_id]
+                                .iter()
+                                .any(|entity_id| analysis.proxy_entity_ids.contains(entity_id)),
+                        )
+                    })
+                    > 0
+                    || analysis
+                        .articulation_counts_by_community
+                        .get(community_id)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            usize::from(analysis.groups[community_id].iter().any(|entity_id| {
+                                analysis.articulation_points.contains_key(entity_id)
+                            }))
+                        })
+                        > 0
+            })
+        })
+        .collect();
     let mut parent: Vec<usize> = (0..topology_community_count).collect();
     let mut merge_same_cell_neighbors = |first: usize, second: usize| {
         if first >= topology_community_count
             || second >= topology_community_count
             || visible_cells[first].is_none()
             || visible_cells[first] != visible_cells[second]
+            || protected_hierarchy_vertices[first]
+            || protected_hierarchy_vertices[second]
         {
             return;
         }
@@ -57283,7 +57337,7 @@ mod tests {
         AnalysisPacketDisclosure, App, AutomationBatchCheckpoint, AutomationBatchJobSelection,
         AutomationJob, AutomationJobCheckpoint, AutomationParameterOverrides, CaseFile,
         ChartCreationOptionsCache, ChartDocument, ChartEntityOption, ConnectionFact,
-        ConnectionSnapshot, Entity, EntityRepresentation, HashSet, ImportFilterOperator,
+        ConnectionSnapshot, Entity, EntityRepresentation, HashMap, HashSet, ImportFilterOperator,
         ImportTransformOperation, ImportValueTransform, PathAnalysisCriteria, PathAnalysisWorker,
         PathAnalysisWorkerResult, Uuid, analysis_filter_display, analysis_filter_visible_chars,
         apply_import_value_transforms, canonical_connection, compare_snapshots,
@@ -66257,7 +66311,7 @@ mod tests {
                 (45_874, 19_661),
                 (46_529, 20_316),
             ],
-            proxy_counts_by_community: vec![1, 0, 0, 1],
+            proxy_counts_by_community: vec![0, 0, 0, 0],
             interactions: vec![
                 super::CommunityInteraction {
                     first_community: 0,
@@ -66301,7 +66355,7 @@ mod tests {
         );
         assert_eq!(overview.nodes[0].communities.len(), 2);
         assert_eq!(overview.nodes[0].entity_count, 4);
-        assert_eq!(overview.nodes[0].proxy_count, 1);
+        assert_eq!(overview.nodes[0].proxy_count, 0);
         assert_eq!(overview.nodes[0].internal_interaction_count, 1);
         assert_eq!(overview.nodes[0].internal_record_count, 5);
         assert_eq!(overview.nodes[0].internal_distinct_endpoint_pair_count, 5);
@@ -66398,6 +66452,52 @@ mod tests {
     }
 
     #[test]
+    fn dense_screen_compression_preserves_proxy_and_articulation_vertices() {
+        let groups: Vec<_> = (0..3)
+            .map(|index| vec![Uuid::from_u128(index + 1)])
+            .collect();
+        let same_position = (32_768, 32_768);
+        let articulation = Uuid::from_u128(3);
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels: vec![vec![vec![0], vec![1], vec![2]]],
+            hierarchy_neighbors: vec![vec![vec![1], vec![0, 2], vec![1]]],
+            proxy_entity_ids: HashSet::from([articulation]),
+            proxy_counts_by_community: vec![0, 0, 1],
+            articulation_points: HashMap::from([(articulation, 2)]),
+            articulation_counts_by_community: vec![0, 0, 1],
+            quotient_positions: vec![same_position; 3],
+            interactions: vec![
+                super::CommunityInteraction {
+                    first_community: 0,
+                    second_community: 1,
+                    distinct_endpoint_pair_count: 3,
+                    ..Default::default()
+                },
+                super::CommunityInteraction {
+                    first_community: 1,
+                    second_community: 2,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+
+        let overview =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+
+        assert_eq!(overview.nodes.len(), 2);
+        assert_eq!(overview.nodes[0].communities, [0, 1]);
+        assert_eq!(overview.nodes[1].communities, [2]);
+        assert_eq!(overview.nodes[1].proxy_count, 1);
+        assert_eq!(overview.nodes[1].articulation_count, 1);
+        assert_eq!(overview.edges.len(), 1);
+        assert_eq!(overview.edges[0].distinct_endpoint_pair_count, 1);
+    }
+
+    #[test]
     fn dense_screen_compression_maps_base_ties_to_selected_hierarchy_level() {
         let groups: Vec<_> = (0..4)
             .map(|index| vec![Uuid::from_u128(index + 1)])
@@ -66454,6 +66554,15 @@ mod tests {
     #[test]
     fn parent_click_zoom_advances_one_hierarchy_level_at_a_time() {
         for level_count in 2..=8 {
+            let overview_zoom = super::dense_topology_coarsest_overview_zoom(level_count);
+            assert_eq!(
+                super::dense_topology_hierarchy_level(level_count, overview_zoom),
+                level_count - 1,
+                "initial zoom stays at the coarsest available graph level"
+            );
+            assert!(
+                overview_zoom > super::dense_topology_zoom_for_level(level_count - 1, level_count)
+            );
             for current_level in 1..level_count {
                 let current_zoom = super::dense_topology_zoom_for_level(current_level, level_count);
                 assert_eq!(
@@ -68023,6 +68132,16 @@ mod tests {
             "the worker's community-level articulation index accounts for each articulation entity once"
         );
         let coarsest_level = hierarchy_level_count.saturating_sub(1);
+        assert_eq!(
+            app.chart_zoom,
+            super::dense_topology_coarsest_overview_zoom(hierarchy_level_count),
+            "large charts open community detection at a readable coarsest quotient zoom"
+        );
+        assert_eq!(
+            super::dense_topology_hierarchy_level(hierarchy_level_count, app.chart_zoom),
+            coarsest_level,
+            "the initial overview zoom still selects the coarsest quotient level"
+        );
         let quotient_view = super::dense_community_graph_overview(
             analysis,
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
