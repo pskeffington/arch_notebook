@@ -64751,7 +64751,10 @@ mod tests {
         let mut time = 0.0;
         let deadline = Instant::now() + std::time::Duration::from_secs(60);
         let mut max_prepare_frame_ns = 0u128;
+        let mut max_prepare_dense_overview_ns = 0u128;
+        let mut max_prepare_phases = super::AppUpdatePhaseSample::default();
         let shapes = loop {
+            super::clear_app_update_phase_sample();
             let started = Instant::now();
             let shapes = render_headless_app_frame_at(
                 &context,
@@ -64761,7 +64764,13 @@ mod tests {
                 Vec::new(),
                 viewport,
             );
-            max_prepare_frame_ns = max_prepare_frame_ns.max(started.elapsed().as_nanos());
+            let elapsed_ns = started.elapsed().as_nanos();
+            let phases = super::take_app_update_phase_sample().unwrap_or_default();
+            if elapsed_ns > max_prepare_frame_ns {
+                max_prepare_frame_ns = elapsed_ns;
+                max_prepare_dense_overview_ns = phases.chart_dense_overview_ns;
+                max_prepare_phases = phases;
+            }
             let overview_ready = collect_headless_texts(&shapes)
                 .iter()
                 .any(|text| text.starts_with("TOPOLOGY GRAPH ·"));
@@ -64817,6 +64826,8 @@ mod tests {
             stress_interactions;
 
         let mut max_warmed_frame_ns = 0u128;
+        let mut max_warmed_dense_overview_ns = 0u128;
+        let mut max_warmed_phases = super::AppUpdatePhaseSample::default();
         let mut quotient_edge_shapes = 0usize;
         let expected_edge_color =
             super::dense_community_graph_edge_stroke(&super::DenseCommunityGraphEdge {
@@ -64837,6 +64848,7 @@ mod tests {
         }
         for _ in 0..20 {
             time += 1.0 / 60.0;
+            super::clear_app_update_phase_sample();
             let started = Instant::now();
             let shapes = render_headless_app_frame_at(
                 &context,
@@ -64847,7 +64859,13 @@ mod tests {
                 viewport,
             );
             let _ = context.tessellate(shapes.clone(), context.pixels_per_point());
-            max_warmed_frame_ns = max_warmed_frame_ns.max(started.elapsed().as_nanos());
+            let elapsed_ns = started.elapsed().as_nanos();
+            let phases = super::take_app_update_phase_sample().unwrap_or_default();
+            if elapsed_ns > max_warmed_frame_ns {
+                max_warmed_frame_ns = elapsed_ns;
+                max_warmed_dense_overview_ns = phases.chart_dense_overview_ns;
+                max_warmed_phases = phases;
+            }
             quotient_edge_shapes = shapes
                 .iter()
                 .map(|clipped| count_quotient_lines(&clipped.shape, expected_edge_color))
@@ -64885,9 +64903,30 @@ mod tests {
             );
         }
         eprintln!(
-            "DENSE_QUOTIENT_100K entities={ENTITY_COUNT} links=1000000 communities={COMMUNITY_COUNT} visible_nodes={rendered_node_count} visible_edges={visible_quotient_edges} edge_shape_count={quotient_edge_shapes} max_prepare_frame_ms={:.3} max_warmed_frame_ms={:.3}",
+            "DENSE_QUOTIENT_100K entities={ENTITY_COUNT} links=1000000 communities={COMMUNITY_COUNT} visible_nodes={rendered_node_count} visible_edges={visible_quotient_edges} edge_shape_count={quotient_edge_shapes} max_prepare_frame_ms={:.3} prepare_dense_overview_ms={:.3} max_warmed_frame_ms={:.3} warmed_dense_overview_ms={:.3}",
             max_prepare_frame_ns as f64 / 1_000_000.0,
+            max_prepare_dense_overview_ns as f64 / 1_000_000.0,
             max_warmed_frame_ns as f64 / 1_000_000.0,
+            max_warmed_dense_overview_ns as f64 / 1_000_000.0,
+        );
+        eprintln!(
+            "DENSE_QUOTIENT_PHASES cold_chart_prepare_ms={:.3} cold_scene_setup_ms={:.3} cold_canvas_pre_scene_ms={:.3} cold_relationship_paint_ms={:.3} cold_entity_paint_ms={:.3} cold_canvas_render_ms={:.3} cold_canvas_panel_ms={:.3} cold_total_update_ms={:.3} warm_chart_prepare_ms={:.3} warm_scene_setup_ms={:.3} warm_canvas_pre_scene_ms={:.3} warm_relationship_paint_ms={:.3} warm_entity_paint_ms={:.3} warm_canvas_render_ms={:.3} warm_canvas_panel_ms={:.3} warm_total_update_ms={:.3}",
+            max_prepare_phases.chart_prepare_ns as f64 / 1_000_000.0,
+            max_prepare_phases.chart_scene_setup_ns as f64 / 1_000_000.0,
+            max_prepare_phases.chart_canvas_pre_scene_ns as f64 / 1_000_000.0,
+            max_prepare_phases.chart_relationship_paint_ns as f64 / 1_000_000.0,
+            max_prepare_phases.chart_entity_paint_ns as f64 / 1_000_000.0,
+            max_prepare_phases.chart_canvas_render_ns as f64 / 1_000_000.0,
+            max_prepare_phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
+            max_prepare_phases.total_ns as f64 / 1_000_000.0,
+            max_warmed_phases.chart_prepare_ns as f64 / 1_000_000.0,
+            max_warmed_phases.chart_scene_setup_ns as f64 / 1_000_000.0,
+            max_warmed_phases.chart_canvas_pre_scene_ns as f64 / 1_000_000.0,
+            max_warmed_phases.chart_relationship_paint_ns as f64 / 1_000_000.0,
+            max_warmed_phases.chart_entity_paint_ns as f64 / 1_000_000.0,
+            max_warmed_phases.chart_canvas_render_ns as f64 / 1_000_000.0,
+            max_warmed_phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
+            max_warmed_phases.total_ns as f64 / 1_000_000.0,
         );
     }
 

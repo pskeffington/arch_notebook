@@ -40,9 +40,10 @@ This optimization changes focused-view protection, adjacency, and grouping trave
 
 ## 10k-community quotient render stress
 
-- `CARGO_TARGET_DIR=/tmp/arch-notebook-focus-20261213 cargo test --release --locked --offline dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --nocapture`: PASS (1 passed; synthetic 100k entities / 1m links / 10k quotient communities; 56 on-screen nodes, 240 logical visible edges; maximum preparation frame 15.438 ms, maximum warmed render+tessellation frame 3.961 ms; 1.89 s test runtime). The opt-in test enforces a 16.7 ms gate in release mode. Preparation is close to the limit. This fixture measures synthetic quotient rendering, not the Clinton dataset or native GPU/compositor presentation.
-- Earlier runs of the same stress measured 12.202/3.851 ms and debug measured 83.238/38.147 ms; the latter are diagnostic only. Timing varies with host load.
-- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked`: PASS on the edge-encoding change (239 passed, 0 failed, 20 ignored; 81.01 s).
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-focus-20261213 cargo test --release --locked --offline dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --nocapture`: PASS (1 passed; synthetic 100k entities / 1m links / 10k quotient communities; 56 on-screen nodes, 240 logical visible edges; maximum cold frame 12.817 ms, maximum warmed render+tessellation frame 3.388 ms; 1.86 s test runtime). The opt-in test enforces a 16.7 ms gate in release mode. Cold `chart_scene_setup` (including quotient overview preparation) was 2.392 ms; cold `chart_canvas_render` 3.597 ms; total app update 11.175 ms. Warm `chart_scene_setup` was 0.962 ms; total app update 3.169 ms. Timing varies with host load.
+- Earlier release stress runs varied from 12.202 to 15.438 ms cold and 3.388 to 3.961 ms warmed. Debug timing is diagnostic only (latest profiled debug run: 90.727 ms cold, 32.894 ms warmed).
+- This fixture measures synthetic quotient rendering, not the Clinton dataset or native GPU/compositor presentation.
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked`: PASS on the edge-encoding and timing-instrumentation changes (239 passed, 0 failed, 20 ignored; 80.60 s).
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-focus-20261213 cargo build --release --locked --offline`: PASS (optimized app; 2m32s; SHA-256 `07512ec7f6ba1167cc52d3f0ad11d9bc0c16080ed037aa380f785f9e5539fc8e`).
 - `git diff --check`: PASS.
 
