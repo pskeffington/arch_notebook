@@ -63842,6 +63842,7 @@ mod tests {
             ],
             community_by_entity,
             interactions: vec![interaction],
+            articulation_counts_by_community: vec![1, 0],
             quotient_positions: vec![(16_384, 32_768), (49_152, 32_768)],
             ..Default::default()
         }));
@@ -63872,6 +63873,29 @@ mod tests {
                 .iter()
                 .any(|text| text.starts_with("TOPOLOGY GRAPH ·")),
             "dense chart identifies its quotient graph: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("violet rings mark articulation entities")),
+            "the dense topology legend explains the articulation mark"
+        );
+        fn has_articulation_ring(shape: &egui::Shape) -> bool {
+            match shape {
+                egui::Shape::Circle(circle)
+                    if circle.stroke.color == egui::Color32::from_rgb(190, 145, 235) =>
+                {
+                    true
+                }
+                egui::Shape::Vec(children) => children.iter().any(has_articulation_ring),
+                _ => false,
+            }
+        }
+        assert!(
+            shapes
+                .iter()
+                .any(|clipped| has_articulation_ring(&clipped.shape)),
+            "the compressed topology node visibly paints its articulation ring"
         );
         assert!(
             texts
