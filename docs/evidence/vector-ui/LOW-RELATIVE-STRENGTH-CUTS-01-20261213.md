@@ -28,6 +28,7 @@ The regression fixture has two dense triangles with internal edge weight 10 and 
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --nocapture` | **PASS 4/4** — max preparation 15.531, 13.604, 13.176, 14.211 ms; max warmed frame 5.953, 5.270, 5.393, 5.040 ms; 100k entities / 1m links / 10k communities |
 | Post-push repeat: same optimized overview stress command | **PASS 1/1** — 56 visible nodes, 240 edges; maximum preparation 13.414 ms and maximum warmed frame 4.367 ms |
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --nocapture` | **PASS** — 100k/1m, hierarchy counts `[50,000,8]`, focused parent 4,938 communities / 9,876 entities, cold/warm quotient frame 14.761 / 6.032 ms, analysis 9.665 s, peak RSS 1,666,736 KiB (~1.67 GB) |
+| Post-push repeat: same optimized hierarchy worker stress command | **PASS** — analysis 9.012 s, cold/warm quotient frame 13.447 / 3.447 ms, peak RSS 1,677,724 KiB (~1.68 GB); process high-water mark was already 1,105,632 KiB before worker start |
 
 ## Limits and interpretation
 
@@ -36,6 +37,6 @@ This local mean-strength rule is not formal conductance, edge connectivity, or a
 Native GPU rendering and the named August 31 Clinton corpus remain unverified in this environment. PCI enumeration sees a Radeon RX 9060 XT using `amdgpu`, but `/dev/dri` is absent from the execution sandbox; the exact requested PDF was not found in the checked workspace paths. This is branch QA evidence, not release approval.
 
 **Changed paths:** `src/main.rs`, `README.md`, `RELEASING.md`, this evidence note.
-The four-run overview maximum preparation time (15.531 ms) is close to the 16.7 ms frame budget, although all four runs pass. A post-push repeat measured 13.414 ms preparation and 4.367 ms warmed frame. Continue profiling under native rendering and representative input.
+The four-run overview maximum preparation time (15.531 ms) is close to the 16.7 ms frame budget, although all four runs pass. A post-push repeat measured 13.414 ms preparation and 4.367 ms warmed frame. The hierarchy worker repeat passed the 180-second gate, though the 1.68 GB peak is material; because the process was already at 1.11 GB before the worker started, the full peak must not be attributed to analysis alone. Continue profiling memory phases and native rendering on representative input.
 
 **Next action:** commit and push this feature-branch update. Continue with GPU and named-corpus acceptance when their runtime/input are available.
