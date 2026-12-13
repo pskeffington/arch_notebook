@@ -34459,20 +34459,9 @@ impl eframe::App for App {
                                 if response.hover_pos().is_some_and(|pointer| {
                                     pointer.distance_sq(center) <= (radius + 2.0).powi(2)
                                 }) {
-                                    response = response.on_hover_text(format!(
-                                        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} proxy entities · {} entity articulation points · {} quotient articulation communities · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
-                                        node.communities.len(),
-                                        node.entity_count,
-                                        node.distinct_neighbor_node_count,
-                                        node.proxy_count,
-                                        node.articulation_count,
-                                        node.quotient_articulation_count,
-                                        node.internal_interaction_count,
-                                        node.internal_distinct_endpoint_pair_count,
-                                        node.internal_record_count,
-                                        node.internal_directed_record_count,
-                                        node.internal_undirected_record_count,
-                                    ));
+                                    response = response.on_hover_text(
+                                        dense_community_graph_node_hover_text(node),
+                                    );
                                 }
                                 if response.clicked()
                                     && response.interact_pointer_pos().is_some_and(|pointer| {
@@ -40842,6 +40831,8 @@ struct DenseCommunityGraphNode {
     proxy_count: usize,
     articulation_count: usize,
     quotient_articulation_count: usize,
+    /// Minimum and maximum k-core values among represented hierarchy vertices.
+    quotient_core_range: Option<(usize, usize)>,
     internal_interaction_count: usize,
     internal_record_count: usize,
     internal_distinct_endpoint_pair_count: usize,
@@ -41130,6 +41121,34 @@ fn dense_community_graph_node_radius(node: &DenseCommunityGraphNode) -> f32 {
     (3.0 + (node.communities.len() as f32).sqrt() * 0.55
         + (node.distinct_neighbor_node_count as f32).sqrt() * 0.35)
         .clamp(3.0, 9.0)
+}
+
+fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> String {
+    let core_summary = node.quotient_core_range.map_or_else(
+        || "quotient k-core unavailable".to_owned(),
+        |(minimum, maximum)| {
+            if minimum == maximum {
+                format!("quotient k-core {minimum}")
+            } else {
+                format!("quotient k-core {minimum}-{maximum}")
+            }
+        },
+    );
+    format!(
+        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} proxy entities · {} entity articulation points · {} quotient articulation communities · {} · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+        node.communities.len(),
+        node.entity_count,
+        node.distinct_neighbor_node_count,
+        node.proxy_count,
+        node.articulation_count,
+        node.quotient_articulation_count,
+        core_summary,
+        node.internal_interaction_count,
+        node.internal_distinct_endpoint_pair_count,
+        node.internal_record_count,
+        node.internal_directed_record_count,
+        node.internal_undirected_record_count,
+    )
 }
 
 fn dense_community_graph_overview(
@@ -41472,6 +41491,14 @@ fn dense_community_graph_overview_with_focus_render_data(
         let member_count = members.len() as f32;
         for (hierarchy_community, position) in members {
             hierarchy_vertex_to_node[hierarchy_community] = Some(node_id);
+            if let Some(core_number) = core_numbers.get(hierarchy_community).copied() {
+                node.quotient_core_range = Some(
+                    node.quotient_core_range
+                        .map_or((core_number, core_number), |(minimum, maximum)| {
+                            (minimum.min(core_number), maximum.max(core_number))
+                        }),
+                );
+            }
             if quotient_articulation_vertices
                 .is_some_and(|vertices| vertices.contains(&hierarchy_community))
             {
@@ -68881,6 +68908,60 @@ mod tests {
     }
 
     #[test]
+    fn quotient_core_numbers_match_peeling_oracle_for_all_graphs_through_six_vertices() {
+        fn k_core_members(neighbors: &[Vec<usize>], k: usize) -> Vec<bool> {
+            let mut active = vec![true; neighbors.len()];
+            loop {
+                let removed: Vec<_> = (0..neighbors.len())
+                    .filter(|&vertex| {
+                        active[vertex]
+                            && neighbors[vertex]
+                                .iter()
+                                .filter(|&&neighbor| neighbor < neighbors.len() && active[neighbor])
+                                .count()
+                                < k
+                    })
+                    .collect();
+                if removed.is_empty() {
+                    return active;
+                }
+                for vertex in removed {
+                    active[vertex] = false;
+                }
+            }
+        }
+
+        for node_count in 0..=6 {
+            let possible_edges: Vec<_> = (0..node_count)
+                .flat_map(|first| ((first + 1)..node_count).map(move |second| (first, second)))
+                .collect();
+            for edge_mask in 0..(1usize << possible_edges.len()) {
+                let mut neighbors = vec![Vec::new(); node_count];
+                for (edge_index, &(first, second)) in possible_edges.iter().enumerate() {
+                    if edge_mask & (1 << edge_index) != 0 {
+                        neighbors[first].push(second);
+                        neighbors[second].push(first);
+                    }
+                }
+                let mut expected = vec![0; node_count];
+                for k in 1..=node_count {
+                    for (vertex, is_member) in k_core_members(&neighbors, k).into_iter().enumerate()
+                    {
+                        if is_member {
+                            expected[vertex] = k;
+                        }
+                    }
+                }
+                assert_eq!(
+                    super::quotient_graph_core_numbers(&neighbors),
+                    expected,
+                    "k-core mismatch for n={node_count}, edge mask={edge_mask:#x}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn dense_screen_compression_preserves_quotient_bridge_cuts() {
         let groups: Vec<_> = (0..4)
             .map(|index| vec![Uuid::from_u128(index + 1)])
@@ -68932,6 +69013,42 @@ mod tests {
             super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
 
         assert_eq!(overview.nodes.len(), 3);
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .find(|node| node.communities == [0])
+                .and_then(|node| node.quotient_core_range),
+            Some((2, 2)),
+            "the visible dense-core representative exposes its k-core value"
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .find(|node| node.communities == [1, 2])
+                .and_then(|node| node.quotient_core_range),
+            Some((2, 2)),
+            "a compressed node reports the core range of its represented vertices"
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .find(|node| node.communities == [3])
+                .and_then(|node| node.quotient_core_range),
+            Some((1, 1)),
+            "the bridge-attached leaf remains visibly outside the 2-core"
+        );
+        let core_node = overview
+            .nodes
+            .iter()
+            .find(|node| node.communities == [0])
+            .expect("the dense core representative remains visible");
+        assert!(
+            super::dense_community_graph_node_hover_text(core_node).contains("quotient k-core 2"),
+            "analysts can inspect the graph-theoretic core value from the node tooltip"
+        );
         assert_eq!(
             overview
                 .nodes
