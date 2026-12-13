@@ -51,6 +51,15 @@ This optimization changes focused-view protection, adjacency, and grouping trave
 
 Quotient layout, hierarchy edge ranking, and visible edge thickness/opacity now use distinct endpoint-pair counts. Relationship record volume remains separately visible in edge hover text, with forward/reverse/undirected record counts unchanged. This prevents repeated records on one entity pair from visually outweighing ties supported by more distinct entity pairs. `dense_quotient_edge_visual_strength_uses_distinct_pairs_not_record_volume` verifies a one-pair edge repeated 10,000 times renders weaker than an eight-pair edge with two records, and that adding one million repeated records leaves the eight-pair stroke unchanged. The dense topology legend states the mapping explicitly.
 
+## Integrated 100k/1m analysis-to-topology render
+
+The opt-in `community_hierarchy_worker_handles_100k_entities_and_1m_links` test now sends the actual production community-analysis result through the chart canvas and tessellates the resulting quotient view. In the optimized run, 100,000 entities and 1,000,000 records produced 50,000 base communities, then 8 parent quotient nodes and 4 quotient edges. The displayed parent quotient accounts for all source entities, proxy entities, and articulation entities. The production canvas displayed the topology graph and correct LOD; cold frame was 12.069 ms and the maximum over ten warmed frames was 4.296 ms, under the 16.7 ms gate. The analysis-to-render test completed in 7.06 s; measured analysis elapsed time was 5.242 s and peak RSS grew from 1,105,580 to 1,531,020 KiB. This fixture is synthetic and does not establish Clinton-corpus or native GPU/compositor behavior.
+
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-focus-20261213 cargo test --release --locked --offline community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --nocapture`: PASS (1 passed, 7.06 s; cold/warm quotient frames 12.069/4.296 ms).
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked`: PASS with integrated render coverage (239 passed, 0 failed, 20 ignored; 81.66 s).
+- The release executable hash remains `07512ec7f6ba1167cc52d3f0ad11d9bc0c16080ed037aa380f785f9e5539fc8e`; the latest source-only changes extended the test harness, not the production binary.
+- `git diff --check`: PASS.
+
 ## Participation-coefficient integration
 
 Cross-community proxy rows now include the participation coefficient `Pᵢ = 1 − Σₛ(kᵢₛ/kᵢ)²`, where `kᵢₛ` is the number of the entity's distinct neighbors in detected community `s`, and `kᵢ` is its total distinct-neighbor count. Scores are integer-scaled to thousandths for stable storage and rendered to three decimals. Proxies rank by this spread measure first, then number of distinct other communities, distinct neighbors, record volume, and stable entity ID. Parallel/repeated relationship records do not change the score. This captures evenness of neighborhood across communities; it is not shortest-path betweenness, flow, intent, or causal influence. Weighted/directed community partitions and native visualization remain future validation work.

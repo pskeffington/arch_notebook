@@ -69099,9 +69099,66 @@ mod tests {
                 .all(|(community, node)| parent_focus.contains(&community) || node.is_none()),
             "focused large-chart detail excludes every community outside the selected parent"
         );
+        app.page = super::WorkspacePage::Chart;
+        let render_context = egui::Context::default();
+        let render_viewport = egui::vec2(1_440.0, 900.0);
+        let mut render_frame = eframe::Frame::_new_kittest();
+        let mut render_time = 0.0;
+        let cold_render_started = Instant::now();
+        let rendered_topology = render_headless_app_frame_at(
+            &render_context,
+            &mut app,
+            &mut render_frame,
+            render_time,
+            Vec::new(),
+            render_viewport,
+        );
+        let _ =
+            render_context.tessellate(rendered_topology.clone(), render_context.pixels_per_point());
+        let cold_quotient_frame_ns = cold_render_started.elapsed().as_nanos();
+        let topology_text = collect_headless_texts(&rendered_topology);
+        assert!(
+            topology_text
+                .iter()
+                .any(|text| text.starts_with("TOPOLOGY GRAPH ·")),
+            "the actual 100k/1m community analysis reaches the production topology graph"
+        );
+        let graph_lod = topology_text
+            .iter()
+            .find(|text| text.starts_with("GRAPH LOD ·"))
+            .expect("the rendered topology discloses quotient LOD");
+        assert!(graph_lod.contains(&format!(
+            "{} topology groups",
+            community_counts[coarsest_level]
+        )));
+        let mut warm_quotient_frame_ns = 0u128;
+        for _ in 0..10 {
+            render_time += 1.0 / 60.0;
+            let frame_started = Instant::now();
+            let shapes = render_headless_app_frame_at(
+                &render_context,
+                &mut app,
+                &mut render_frame,
+                render_time,
+                Vec::new(),
+                render_viewport,
+            );
+            let _ = render_context.tessellate(shapes, render_context.pixels_per_point());
+            warm_quotient_frame_ns = warm_quotient_frame_ns.max(frame_started.elapsed().as_nanos());
+        }
+        if !cfg!(debug_assertions) {
+            assert!(
+                cold_quotient_frame_ns < 16_700_000,
+                "actual 100k/1m cold quotient frame took {cold_quotient_frame_ns} ns"
+            );
+            assert!(
+                warm_quotient_frame_ns < 16_700_000,
+                "actual 100k/1m warmed quotient frame took {warm_quotient_frame_ns} ns"
+            );
+        }
         let peak_rss_after_worker_kib = process_peak_rss_kib();
         println!(
-            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} quotient_articulation_entities={} elapsed_ms={} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
+            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} quotient_articulation_entities={} cold_quotient_frame_ms={:.3} warm_quotient_frame_ms={:.3} elapsed_ms={} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
             hierarchy_level_count,
             community_counts,
             quotient_view.nodes.len(),
@@ -69121,6 +69178,8 @@ mod tests {
                 .iter()
                 .map(|node| node.articulation_count)
                 .sum::<usize>(),
+            cold_quotient_frame_ns as f64 / 1_000_000.0,
+            warm_quotient_frame_ns as f64 / 1_000_000.0,
             started.elapsed().as_millis(),
             peak_rss_before_worker_kib,
             peak_rss_after_worker_kib,
