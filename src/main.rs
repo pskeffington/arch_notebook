@@ -73,7 +73,10 @@ struct AppUpdatePhaseSample {
     chart_prepare_ns: u128,
     chart_scene_setup_ns: u128,
     chart_dense_overview_ns: u128,
+    chart_canvas_pre_scene_ns: u128,
     chart_canvas_render_ns: u128,
+    chart_canvas_post_entity_ns: u128,
+    chart_canvas_post_navigator_ns: u128,
     chart_canvas_panel_ns: u128,
     chart_most_connected_ns: u128,
     chart_most_connected_rank_request_ns: u128,
@@ -1185,6 +1188,7 @@ struct PathEntityCandidateCache {
 struct ThemeLineEventCache {
     chart_id: Uuid,
     graph_revision: u64,
+    theme_line_entity_indices: Arc<Vec<usize>>,
     events_by_theme: Arc<HashMap<Uuid, Vec<Uuid>>>,
 }
 
@@ -3708,6 +3712,7 @@ struct App {
     chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Arc<Vec<usize>>)>,
     chart_entity_order_snapshot: Option<ChartEntityOrderSnapshot>,
     chart_entity_order_worker: Option<ChartEntityOrderWorker>,
+    chart_coordinate_cache: Option<(Uuid, ChartCoordinateMap)>,
     chart_entity_position_cache: Option<ChartEntityPositionCache>,
     chart_entity_position_worker: Option<ChartEntityPositionWorker>,
     dense_entity_overview_worker: Option<DenseEntityOverviewWorker>,
@@ -4491,6 +4496,7 @@ impl Default for App {
             chart_entity_order_cache: None,
             chart_entity_order_snapshot: None,
             chart_entity_order_worker: None,
+            chart_coordinate_cache: None,
             chart_entity_position_cache: None,
             chart_entity_position_worker: None,
             dense_entity_overview_worker: None,
@@ -7723,6 +7729,7 @@ impl App {
     }
 
     fn invalidate_chart_entity_position_cache(&mut self) {
+        self.chart_coordinate_cache = None;
         self.chart_entity_position_cache = None;
         if let Some(worker) = self.chart_entity_position_worker.take() {
             worker.cancel.store(true, Ordering::Release);
@@ -7730,6 +7737,20 @@ impl App {
         if let Some(worker) = self.dense_entity_overview_worker.take() {
             worker.cancel.store(true, Ordering::Release);
         }
+    }
+
+    fn cached_chart_coordinate_map(&mut self) -> ChartCoordinateMap {
+        let chart_id = self.case.active_chart_id;
+        if let Some((_, coordinates)) = self
+            .chart_coordinate_cache
+            .as_ref()
+            .filter(|(cached_chart_id, _)| *cached_chart_id == chart_id)
+        {
+            return *coordinates;
+        }
+        let coordinates = ChartCoordinateMap::for_case(&self.case);
+        self.chart_coordinate_cache = Some((chart_id, coordinates));
+        coordinates
     }
 
     fn invalidate_network_groups(&mut self) {
@@ -7880,25 +7901,46 @@ impl App {
         buckets
     }
 
+    #[cfg(test)]
     fn cached_theme_line_events(&mut self) -> Arc<HashMap<Uuid, Vec<Uuid>>> {
+        self.cached_theme_line_render_data().1
+    }
+
+    fn cached_theme_line_render_data(
+        &mut self,
+    ) -> (Arc<Vec<usize>>, Arc<HashMap<Uuid, Vec<Uuid>>>) {
         let chart_id = self.case.active_chart_id;
         let graph_revision = self.most_connected_graph_revision;
         if let Some(cache) = self.theme_line_event_cache.as_ref()
             && cache.chart_id == chart_id
             && cache.graph_revision == graph_revision
         {
-            return Arc::clone(&cache.events_by_theme);
+            return (
+                Arc::clone(&cache.theme_line_entity_indices),
+                Arc::clone(&cache.events_by_theme),
+            );
         }
 
         let (_, events_by_theme) =
             theme_line_event_assignments(&self.case.entities, &self.case.links);
+        let theme_line_entity_indices = Arc::new(
+            self.case
+                .entities
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entity)| {
+                    (entity.representation == EntityRepresentation::ThemeLine).then_some(index)
+                })
+                .collect(),
+        );
         let events_by_theme = Arc::new(events_by_theme);
         self.theme_line_event_cache = Some(ThemeLineEventCache {
             chart_id,
             graph_revision,
+            theme_line_entity_indices: Arc::clone(&theme_line_entity_indices),
             events_by_theme: Arc::clone(&events_by_theme),
         });
-        events_by_theme
+        (theme_line_entity_indices, events_by_theme)
     }
 
     fn cached_focused_route_indices(
@@ -10039,6 +10081,7 @@ impl App {
             chart_entity_order_cache: None,
             chart_entity_order_snapshot: None,
             chart_entity_order_worker: None,
+            chart_coordinate_cache: None,
             chart_entity_position_cache: None,
             chart_entity_position_worker: None,
             dense_entity_overview_worker: None,
@@ -32476,7 +32519,7 @@ impl eframe::App for App {
                                 identity: true,
                             }
                         } else {
-                            ChartCoordinateMap::for_case(&self.case)
+                            self.cached_chart_coordinate_map()
                         };
                         if response.hovered() {
                             let scroll=ctx.input(|input|input.smooth_scroll_delta.y);
@@ -32495,6 +32538,8 @@ impl eframe::App for App {
                         {
                             coordinates = ChartCoordinateMap::from_entity_positions(&self.case);
                             self.case.chart_coordinate_bounds = Some(coordinates.bounds());
+                            self.chart_coordinate_cache =
+                                Some((self.case.active_chart_id, coordinates));
                             if let Some((zoom, pan)) = chart_fit_transform_with_coordinates(&self.case, &entity_ids, rect, coordinates)
                             {
                                 self.chart_zoom = zoom;
@@ -32729,11 +32774,12 @@ impl eframe::App for App {
                                 }
                             }
                         }
-                        let theme_line_event_frames = if topology_source_bypass {
-                            Arc::new(HashMap::new())
-                        } else {
-                            self.cached_theme_line_events()
-                        };
+                        let (theme_line_entity_indices, theme_line_event_frames) =
+                            if topology_source_bypass {
+                                (Arc::new(Vec::new()), Arc::new(HashMap::new()))
+                            } else {
+                                self.cached_theme_line_render_data()
+                            };
                         record_chart_diagnostic(
                             "chart_prepare",
                             chart_prepare_started.elapsed(),
@@ -32748,19 +32794,10 @@ impl eframe::App for App {
                         }
                         #[cfg(test)]
                         let chart_scene_setup_started = Instant::now();
-                        for theme_line in self
-                            .case
-                            .entities
-                            .iter()
-                            .take(if topology_source_bypass {
-                                0
-                            } else {
-                                usize::MAX
-                            })
-                            .filter(|entity| {
-                                entity.representation == EntityRepresentation::ThemeLine
-                            })
-                        {
+                        for theme_line_index in theme_line_entity_indices.iter().copied() {
+                            let Some(theme_line) = self.case.entities.get(theme_line_index) else {
+                                continue;
+                            };
                             let c = center(theme_line);
                             let y = c.y + 12.0 * chart_zoom;
                             let start_x = c.x + 67.0 * chart_zoom;
@@ -33021,6 +33058,10 @@ impl eframe::App for App {
                                 chart_dense_overview_started.elapsed().as_nanos();
                             measured_phases.chart_scene_setup_ns =
                                 chart_scene_setup_started.elapsed().as_nanos();
+                            measured_phases.chart_canvas_pre_scene_ns =
+                                chart_scene_setup_started
+                                    .duration_since(chart_canvas_render_started)
+                                    .as_nanos();
                         }
                         let mut link_label_geometry = Vec::with_capacity(if dense_chart_detail_mode {
                             self.case.links.len()
@@ -33811,6 +33852,8 @@ impl eframe::App for App {
                             measured_phases.chart_entity_paint_ns =
                                 chart_entity_paint_started.elapsed().as_nanos();
                         }
+                        #[cfg(test)]
+                        let chart_canvas_post_entity_started = Instant::now();
                         for label in &self.case.labels {
                             let base = egui::pos2(
                                 rect.left() + label.x * rect.width(),
@@ -34002,6 +34045,13 @@ impl eframe::App for App {
                             muted,
                         );
                         let navigator_started = Instant::now();
+                        #[cfg(test)]
+                        {
+                            measured_phases.chart_canvas_post_entity_ns =
+                                navigator_started
+                                    .duration_since(chart_canvas_post_entity_started)
+                                    .as_nanos();
+                        }
                         let map_point = |entity: &Entity| chart_navigator_map_point(entity, navigator_map, coordinates);
                         if let Some(overview) = navigator_graph_overview.as_ref() {
                             for edge in &overview.edges {
@@ -34140,6 +34190,8 @@ impl eframe::App for App {
                             measured_phases.chart_navigator_ns =
                                 navigator_started.elapsed().as_nanos();
                         }
+                        #[cfg(test)]
+                        let chart_canvas_post_navigator_started = Instant::now();
                         if response.clicked()
                             && let Some(pos) = response.interact_pointer_pos()
                         {
@@ -34797,6 +34849,8 @@ impl eframe::App for App {
                         {
                             measured_phases.chart_canvas_render_ns =
                                 chart_canvas_render_started.elapsed().as_nanos();
+                            measured_phases.chart_canvas_post_navigator_ns =
+                                chart_canvas_post_navigator_started.elapsed().as_nanos();
                         }
                     });
                     let divider = ui
@@ -39974,7 +40028,7 @@ const DENSE_CHART_RELATIONSHIP_LIMIT: usize = 2_000;
 const DENSE_CHART_ENTITY_LIMIT: usize = 1_000;
 const DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD: usize = 10_000;
 const DENSE_CHART_SNAPSHOT_BATCH_SIZE: usize = 8_192;
-const DENSE_CHART_RANKING_SNAPSHOT_BATCH_SIZE: usize = 32_768;
+const DENSE_CHART_RANKING_SNAPSHOT_BATCH_SIZE: usize = 8_192;
 const CHART_RELATIONSHIP_TYPE_BATCH_SIZE: usize = 4_096;
 const CHART_CREATION_OPTIONS_BATCH_SIZE: usize = 2_048;
 const TOPOLOGY_SNAPSHOT_BATCH_SIZE: usize = 32_768;
@@ -63059,6 +63113,7 @@ mod tests {
         let mut max_scan_frame_index = 0usize;
         let mut largest_scan_only_frame_ms = 0.0_f64;
         let mut max_scan_app_phases = serde_json::Value::Null;
+        let mut max_scan_phase_peaks = super::AppUpdatePhaseSample::default();
         let mut saw_preparing_indicator = false;
         while app.chart_relationship_type_cache.is_none() && std::time::Instant::now() < deadline {
             time += 1.0 / 60.0;
@@ -63070,6 +63125,27 @@ mod tests {
             let tessellation_ms = tessellate_headless_shapes(&context, &scan_shapes);
             let frame_ms = update_ms + tessellation_ms;
             let app_phases = super::take_app_update_phase_sample().unwrap_or_default();
+            max_scan_phase_peaks.relationship_type_batch_ns = max_scan_phase_peaks
+                .relationship_type_batch_ns
+                .max(app_phases.relationship_type_batch_ns);
+            max_scan_phase_peaks.chart_scene_setup_ns = max_scan_phase_peaks
+                .chart_scene_setup_ns
+                .max(app_phases.chart_scene_setup_ns);
+            max_scan_phase_peaks.chart_canvas_pre_scene_ns = max_scan_phase_peaks
+                .chart_canvas_pre_scene_ns
+                .max(app_phases.chart_canvas_pre_scene_ns);
+            max_scan_phase_peaks.chart_canvas_panel_ns = max_scan_phase_peaks
+                .chart_canvas_panel_ns
+                .max(app_phases.chart_canvas_panel_ns);
+            max_scan_phase_peaks.chart_most_connected_rank_request_ns = max_scan_phase_peaks
+                .chart_most_connected_rank_request_ns
+                .max(app_phases.chart_most_connected_rank_request_ns);
+            max_scan_phase_peaks.chart_most_connected_relationship_filter_ns = max_scan_phase_peaks
+                .chart_most_connected_relationship_filter_ns
+                .max(app_phases.chart_most_connected_relationship_filter_ns);
+            max_scan_phase_peaks.background_worker_poll_ns = max_scan_phase_peaks
+                .background_worker_poll_ns
+                .max(app_phases.background_worker_poll_ns);
             max_scan_frame_ms = max_scan_frame_ms.max(frame_ms);
             max_scan_update_ms = max_scan_update_ms.max(update_ms);
             max_scan_tessellation_ms = max_scan_tessellation_ms.max(tessellation_ms);
@@ -63089,7 +63165,10 @@ mod tests {
                     "chart_prepare_ms": app_phases.chart_prepare_ns as f64 / 1_000_000.0,
                     "chart_scene_setup_ms": app_phases.chart_scene_setup_ns as f64 / 1_000_000.0,
                     "chart_dense_overview_ms": app_phases.chart_dense_overview_ns as f64 / 1_000_000.0,
+                    "chart_canvas_pre_scene_ms": app_phases.chart_canvas_pre_scene_ns as f64 / 1_000_000.0,
                     "chart_canvas_render_ms": app_phases.chart_canvas_render_ns as f64 / 1_000_000.0,
+                    "chart_canvas_post_entity_ms": app_phases.chart_canvas_post_entity_ns as f64 / 1_000_000.0,
+                    "chart_canvas_post_navigator_ms": app_phases.chart_canvas_post_navigator_ns as f64 / 1_000_000.0,
                     "chart_state_snapshot_ms": app_phases.chart_state_snapshot_ns as f64 / 1_000_000.0,
                     "chart_tab_toolbar_ms": app_phases.chart_tab_toolbar_ns as f64 / 1_000_000.0,
                     "chart_left_panel_ms": app_phases.chart_left_panel_ns as f64 / 1_000_000.0,
@@ -63135,6 +63214,15 @@ mod tests {
                 "max_scan_tessellation_ms": max_scan_tessellation_ms,
                 "max_scan_frame_index": max_scan_frame_index,
                 "max_scan_app_phases": max_scan_app_phases,
+                "max_scan_phase_peaks": {
+                    "relationship_type_batch_ms": max_scan_phase_peaks.relationship_type_batch_ns as f64 / 1_000_000.0,
+                    "chart_scene_setup_ms": max_scan_phase_peaks.chart_scene_setup_ns as f64 / 1_000_000.0,
+                    "chart_canvas_pre_scene_ms": max_scan_phase_peaks.chart_canvas_pre_scene_ns as f64 / 1_000_000.0,
+                    "chart_canvas_panel_ms": max_scan_phase_peaks.chart_canvas_panel_ns as f64 / 1_000_000.0,
+                    "most_connected_rank_request_ms": max_scan_phase_peaks.chart_most_connected_rank_request_ns as f64 / 1_000_000.0,
+                    "most_connected_relationship_filter_ms": max_scan_phase_peaks.chart_most_connected_relationship_filter_ns as f64 / 1_000_000.0,
+                    "background_worker_poll_ms": max_scan_phase_peaks.background_worker_poll_ns as f64 / 1_000_000.0
+                },
                 "preparing_indicator_seen": saw_preparing_indicator,
                 "frame_budget_ms": 16.667,
                 "result": if max_scan_frame_ms <= 16.667 { "PASS" } else { "FAIL" }
@@ -63277,15 +63365,24 @@ mod tests {
         case.links = vec![link];
 
         let mut app = App::automation_context(case, "/tmp/theme-line-event-cache.case.json");
+        let initial_indices = app.cached_theme_line_render_data().0;
         let initial = app.cached_theme_line_events();
+        let repeated_indices = app.cached_theme_line_render_data().0;
         let repeated = app.cached_theme_line_events();
         assert!(std::sync::Arc::ptr_eq(&initial, &repeated));
+        assert!(std::sync::Arc::ptr_eq(&initial_indices, &repeated_indices));
+        assert_eq!(initial_indices.as_slice(), &[0]);
         assert_eq!(initial.get(&theme_id).unwrap(), &vec![event_id]);
 
         app.case.links[0].from = other_id;
         app.invalidate_network_groups();
+        let refreshed_indices = app.cached_theme_line_render_data().0;
         let refreshed = app.cached_theme_line_events();
         assert!(!std::sync::Arc::ptr_eq(&initial, &refreshed));
+        assert!(!std::sync::Arc::ptr_eq(
+            &initial_indices,
+            &refreshed_indices
+        ));
         assert!(!refreshed.contains_key(&theme_id));
 
         app.case.active_chart_id = Uuid::new_v4();
@@ -75190,6 +75287,30 @@ mod tests {
                 .screen_to_normalized(egui::pos2(5.0, 10.0))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn chart_coordinate_map_cache_reuses_and_invalidates_with_positions() {
+        let mut case = super::demo_case();
+        case.chart_coordinate_bounds = None;
+        let mut app = super::App::automation_context(case, "/tmp/chart-coordinate-cache.case.json");
+
+        let original = app.cached_chart_coordinate_map();
+        assert!(app.cached_chart_coordinate_map() == original);
+        assert!(app.chart_coordinate_cache.is_some());
+        assert!(
+            app.case.chart_coordinate_bounds.is_none(),
+            "derived cache must not dirty or rewrite the persisted case"
+        );
+
+        app.case.entities[0].x = original.min.x - 100.0;
+        app.invalidate_chart_entity_position_cache();
+        let updated = app.cached_chart_coordinate_map();
+        assert!(
+            updated != original,
+            "position invalidation recomputes bounds"
+        );
+        assert!(updated.min.x < original.min.x);
     }
 
     #[test]
