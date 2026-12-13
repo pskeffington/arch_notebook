@@ -1011,6 +1011,7 @@ struct CommunityAnalysis {
     interactions: Vec<CommunityInteraction>,
     cross_community_record_count: usize,
     proxies: Vec<CommunityProxy>,
+    betweenness_source_count: usize,
     proxy_entity_ids: HashSet<Uuid>,
     proxy_counts_by_community: Vec<usize>,
     articulation_points: HashMap<Uuid, usize>,
@@ -1030,6 +1031,10 @@ struct CommunityProxy {
     /// Participation coefficient × 1000, computed from distinct neighbors
     /// across all detected communities (including the entity's own group).
     participation_coefficient_milli: u16,
+    /// Normalized undirected betweenness × 1e9 on distinct endpoint pairs.
+    /// Exact for graphs up to 64 vertices; otherwise a deterministic
+    /// UUID-spaced 64-source Brandes estimate.
+    betweenness_nano: u32,
     relationship_record_count: usize,
 }
 
@@ -1057,6 +1062,125 @@ where
         / total_pairs;
     let coefficient_milli = 1000_u128.saturating_sub(rounded_concentration);
     coefficient_milli.min(1000) as u16
+}
+
+const BETWEENNESS_SOURCE_LIMIT: usize = 64;
+const BETWEENNESS_NANO_SCALE: f64 = 1_000_000_000.0;
+
+/// Compute normalized undirected vertex betweenness on a simple graph.
+/// All-source Brandes is exact for up to 64 vertices; larger inputs use 64
+/// deterministic, evenly spaced pivot sources. Scores are scaled to 1e9.
+fn approximate_undirected_betweenness_nano(neighbors: &[Vec<usize>]) -> (Vec<u32>, usize) {
+    let node_count = neighbors.len();
+    if node_count < 3 {
+        return (vec![0; node_count], node_count);
+    }
+    let source_count = node_count.min(BETWEENNESS_SOURCE_LIMIT);
+    let mut centrality = vec![0.0f64; node_count];
+    let mut predecessors = vec![Vec::<usize>::new(); node_count];
+    let mut distance = vec![usize::MAX; node_count];
+    let mut log_path_count = vec![f64::NEG_INFINITY; node_count];
+    let mut dependency = vec![0.0f64; node_count];
+    let mut queue = Vec::with_capacity(node_count);
+    let mut stack = Vec::with_capacity(node_count);
+
+    for sample in 0..source_count {
+        let source = sample * node_count / source_count;
+        for prior in &mut predecessors {
+            prior.clear();
+        }
+        distance.fill(usize::MAX);
+        log_path_count.fill(f64::NEG_INFINITY);
+        dependency.fill(0.0);
+        queue.clear();
+        stack.clear();
+        distance[source] = 0;
+        log_path_count[source] = 0.0;
+        queue.push(source);
+
+        let mut queue_head = 0;
+        while queue_head < queue.len() {
+            let vertex = queue[queue_head];
+            queue_head += 1;
+            stack.push(vertex);
+            let next_distance = distance[vertex] + 1;
+            for &neighbor in &neighbors[vertex] {
+                if neighbor >= node_count || neighbor == vertex {
+                    continue;
+                }
+                if distance[neighbor] == usize::MAX {
+                    distance[neighbor] = next_distance;
+                    queue.push(neighbor);
+                }
+                if distance[neighbor] == next_distance {
+                    predecessors[neighbor].push(vertex);
+                    let prior_log_count = log_path_count[neighbor];
+                    let source_log_count = log_path_count[vertex];
+                    if prior_log_count == f64::NEG_INFINITY {
+                        log_path_count[neighbor] = source_log_count;
+                    } else {
+                        let maximum = prior_log_count.max(source_log_count);
+                        log_path_count[neighbor] = maximum
+                            + ((prior_log_count - maximum).exp()
+                                + (source_log_count - maximum).exp())
+                            .ln();
+                    }
+                }
+            }
+        }
+
+        while let Some(vertex) = stack.pop() {
+            for &predecessor in &predecessors[vertex] {
+                let path_share = (log_path_count[predecessor] - log_path_count[vertex]).exp();
+                dependency[predecessor] += path_share * (1.0 + dependency[vertex]);
+            }
+            if vertex != source {
+                centrality[vertex] += dependency[vertex];
+            }
+        }
+    }
+
+    // Brandes dependency sums count each undirected pair from both source
+    // directions. This factor both halves that sum and estimates all sources
+    // from the deterministic sample before standard [0, 1] normalization.
+    let normalization = node_count as f64
+        / (source_count as f64 * (node_count - 1) as f64 * (node_count - 2) as f64);
+    let scores = centrality
+        .into_iter()
+        .map(|sum| {
+            (sum * normalization * BETWEENNESS_NANO_SCALE)
+                .round()
+                .clamp(0.0, BETWEENNESS_NANO_SCALE) as u32
+        })
+        .collect();
+    (scores, source_count)
+}
+
+fn community_proxy_order(first: &CommunityProxy, second: &CommunityProxy) -> std::cmp::Ordering {
+    second
+        .betweenness_nano
+        .cmp(&first.betweenness_nano)
+        .then_with(|| {
+            second
+                .participation_coefficient_milli
+                .cmp(&first.participation_coefficient_milli)
+        })
+        .then_with(|| {
+            second
+                .distinct_community_contacts
+                .cmp(&first.distinct_community_contacts)
+        })
+        .then_with(|| {
+            second
+                .distinct_neighbor_entities
+                .cmp(&first.distinct_neighbor_entities)
+        })
+        .then_with(|| {
+            second
+                .relationship_record_count
+                .cmp(&first.relationship_record_count)
+        })
+        .then_with(|| first.entity_id.cmp(&second.entity_id))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -21764,6 +21888,30 @@ fn detected_community_analysis_snapshot(
     // duplicate records for one entity pair must not outrank a tie supported
     // by more distinct entity pairs.
     interactions.sort_by(community_interaction_topology_order);
+    let mut ordered_entity_ids: Vec<_> = community_by_entity.keys().copied().collect();
+    ordered_entity_ids.sort_unstable();
+    let entity_index: HashMap<Uuid, usize> = ordered_entity_ids
+        .iter()
+        .enumerate()
+        .map(|(index, entity_id)| (*entity_id, index))
+        .collect();
+    let mut entity_neighbors = vec![Vec::new(); ordered_entity_ids.len()];
+    for (&entity_id, neighbors) in &neighbors_by_entity {
+        let Some(&index) = entity_index.get(&entity_id) else {
+            continue;
+        };
+        entity_neighbors[index].extend(
+            neighbors
+                .iter()
+                .filter_map(|neighbor| entity_index.get(neighbor).copied()),
+        );
+    }
+    for neighbors in &mut entity_neighbors {
+        neighbors.sort_unstable();
+        neighbors.dedup();
+    }
+    let (betweenness_by_entity, betweenness_source_count) =
+        approximate_undirected_betweenness_nano(&entity_neighbors);
     let mut proxies: Vec<CommunityProxy> = communities_by_entity
         .into_iter()
         .filter_map(|(entity_id, communities)| {
@@ -21781,31 +21929,16 @@ fn detected_community_analysis_snapshot(
                 participation_coefficient_milli: participation_coefficient_milli(
                     neighbor_communities,
                 ),
+                betweenness_nano: entity_index
+                    .get(&entity_id)
+                    .and_then(|index| betweenness_by_entity.get(*index))
+                    .copied()
+                    .unwrap_or(0),
                 relationship_record_count: records_by_entity.get(&entity_id).copied().unwrap_or(0),
             })
         })
         .collect();
-    proxies.sort_by(|first, second| {
-        second
-            .participation_coefficient_milli
-            .cmp(&first.participation_coefficient_milli)
-            .then_with(|| {
-                second
-                    .distinct_community_contacts
-                    .cmp(&first.distinct_community_contacts)
-            })
-            .then_with(|| {
-                second
-                    .distinct_neighbor_entities
-                    .cmp(&first.distinct_neighbor_entities)
-            })
-            .then_with(|| {
-                second
-                    .relationship_record_count
-                    .cmp(&first.relationship_record_count)
-            })
-            .then_with(|| first.entity_id.cmp(&second.entity_id))
-    });
+    proxies.sort_by(community_proxy_order);
     let proxy_entity_ids: HashSet<_> = proxies.iter().map(|proxy| proxy.entity_id).collect();
     let proxy_counts_by_community = groups
         .iter()
@@ -21889,6 +22022,7 @@ fn detected_community_analysis_snapshot(
         interactions,
         cross_community_record_count,
         proxies,
+        betweenness_source_count,
         proxy_entity_ids,
         proxy_counts_by_community,
         articulation_points,
@@ -22402,11 +22536,18 @@ fn analysis_packet_community_summary(
         }
     }
 
-    output.push_str(
-        "\n### Cross-community proxies\n\nRanks entities that directly contact at least two other detected communities by participation coefficient, distinct other communities, distinct neighboring entities, then all incident relationship records (including records within their own community). The participation coefficient is 1 − Σ(kᵢₛ/kᵢ)², where kᵢₛ counts distinct neighbors in community s and kᵢ is the entity's total distinct-neighbor count. It measures how evenly an entity's distinct neighbors span detected communities, not betweenness or causal influence.\n\n| Rank | Entity | Participation coefficient | Distinct other communities | Distinct neighboring entities | All incident relationship records |\n| ---: | --- | ---: | ---: | ---: | ---: |\n",
-    );
+    let entity_count = analysis.community_by_entity.len();
+    let betweenness_method = if analysis.betweenness_source_count == entity_count {
+        "exact all-source Brandes"
+    } else {
+        "deterministic 64-source Brandes estimate"
+    };
+    output.push_str(&format!(
+        "\n### Cross-community proxies\n\nRanks entities that directly contact at least two other detected communities by normalized undirected betweenness on distinct endpoint pairs, then participation coefficient, distinct other communities, distinct neighboring entities, and all incident relationship records (including records within their own community). Betweenness uses {betweenness_method} ({}/{entity_count} entity sources). Direction, dates, and record multiplicity are ignored for this measure. Participation is 1 − Σ(kᵢₛ/kᵢ)², where kᵢₛ counts distinct neighbors in community s and kᵢ is the entity's total distinct-neighbor count. Both are structural summaries, not causal influence.\n\n| Rank | Entity | Normalized betweenness | Participation coefficient | Distinct other communities | Distinct neighboring entities | All incident relationship records |\n| ---: | --- | ---: | ---: | ---: | ---: | ---: |\n",
+        analysis.betweenness_source_count,
+    ));
     if analysis.proxies.is_empty() {
-        output.push_str("| — | None | 0.000 | 0 | 0 | 0 |\n");
+        output.push_str("| — | None | 0.000000 | 0.000 | 0 | 0 | 0 |\n");
     } else {
         for (index, proxy) in analysis.proxies.iter().enumerate() {
             let label = entity_labels
@@ -22414,9 +22555,10 @@ fn analysis_packet_community_summary(
                 .map(|label| escape_markdown_table_cell(label))
                 .unwrap_or_else(|| "Unknown entity".to_owned());
             output.push_str(&format!(
-                "| {} | {} | {:.3} | {} | {} | {} |\n",
+                "| {} | {} | {:.6} | {:.3} | {} | {} | {} |\n",
                 index + 1,
                 label,
+                f64::from(proxy.betweenness_nano) / BETWEENNESS_NANO_SCALE,
                 f64::from(proxy.participation_coefficient_milli) / 1000.0,
                 proxy.distinct_community_contacts,
                 proxy.distinct_neighbor_entities,
@@ -37266,9 +37408,18 @@ impl eframe::App for App {
                                 }
                             }
                             ui.label(egui::RichText::new("CROSS-COMMUNITY PROXIES").size(9.0).strong().color(cyan));
-                            ui.label(egui::RichText::new(
-                                "Ranked by the participation coefficient (neighbor spread across communities), then community count. Scores use distinct neighboring entities, so repeated records do not inflate them.",
-                            ).small().color(muted));
+                            let proxy_betweenness_method = if analysis.betweenness_source_count
+                                == analysis.community_by_entity.len()
+                            {
+                                "exact all-source normalized betweenness"
+                            } else {
+                                "sampled normalized betweenness"
+                            };
+                            ui.label(egui::RichText::new(format!(
+                                "Ranked by {proxy_betweenness_method} ({}/{} sources), then participation coefficient. Uses distinct undirected endpoint pairs; repeated records do not inflate scores.",
+                                analysis.betweenness_source_count,
+                                analysis.community_by_entity.len(),
+                            )).small().color(muted));
                             if analysis.proxies.is_empty() {
                                 ui.label(egui::RichText::new("No entity contacts more than one detected community.").small().color(muted));
                             } else {
@@ -37288,12 +37439,15 @@ impl eframe::App for App {
                                                     self.focus_entity_from_chart_search(proxy.entity_id);
                                                 }
                                                 ui.label(egui::RichText::new(format!(
-                                                    "P {:.3} · {} communities · {} distinct entities · {} records",
+                                                    "B {:.4} · P {:.3} · {} communities · {} entities · {} records",
+                                                    f64::from(proxy.betweenness_nano) / BETWEENNESS_NANO_SCALE,
                                                     f64::from(proxy.participation_coefficient_milli) / 1000.0,
                                                     proxy.distinct_community_contacts,
                                                     proxy.distinct_neighbor_entities,
                                                     proxy.relationship_record_count,
-                                                )).small().color(muted));
+                                                )).small().color(muted)).on_hover_text(
+                                                    "B is normalized undirected betweenness on distinct endpoint pairs; large graphs use deterministic UUID-spaced source sampling. P is participation coefficient measuring distinct-neighbor spread across communities.",
+                                                );
                                             });
                                         }
                                     });
@@ -70100,6 +70254,54 @@ mod tests {
     }
 
     #[test]
+    fn normalized_betweenness_is_exact_for_small_graphs_and_repeatable_when_sampled() {
+        let path = vec![vec![1], vec![0, 2], vec![1, 3], vec![2, 4], vec![3]];
+        let (path_scores, path_sources) = super::approximate_undirected_betweenness_nano(&path);
+        assert_eq!(path_sources, 5);
+        assert_eq!(path_scores, [0, 500_000_000, 666_666_667, 500_000_000, 0]);
+
+        let star = vec![vec![1, 2, 3], vec![0], vec![0], vec![0]];
+        let (star_scores, star_sources) = super::approximate_undirected_betweenness_nano(&star);
+        assert_eq!(star_sources, 4);
+        assert_eq!(star_scores, [1_000_000_000, 0, 0, 0]);
+
+        let mut large_path = vec![Vec::new(); 100];
+        for vertex in 0..99 {
+            large_path[vertex].push(vertex + 1);
+            large_path[vertex + 1].push(vertex);
+        }
+        let first = super::approximate_undirected_betweenness_nano(&large_path);
+        let second = super::approximate_undirected_betweenness_nano(&large_path);
+        assert_eq!(first.1, 64);
+        assert_eq!(
+            first, second,
+            "deterministic source sampling must be repeatable"
+        );
+        assert!(first.0[50] > first.0[0]);
+    }
+
+    #[test]
+    fn community_proxy_ranking_uses_betweenness_before_neighbor_spread() {
+        let structural_broker = super::CommunityProxy {
+            entity_id: Uuid::from_u128(1),
+            betweenness_nano: 200_000_000,
+            participation_coefficient_milli: 400,
+            ..Default::default()
+        };
+        let broadly_spread_contact = super::CommunityProxy {
+            entity_id: Uuid::from_u128(2),
+            betweenness_nano: 100_000_000,
+            participation_coefficient_milli: 1000,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::community_proxy_order(&structural_broker, &broadly_spread_contact),
+            std::cmp::Ordering::Less,
+            "higher shortest-path brokerage ranks before wider neighbor spread"
+        );
+    }
+
+    #[test]
     fn detected_community_proxy_counts_only_other_communities() {
         let mut case = super::demo_case();
         case.entities = (0..12)
@@ -70142,7 +70344,9 @@ mod tests {
         assert_eq!(proxy.distinct_community_contacts, 2);
         assert_eq!(proxy.distinct_neighbor_entities, 5);
         assert_eq!(proxy.participation_coefficient_milli, 560);
+        assert!(proxy.betweenness_nano > 0);
         assert_eq!(proxy.relationship_record_count, 5);
+        assert_eq!(analysis.betweenness_source_count, case.entities.len());
 
         let mut repeated_records_case = case.clone();
         let repeated_link = repeated_records_case
@@ -70162,6 +70366,7 @@ mod tests {
             .find(|proxy| proxy.entity_id == ids[3])
             .unwrap();
         assert_eq!(repeated_proxy.participation_coefficient_milli, 560);
+        assert_eq!(repeated_proxy.betweenness_nano, proxy.betweenness_nano);
         assert_eq!(repeated_proxy.relationship_record_count, 15);
     }
 
@@ -70579,7 +70784,12 @@ mod tests {
             "**Community 3** · 4 entities: Entity 009, Entity 010, Entity 011, Entity 012"
         ));
         assert!(default.contains("| Community 1 ↔ Community 2 | 3 | 2 | 1 | 1 | 1 |"));
-        assert!(default.contains("| 1 | Entity 003 | 0.560 | 2 | 5 | 6 |"));
+        assert!(
+            default
+                .contains("| Rank | Entity | Normalized betweenness | Participation coefficient |")
+        );
+        assert!(default.contains("exact all-source Brandes (12/12 entity sources)"));
+        assert!(default.contains("| 1 | Entity 003 | "));
         assert!(default.contains("single-level greedy modularity local-move heuristic"));
         assert!(default.contains("not asserted real-world groups or affiliations"));
         assert!(!default.contains("PRIVATE ACTOR"));
