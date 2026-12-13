@@ -1005,6 +1005,8 @@ struct CommunityAnalysis {
     proxies: Vec<CommunityProxy>,
     proxy_entity_ids: HashSet<Uuid>,
     proxy_counts_by_community: Vec<usize>,
+    articulation_points: HashMap<Uuid, usize>,
+    articulation_counts_by_community: Vec<usize>,
     /// Normalized quotient-graph positions, indexed by community id and
     /// computed off the UI thread without changing source entity positions.
     quotient_positions: Vec<(u16, u16)>,
@@ -21693,6 +21695,21 @@ fn detected_community_analysis_snapshot(
                 .count()
         })
         .collect();
+    let articulation_points: HashMap<Uuid, usize> = network_articulation_points_for_graph(
+        entities.iter().map(|(entity_id, _)| *entity_id),
+        links.iter().map(|(from, to, _)| (*from, *to)),
+    )
+    .into_iter()
+    .collect();
+    let articulation_counts_by_community = groups
+        .iter()
+        .map(|members| {
+            members
+                .iter()
+                .filter(|entity_id| articulation_points.contains_key(entity_id))
+                .count()
+        })
+        .collect();
     let hierarchy_neighbors = hierarchy_levels
         .iter()
         .map(|level_groups| {
@@ -21738,6 +21755,8 @@ fn detected_community_analysis_snapshot(
         proxies,
         proxy_entity_ids,
         proxy_counts_by_community,
+        articulation_points,
+        articulation_counts_by_community,
         quotient_positions: Vec::new(),
         hierarchy_positions: Vec::new(),
     }
@@ -22367,101 +22386,107 @@ fn network_articulation_points(case: &CaseFile) -> Vec<(Uuid, usize)> {
         .iter()
         .map(|entity| (entity.id, entity.name.to_lowercase()))
         .collect();
-    let mut adjacency: HashMap<Uuid, Vec<Uuid>> = case
-        .entities
+    let mut points = network_articulation_points_for_graph(
+        case.entities.iter().map(|entity| entity.id),
+        case.links.iter().map(|link| (link.from, link.to)),
+    );
+    points.sort_by(|(first, first_fragments), (second, second_fragments)| {
+        second_fragments
+            .cmp(first_fragments)
+            .then_with(|| names.get(first).cmp(&names.get(second)))
+            .then_with(|| first.cmp(second))
+    });
+    points
+}
+
+fn network_articulation_points_for_graph(
+    entities: impl IntoIterator<Item = Uuid>,
+    links: impl IntoIterator<Item = (Uuid, Uuid)>,
+) -> Vec<(Uuid, usize)> {
+    let mut entity_ids: Vec<_> = entities.into_iter().collect();
+    entity_ids.sort_unstable();
+    entity_ids.dedup();
+    let entity_indices: HashMap<_, _> = entity_ids
         .iter()
-        .map(|entity| (entity.id, Vec::new()))
+        .enumerate()
+        .map(|(index, entity_id)| (*entity_id, index))
         .collect();
-    for link in &case.links {
-        if link.from == link.to
-            || !adjacency.contains_key(&link.from)
-            || !adjacency.contains_key(&link.to)
-        {
+    let mut adjacency = vec![Vec::<usize>::new(); entity_ids.len()];
+    for (from, to) in links {
+        let (Some(&from), Some(&to)) = (entity_indices.get(&from), entity_indices.get(&to)) else {
             continue;
+        };
+        if from != to {
+            adjacency[from].push(to);
+            adjacency[to].push(from);
         }
-        adjacency.entry(link.from).or_default().push(link.to);
-        adjacency.entry(link.to).or_default().push(link.from);
     }
-    for neighbors in adjacency.values_mut() {
-        neighbors.sort_by(|a, b| names.get(a).cmp(&names.get(b)).then_with(|| a.cmp(b)));
+    for neighbors in &mut adjacency {
+        neighbors.sort_unstable();
         neighbors.dedup();
     }
 
-    let mut discovery = HashMap::<Uuid, usize>::new();
-    let mut low = HashMap::<Uuid, usize>::new();
-    let mut parent = HashMap::<Uuid, Option<Uuid>>::new();
-    let mut root_children = HashMap::<Uuid, usize>::new();
-    let mut separating_children = HashMap::<Uuid, usize>::new();
+    let mut discovery = vec![0usize; entity_ids.len()];
+    let mut low = vec![0usize; entity_ids.len()];
+    let mut parent = vec![None; entity_ids.len()];
+    let mut root_children = vec![0usize; entity_ids.len()];
+    let mut separating_children = vec![0usize; entity_ids.len()];
     let mut time = 0;
-    let mut roots: Vec<Uuid> = case.entities.iter().map(|entity| entity.id).collect();
-    roots.sort_by(|a, b| names.get(a).cmp(&names.get(b)).then_with(|| a.cmp(b)));
 
-    for root in roots {
-        if discovery.contains_key(&root) {
+    for root in 0..entity_ids.len() {
+        if discovery[root] != 0 {
             continue;
         }
         time += 1;
-        discovery.insert(root, time);
-        low.insert(root, time);
-        parent.insert(root, None);
-        root_children.insert(root, 0);
+        discovery[root] = time;
+        low[root] = time;
         let mut stack = vec![(root, 0usize)];
         while let Some((node, next_neighbor)) = stack.last_mut() {
             let current = *node;
-            let neighbor = adjacency
-                .get(&current)
-                .and_then(|neighbors| neighbors.get(*next_neighbor))
-                .copied();
+            let neighbor = adjacency[current].get(*next_neighbor).copied();
             if let Some(neighbor) = neighbor {
                 *next_neighbor += 1;
-                if !discovery.contains_key(&neighbor) {
-                    if parent.get(&current).copied().flatten().is_none() {
-                        *root_children.entry(current).or_default() += 1;
+                if discovery[neighbor] == 0 {
+                    if parent[current].is_none() {
+                        root_children[current] += 1;
                     }
                     time += 1;
-                    discovery.insert(neighbor, time);
-                    low.insert(neighbor, time);
-                    parent.insert(neighbor, Some(current));
+                    discovery[neighbor] = time;
+                    low[neighbor] = time;
+                    parent[neighbor] = Some(current);
                     stack.push((neighbor, 0));
-                } else if parent.get(&current).copied().flatten() != Some(neighbor) {
-                    let neighbor_discovery = discovery[&neighbor];
-                    low.entry(current)
-                        .and_modify(|value| *value = (*value).min(neighbor_discovery));
+                } else if parent[current] != Some(neighbor) {
+                    low[current] = low[current].min(discovery[neighbor]);
                 }
             } else {
                 let (finished, _) = stack.pop().expect("DFS frame exists");
-                if let Some(predecessor) = parent.get(&finished).copied().flatten() {
-                    let child_low = low[&finished];
-                    let predecessor_discovery = discovery[&predecessor];
-                    low.entry(predecessor)
-                        .and_modify(|value| *value = (*value).min(child_low));
-                    if parent.get(&predecessor).copied().flatten().is_some()
-                        && child_low >= predecessor_discovery
-                    {
-                        *separating_children.entry(predecessor).or_default() += 1;
+                if let Some(predecessor) = parent[finished] {
+                    low[predecessor] = low[predecessor].min(low[finished]);
+                    if parent[predecessor].is_some() && low[finished] >= discovery[predecessor] {
+                        separating_children[predecessor] += 1;
                     }
-                } else if root_children.get(&finished).copied().unwrap_or_default() > 1 {
-                    separating_children.insert(finished, root_children[&finished]);
+                } else if root_children[finished] > 1 {
+                    separating_children[finished] = root_children[finished];
                 }
             }
         }
     }
 
-    let mut points: Vec<(Uuid, usize)> = separating_children
+    let mut points: Vec<_> = separating_children
         .into_iter()
-        .filter_map(|(entity, child_count)| {
-            let fragments = if parent.get(&entity).copied().flatten().is_none() {
+        .enumerate()
+        .filter_map(|(index, child_count)| {
+            let fragments = if parent[index].is_none() {
                 child_count
             } else {
                 child_count + 1
             };
-            (fragments > 1).then_some((entity, fragments))
+            (fragments > 1).then_some((entity_ids[index], fragments))
         })
         .collect();
     points.sort_by(|(first, first_fragments), (second, second_fragments)| {
         second_fragments
             .cmp(first_fragments)
-            .then_with(|| names.get(first).cmp(&names.get(second)))
             .then_with(|| first.cmp(second))
     });
     points
@@ -32920,7 +32945,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are graph nodes · ties encode cross-group records · gold rings mark proxy-bearing groups · inspect nodes for members".to_owned()
+                                "TOPOLOGY GRAPH · communities are graph nodes · ties encode cross-group records · gold rings mark proxies · violet rings mark articulation entities · inspect nodes for members".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -33778,14 +33803,25 @@ impl eframe::App for App {
                                         ),
                                     );
                                 }
+                                if node.articulation_count > 0 {
+                                    p.circle_stroke(
+                                        center,
+                                        radius + if node.proxy_count > 0 { 7.0 } else { 4.5 },
+                                        egui::Stroke::new(
+                                            1.2_f32,
+                                            egui::Color32::from_rgb(190, 145, 235),
+                                        ),
+                                    );
+                                }
                                 if response.hover_pos().is_some_and(|pointer| {
                                     pointer.distance_sq(center) <= (radius + 2.0).powi(2)
                                 }) {
                                     response = response.on_hover_text(format!(
-                                        "{} detected communities · {} entities · {} proxy entities · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+                                        "{} detected communities · {} entities · {} proxy entities · {} articulation entities · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
                                         node.communities.len(),
                                         node.entity_count,
                                         node.proxy_count,
+                                        node.articulation_count,
                                         node.internal_interaction_count,
                                         node.internal_distinct_endpoint_pair_count,
                                         node.internal_record_count,
@@ -34103,6 +34139,16 @@ impl eframe::App for App {
                                         egui::Stroke::new(
                                         0.8_f32,
                                             egui::Color32::from_rgb(236, 174, 83),
+                                        ),
+                                    );
+                                }
+                                if node.articulation_count > 0 {
+                                    p.circle_stroke(
+                                        node.center,
+                                        radius + if node.proxy_count > 0 { 2.0 } else { 1.0 },
+                                        egui::Stroke::new(
+                                            0.8_f32,
+                                            egui::Color32::from_rgb(190, 145, 235),
                                         ),
                                     );
                                 }
@@ -40093,6 +40139,7 @@ struct DenseCommunityGraphNode {
     center: egui::Pos2,
     entity_count: usize,
     proxy_count: usize,
+    articulation_count: usize,
     internal_interaction_count: usize,
     internal_record_count: usize,
     internal_distinct_endpoint_pair_count: usize,
@@ -40301,6 +40348,18 @@ fn dense_community_graph_overview(
                         analysis.groups[community_id]
                             .iter()
                             .filter(|entity_id| analysis.proxy_entity_ids.contains(entity_id))
+                            .count()
+                    });
+                node.articulation_count += analysis
+                    .articulation_counts_by_community
+                    .get(community_id)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        analysis.groups[community_id]
+                            .iter()
+                            .filter(|entity_id| {
+                                analysis.articulation_points.contains_key(entity_id)
+                            })
                             .count()
                     });
             }
@@ -67870,6 +67929,14 @@ mod tests {
         );
         let hierarchy_level_count = analysis.hierarchy_levels.len();
         let community_counts: Vec<_> = analysis.hierarchy_levels.iter().map(Vec::len).collect();
+        assert_eq!(
+            analysis
+                .articulation_counts_by_community
+                .iter()
+                .sum::<usize>(),
+            analysis.articulation_points.len(),
+            "the worker's community-level articulation index accounts for each articulation entity once"
+        );
         let coarsest_level = hierarchy_level_count.saturating_sub(1);
         let quotient_view = super::dense_community_graph_overview(
             analysis,
@@ -67901,13 +67968,22 @@ mod tests {
             analysis.proxies.len(),
             "proxy entities remain represented after hierarchy compression"
         );
+        assert_eq!(
+            quotient_view
+                .nodes
+                .iter()
+                .map(|node| node.articulation_count)
+                .sum::<usize>(),
+            analysis.articulation_points.len(),
+            "articulation entities remain represented after hierarchy compression"
+        );
         assert!(
             quotient_view.edges.len() <= super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
             "the rendered quotient bounds edge work to the visible interaction page"
         );
         let peak_rss_after_worker_kib = process_peak_rss_kib();
         println!(
-            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} elapsed_ms={} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
+            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} quotient_articulation_entities={} elapsed_ms={} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
             hierarchy_level_count,
             community_counts,
             quotient_view.nodes.len(),
@@ -67922,9 +67998,88 @@ mod tests {
                 .iter()
                 .map(|node| node.proxy_count)
                 .sum::<usize>(),
+            quotient_view
+                .nodes
+                .iter()
+                .map(|node| node.articulation_count)
+                .sum::<usize>(),
             started.elapsed().as_millis(),
             peak_rss_before_worker_kib,
             peak_rss_after_worker_kib,
+        );
+    }
+
+    #[test]
+    fn articulation_points_flow_into_compressed_community_counts() {
+        let ids: Vec<_> = (1..=5).map(Uuid::from_u128).collect();
+        let points = super::network_articulation_points_for_graph(
+            ids.iter().copied(),
+            [(ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[3])],
+        );
+        assert_eq!(points, vec![(ids[1], 2), (ids[2], 2)]);
+
+        let mut case = super::demo_case();
+        case.entities = ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let mut entity = layout_entity(&format!("E{index}"), "PERSON", false);
+                entity.id = *id;
+                entity
+            })
+            .collect();
+        case.links = [(ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[3])]
+            .into_iter()
+            .map(|(from, to)| super::Link {
+                from,
+                to,
+                connection_id: Uuid::new_v4().to_string(),
+                label: "CONTACTS".into(),
+                date: String::new(),
+                confidence: 2,
+                directed: false,
+                notes: String::new(),
+                source_notes: String::new(),
+                source_reference: String::new(),
+                ingest_source: None,
+                attributes: Vec::new(),
+            })
+            .collect();
+        assert_eq!(
+            super::network_articulation_points(&case),
+            vec![(ids[1], 2), (ids[2], 2)]
+        );
+        let mut analysis = super::detected_community_analysis(&case);
+        assert_eq!(analysis.articulation_points.len(), 2);
+        assert_eq!(
+            analysis
+                .articulation_counts_by_community
+                .iter()
+                .sum::<usize>(),
+            2
+        );
+        analysis.quotient_positions = (0..analysis.groups.len())
+            .map(|community| {
+                let x = ((community + 1) as f32 / (analysis.groups.len() + 1) as f32
+                    * u16::MAX as f32) as u16;
+                (x, u16::MAX / 2)
+            })
+            .collect();
+        analysis.hierarchy_positions = vec![analysis.quotient_positions.clone()];
+        let view = super::dense_community_graph_overview(
+            &analysis,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0)),
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+        );
+        assert_eq!(
+            view.nodes
+                .iter()
+                .map(|node| node.articulation_count)
+                .sum::<usize>(),
+            2
         );
     }
 
