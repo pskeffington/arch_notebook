@@ -1008,6 +1008,12 @@ struct CommunityAnalysis {
     /// Each unique undirected pair contributes two, matching modularity's
     /// self-loop degree convention.
     hierarchy_internal_volumes: Vec<Vec<usize>>,
+    /// Directed out-strength for relationship records internal to each
+    /// quotient vertex. Used by directed modularity screen contractions.
+    hierarchy_internal_out_volumes: Vec<Vec<usize>>,
+    /// Directed in-strength for relationship records internal to each
+    /// quotient vertex. Used by directed modularity screen contractions.
+    hierarchy_internal_in_volumes: Vec<Vec<usize>>,
     /// Core number for each quotient vertex at each hierarchy level. The
     /// maximum non-trivial k-core is kept explicit during screen compression
     /// so the dense structural backbone is not collapsed into one mark.
@@ -22056,9 +22062,11 @@ fn detected_community_analysis_snapshot(
     entities: &[(Uuid, String)],
     links: &[(Uuid, Uuid, bool)],
 ) -> CommunityAnalysis {
-    let hierarchy = community::detected_community_hierarchy(
+    let hierarchy = community::detected_directed_community_hierarchy(
         entities.iter().map(|(id, name)| (*id, name.as_str())),
-        links.iter().map(|(from, to, _)| (*from, *to)),
+        links
+            .iter()
+            .map(|(from, to, directed)| (*from, *to, *directed)),
     );
     let groups = hierarchy.first().cloned().unwrap_or_default();
     let base_community_by_entity: HashMap<Uuid, usize> = groups
@@ -22280,6 +22288,55 @@ fn detected_community_analysis_snapshot(
             internal_volumes
         })
         .collect();
+    let hierarchy_internal_directed_volumes: Vec<(Vec<usize>, Vec<usize>)> = hierarchy_levels
+        .iter()
+        .map(|level_groups| {
+            let mut base_to_hierarchy = vec![usize::MAX; groups.len()];
+            for (hierarchy_vertex, base_communities) in level_groups.iter().enumerate() {
+                for &base_community in base_communities {
+                    if let Some(slot) = base_to_hierarchy.get_mut(base_community) {
+                        *slot = hierarchy_vertex;
+                    }
+                }
+            }
+            let mut out_volumes = vec![0_usize; level_groups.len()];
+            let mut in_volumes = vec![0_usize; level_groups.len()];
+            for &(from, to, directed) in links {
+                if from == to {
+                    continue;
+                }
+                let (Some(&from_base), Some(&to_base)) =
+                    (community_by_entity.get(&from), community_by_entity.get(&to))
+                else {
+                    continue;
+                };
+                let (Some(&from_vertex), Some(&to_vertex)) = (
+                    base_to_hierarchy.get(from_base),
+                    base_to_hierarchy.get(to_base),
+                ) else {
+                    continue;
+                };
+                if from_vertex != to_vertex {
+                    continue;
+                }
+                out_volumes[from_vertex] = out_volumes[from_vertex].saturating_add(1);
+                in_volumes[to_vertex] = in_volumes[to_vertex].saturating_add(1);
+                if !directed {
+                    out_volumes[to_vertex] = out_volumes[to_vertex].saturating_add(1);
+                    in_volumes[from_vertex] = in_volumes[from_vertex].saturating_add(1);
+                }
+            }
+            (out_volumes, in_volumes)
+        })
+        .collect();
+    let hierarchy_internal_out_volumes = hierarchy_internal_directed_volumes
+        .iter()
+        .map(|(out_volumes, _)| out_volumes.clone())
+        .collect();
+    let hierarchy_internal_in_volumes = hierarchy_internal_directed_volumes
+        .into_iter()
+        .map(|(_, in_volumes)| in_volumes)
+        .collect();
     let hierarchy_bridges: Vec<HashSet<(usize, usize)>> = hierarchy_neighbors
         .iter()
         .map(|neighbors| quotient_graph_bridges(neighbors))
@@ -22311,6 +22368,8 @@ fn detected_community_analysis_snapshot(
         hierarchy_neighbors,
         hierarchy_interactions,
         hierarchy_internal_volumes,
+        hierarchy_internal_out_volumes,
+        hierarchy_internal_in_volumes,
         hierarchy_core_numbers,
         hierarchy_bridges,
         hierarchy_articulation_vertices,
@@ -22591,7 +22650,7 @@ fn network_analysis_method_card_text(
          Endpoint pairs: {} unique unordered pairs with both endpoints present (direction ignored; self-pairs included); {} additional complete-endpoint records on repeated pairs; {} records have at least one endpoint missing from the chart.\n\
          Dates: {} recognized by the chart timeline parser; {} blank; {} not recognized.\n\
          Components and articulation points: direction, relationship type, date, and confidence are ignored; self-links and records with missing endpoints are ignored; parallel records collapse to one neighboring entity for topology. Component analysis includes singleton entities, though the sidebar lists only groups with more than one entity.\n\
-         Detected communities: deterministic, single-level greedy modularity local moves at resolution 1 with at most 50 sweeps and UUID-ordered traversal; undirected unweighted unique pairs; direction, relationship type, date, and confidence ignored; self-links and missing endpoints ignored; isolates remain singleton. This is an exploratory structural partition, not verified real-world group membership.\n\
+         Detected communities: deterministic directed greedy modularity local moves at resolution 1 with at most 50 sweeps and UUID-ordered traversal; each relationship record adds one unit to its directed arc, while undirected records add reciprocal arcs; direction and repeated-record volume affect grouping; relationship type, date, and confidence are ignored; self-links and missing endpoints are ignored; isolates remain singleton. This is an exploratory structural partition, not verified real-world group membership.\n\
          Geodesic layers: direction, relationship type, date, and confidence are ignored; each traversable neighboring pair is one unweighted hop; self-links, missing endpoints, and parallel records do not add distance.\n\
          Shortest path: direction is {}; date order is {}; active timeline range is {}; relationship type and confidence are ignored; every eligible relationship record with both endpoints present costs one hop; records with a missing endpoint are ignored. When date order or a timeline range is applied, records without a timeline-recognized date are excluded.",
         card.entity_count,
@@ -22840,7 +22899,7 @@ fn analysis_packet_community_summary(
         .collect();
 
     let mut output = String::from(
-        "Detected structural communities are exploratory partitions, not asserted real-world groups or affiliations. This summary uses all persisted entities and relationships in the exported chart; unsaved search, selection, and timeline filters are not applied. The partition treats the graph as undirected and unweighted, collapses repeated/reversed endpoint pairs, ignores relationship type and date, excludes self-links and missing endpoints, and keeps isolates as singleton communities. The dependency-free single-level greedy modularity local-move heuristic uses resolution γ = 1.0, UUID-ordered traversal, at most 50 sweeps, and splits disconnected fragments. Charts with missing relationship endpoints are refused by packet export.\n\n### Community membership\n\n",
+        "Detected structural communities are exploratory partitions, not asserted real-world groups or affiliations. This summary uses all persisted entities and relationships in the exported chart; unsaved search, selection, and timeline filters are not applied. The directed weighted partition treats each relationship record as one arc unit, represents undirected records with reciprocal arcs, excludes self-links and missing endpoints, and keeps isolates as singleton communities. Relationship type, date, and confidence do not affect grouping. The dependency-free greedy directed modularity local-move heuristic uses resolution γ = 1.0, UUID-ordered traversal, at most 50 sweeps, and splits disconnected fragments by weak connectivity. Charts with missing relationship endpoints are refused by packet export.\n\n### Community membership\n\n",
     );
     if analysis.groups.is_empty() {
         output.push_str("No entities are present in the exported chart.\n");
@@ -33722,7 +33781,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are nodes · edge weight = distinct entity pairs · amber bridge = edge removal disconnects this level · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · gold ring = proxy".to_owned()
+                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · compression gain = directed record volume · amber bridge = edge removal disconnects this level · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · gold ring = proxy".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -37846,7 +37905,7 @@ impl eframe::App for App {
                                     });
                             }
                             ui.label(egui::RichText::new(
-                                "Method: deterministic greedy modularity local moves · resolution 1 · maximum 50 sweeps · UUID-ordered traversal. Ties collapse to unique pairs; direction/date/type/confidence are ignored; self-links and missing endpoints are excluded. Results are an exploratory partition, not verified social groups.",
+                                "Method: deterministic directed greedy modularity local moves · resolution 1 · maximum 50 sweeps · UUID-ordered traversal. Directed records contribute one arc; undirected records contribute reciprocal arcs; repeated records increase weight. Dates, relationship type, and confidence are ignored; self-links and missing endpoints are excluded. Results are exploratory structure, not verified social groups.",
                             ).small().color(muted));
                         }
                         ui.add_space(16.0);
@@ -41507,6 +41566,7 @@ fn dense_community_graph_node_radius(node: &DenseCommunityGraphNode) -> f32 {
 /// A positive value means the observed edge weight exceeds the configuration
 /// model's expected cross-weight. The common modularity normalization is
 /// omitted because screen compression uses only the gain's sign and order.
+#[cfg(test)]
 fn quotient_modularity_merge_gain(
     edge_weight: usize,
     first_degree: usize,
@@ -41517,6 +41577,25 @@ fn quotient_modularity_merge_gain(
         return 0.0;
     }
     edge_weight as f64 - (first_degree as f64 * second_degree as f64) / total_degree as f64
+}
+
+/// Directed modularity change numerator (Leicht–Newman) for merging two
+/// quotient components. `cross_weight` includes arcs in both directions;
+/// separate in/out volumes define the configuration-model expectation.
+fn directed_quotient_modularity_merge_gain(
+    cross_weight: usize,
+    first_out: usize,
+    first_in: usize,
+    second_out: usize,
+    second_in: usize,
+    total_arc_weight: usize,
+) -> f64 {
+    if total_arc_weight == 0 {
+        return 0.0;
+    }
+    cross_weight as f64
+        - (first_out as f64 * second_in as f64 + first_in as f64 * second_out as f64)
+            / total_arc_weight as f64
 }
 
 fn quotient_screen_component_root(parent: &mut [usize], mut vertex: usize) -> usize {
@@ -41539,6 +41618,7 @@ fn quotient_screen_component_root(parent: &mut [usize], mut vertex: usize) -> us
 /// its weight is a lower bound on the aggregate tie between merged components.
 /// Cut-marked ties remain incompatibilities, so an alternate route cannot
 /// erase a protected tie.
+#[cfg(test)]
 fn quotient_screen_component_roots(
     vertex_count: usize,
     visible_cells: &[Option<(i32, i32)>],
@@ -41638,6 +41718,128 @@ fn quotient_screen_component_roots(
         incompatible[root] = merged_incompatible;
     }
 
+    parent
+}
+
+/// Contract screen-cell quotient vertices using directed, record-weighted
+/// modularity. Bridge and low-strength edges stay incompatible; candidates are
+/// rechecked against current merged in/out strengths before acceptance.
+fn directed_quotient_screen_component_roots(
+    vertex_count: usize,
+    visible_cells: &[Option<(i32, i32)>],
+    protected_vertices: &[bool],
+    internal_out_volumes: &[usize],
+    internal_in_volumes: &[usize],
+    edges: &[(usize, usize, usize, usize, bool)],
+) -> Vec<usize> {
+    let mut parent: Vec<_> = (0..vertex_count).collect();
+    let mut out_volume: Vec<_> = (0..vertex_count)
+        .map(|vertex| internal_out_volumes.get(vertex).copied().unwrap_or(0))
+        .collect();
+    let mut in_volume: Vec<_> = (0..vertex_count)
+        .map(|vertex| internal_in_volumes.get(vertex).copied().unwrap_or(0))
+        .collect();
+    let mut incompatible = vec![HashSet::<usize>::new(); vertex_count];
+    let mut merge_edges = Vec::new();
+
+    for &(first, second, forward, reverse, is_cut) in edges {
+        if first >= vertex_count || second >= vertex_count || first == second {
+            continue;
+        }
+        out_volume[first] = out_volume[first].saturating_add(forward);
+        in_volume[second] = in_volume[second].saturating_add(forward);
+        out_volume[second] = out_volume[second].saturating_add(reverse);
+        in_volume[first] = in_volume[first].saturating_add(reverse);
+        if forward.saturating_add(reverse) == 0 {
+            continue;
+        }
+        let same_cell = visible_cells.get(first).copied().flatten().is_some()
+            && visible_cells.get(first) == visible_cells.get(second);
+        let can_merge = same_cell
+            && !protected_vertices.get(first).copied().unwrap_or(true)
+            && !protected_vertices.get(second).copied().unwrap_or(true);
+        if !can_merge {
+            continue;
+        }
+        if is_cut {
+            incompatible[first].insert(second);
+            incompatible[second].insert(first);
+            continue;
+        }
+        merge_edges.push((first, second, forward.saturating_add(reverse)));
+    }
+
+    let total_arc_weight = out_volume
+        .iter()
+        .fold(0_usize, |total, value| total.saturating_add(*value));
+    if total_arc_weight == 0 {
+        return parent;
+    }
+    let mut candidates = Vec::new();
+    for (first, second, cross_weight) in merge_edges {
+        if incompatible[first].contains(&second) {
+            continue;
+        }
+        let gain = directed_quotient_modularity_merge_gain(
+            cross_weight,
+            out_volume[first],
+            in_volume[first],
+            out_volume[second],
+            in_volume[second],
+            total_arc_weight,
+        );
+        if gain > 0.0 {
+            candidates.push((gain, first, second, cross_weight));
+        }
+    }
+    candidates.sort_unstable_by(
+        |(first_gain, first_a, first_b, _), (second_gain, second_a, second_b, _)| {
+            second_gain
+                .total_cmp(first_gain)
+                .then_with(|| first_a.cmp(second_a))
+                .then_with(|| first_b.cmp(second_b))
+        },
+    );
+
+    for (_, first, second, source_cross_weight) in candidates {
+        let first = quotient_screen_component_root(&mut parent, first);
+        let second = quotient_screen_component_root(&mut parent, second);
+        if first == second || incompatible[first].contains(&second) {
+            continue;
+        }
+        let current_gain = directed_quotient_modularity_merge_gain(
+            source_cross_weight,
+            out_volume[first],
+            in_volume[first],
+            out_volume[second],
+            in_volume[second],
+            total_arc_weight,
+        );
+        if current_gain <= 0.0 {
+            continue;
+        }
+        let (root, child) = if first < second {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        parent[child] = root;
+        out_volume[root] = out_volume[root].saturating_add(out_volume[child]);
+        in_volume[root] = in_volume[root].saturating_add(in_volume[child]);
+        out_volume[child] = 0;
+        in_volume[child] = 0;
+
+        let mut merged_incompatible = std::mem::take(&mut incompatible[root]);
+        merged_incompatible.extend(std::mem::take(&mut incompatible[child]));
+        merged_incompatible.remove(&root);
+        merged_incompatible.remove(&child);
+        for &neighbor in &merged_incompatible {
+            incompatible[neighbor].remove(&child);
+            incompatible[neighbor].remove(&root);
+            incompatible[neighbor].insert(root);
+        }
+        incompatible[root] = merged_incompatible;
+    }
     parent
 }
 
@@ -41899,7 +42101,7 @@ fn dense_community_graph_overview_with_focus_render_data(
             }
         }
     }
-    let mut quotient_edges = Vec::<(usize, usize, usize, bool)>::new();
+    let mut quotient_edges = Vec::<(usize, usize, usize, usize, bool)>::new();
     if let Some(summaries) = analysis
         .hierarchy_interactions
         .get(hierarchy_level)
@@ -41912,9 +42114,19 @@ fn dense_community_graph_overview_with_focus_render_data(
         for (summary_index, summary) in summaries.iter().enumerate() {
             let first = summary.first_community;
             let second = summary.second_community;
-            let weight = summary.distinct_endpoint_pair_count;
+            let mut forward = summary
+                .first_to_second_record_count
+                .saturating_add(summary.undirected_record_count);
+            let mut reverse = summary
+                .second_to_first_record_count
+                .saturating_add(summary.undirected_record_count);
+            if forward.saturating_add(reverse) == 0 {
+                // Test and legacy snapshots may only include pair counts.
+                forward = summary.distinct_endpoint_pair_count;
+                reverse = summary.distinct_endpoint_pair_count;
+            }
             if first == second
-                || weight == 0
+                || forward.saturating_add(reverse) == 0
                 || !in_focus.get(first).copied().unwrap_or(false)
                 || !in_focus.get(second).copied().unwrap_or(false)
             {
@@ -41927,7 +42139,13 @@ fn dense_community_graph_overview_with_focus_render_data(
                 .unwrap_or(summary.is_low_relative_strength);
             let is_quotient_bridge =
                 quotient_bridges.is_some_and(|bridges| bridges.contains(&edge));
-            quotient_edges.push((first, second, weight, is_low_strength || is_quotient_bridge));
+            quotient_edges.push((
+                first,
+                second,
+                forward,
+                reverse,
+                is_low_strength || is_quotient_bridge,
+            ));
         }
     } else if let Some(neighbors) = analysis.hierarchy_neighbors.get(hierarchy_level) {
         for (first, adjacent) in neighbors.iter().enumerate() {
@@ -41942,6 +42160,7 @@ fn dense_community_graph_overview_with_focus_render_data(
                 quotient_edges.push((
                     first,
                     second,
+                    1,
                     1,
                     quotient_bridges.is_some_and(|bridges| bridges.contains(&edge)),
                 ));
@@ -41962,7 +42181,7 @@ fn dense_community_graph_overview_with_focus_render_data(
                 *slot = Some(community);
             }
         }
-        let mut aggregate = BTreeMap::<(usize, usize), usize>::new();
+        let mut aggregate = BTreeMap::<(usize, usize), (usize, usize)>::new();
         for interaction in &analysis.interactions {
             if interaction.distinct_endpoint_pair_count == 0 {
                 continue;
@@ -41979,38 +42198,83 @@ fn dense_community_graph_overview_with_focus_render_data(
             {
                 continue;
             }
-            let pair = ((*first).min(*second), (*first).max(*second));
-            let weight = aggregate.entry(pair).or_default();
-            *weight = weight.saturating_add(interaction.distinct_endpoint_pair_count);
+            let (pair, forward, reverse) = if first < second {
+                (
+                    (*first, *second),
+                    interaction
+                        .first_to_second_record_count
+                        .saturating_add(interaction.undirected_record_count),
+                    interaction
+                        .second_to_first_record_count
+                        .saturating_add(interaction.undirected_record_count),
+                )
+            } else {
+                (
+                    (*second, *first),
+                    interaction
+                        .second_to_first_record_count
+                        .saturating_add(interaction.undirected_record_count),
+                    interaction
+                        .first_to_second_record_count
+                        .saturating_add(interaction.undirected_record_count),
+                )
+            };
+            let weights = aggregate.entry(pair).or_default();
+            weights.0 = weights.0.saturating_add(forward);
+            weights.1 = weights.1.saturating_add(reverse);
         }
-        quotient_edges.extend(aggregate.into_iter().map(|((first, second), weight)| {
-            let is_bridge =
-                quotient_bridges.is_some_and(|bridges| bridges.contains(&(first, second)));
-            (first, second, weight, is_bridge)
-        }));
+        quotient_edges.extend(aggregate.into_iter().map(
+            |((first, second), (forward, reverse))| {
+                let is_bridge =
+                    quotient_bridges.is_some_and(|bridges| bridges.contains(&(first, second)));
+                (first, second, forward, reverse, is_bridge)
+            },
+        ));
     }
-    let mut screen_internal_volumes = vec![0; topology_community_count];
+    let mut screen_internal_out_volumes = vec![0; topology_community_count];
+    let mut screen_internal_in_volumes = vec![0; topology_community_count];
     if let Some(internal_volumes) = analysis.hierarchy_internal_volumes.get(hierarchy_level) {
         if let Some(vertices) = focus_vertices {
             for &vertex in vertices {
-                if let (Some(destination), Some(&volume)) = (
-                    screen_internal_volumes.get_mut(vertex),
-                    internal_volumes.get(vertex),
-                ) {
-                    *destination = volume;
-                }
+                let Some(&fallback_volume) = internal_volumes.get(vertex) else {
+                    continue;
+                };
+                screen_internal_out_volumes[vertex] = analysis
+                    .hierarchy_internal_out_volumes
+                    .get(hierarchy_level)
+                    .and_then(|volumes| volumes.get(vertex))
+                    .copied()
+                    .unwrap_or(fallback_volume);
+                screen_internal_in_volumes[vertex] = analysis
+                    .hierarchy_internal_in_volumes
+                    .get(hierarchy_level)
+                    .and_then(|volumes| volumes.get(vertex))
+                    .copied()
+                    .unwrap_or(fallback_volume);
             }
         } else {
-            for (destination, &volume) in screen_internal_volumes.iter_mut().zip(internal_volumes) {
-                *destination = volume;
+            for (vertex, &fallback_volume) in internal_volumes.iter().enumerate() {
+                screen_internal_out_volumes[vertex] = analysis
+                    .hierarchy_internal_out_volumes
+                    .get(hierarchy_level)
+                    .and_then(|volumes| volumes.get(vertex))
+                    .copied()
+                    .unwrap_or(fallback_volume);
+                screen_internal_in_volumes[vertex] = analysis
+                    .hierarchy_internal_in_volumes
+                    .get(hierarchy_level)
+                    .and_then(|volumes| volumes.get(vertex))
+                    .copied()
+                    .unwrap_or(fallback_volume);
             }
         }
     }
-    let mut parent = quotient_screen_component_roots(
+    let mut parent = directed_quotient_screen_component_roots(
         topology_community_count,
         &visible_cells,
         &protected_hierarchy_vertices,
-        &screen_internal_volumes,
+        &screen_internal_out_volumes,
+        &screen_internal_in_volumes,
         &quotient_edges,
     );
     let mut cell_groups = BTreeMap::<(i32, i32, usize), Vec<(usize, egui::Pos2)>>::new();
@@ -59193,6 +59457,65 @@ mod tests {
     }
 
     #[test]
+    fn directed_screen_merge_gain_uses_in_and_out_strengths() {
+        let source_to_sink_flow =
+            super::directed_quotient_modularity_merge_gain(5, 10, 1, 10, 1, 100);
+        let same_role_flow = super::directed_quotient_modularity_merge_gain(5, 10, 1, 1, 10, 100);
+        assert!(source_to_sink_flow > same_role_flow);
+        assert_eq!(
+            super::directed_quotient_modularity_merge_gain(2, 1, 1, 1, 1, 2),
+            1.0
+        );
+        assert_eq!(
+            super::directed_quotient_modularity_merge_gain(0, 1, 1, 1, 1, 2),
+            -1.0
+        );
+    }
+
+    #[test]
+    fn directed_screen_compression_requires_positive_flow_modularity() {
+        let cells = [Some((0, 0)); 2];
+        let unprotected = [false; 2];
+        let zero_volume = [0; 2];
+        let one_way = super::directed_quotient_screen_component_roots(
+            2,
+            &cells,
+            &unprotected,
+            &zero_volume,
+            &zero_volume,
+            &[(0, 1, 1, 0, false)],
+        );
+        assert_ne!(one_way[0], one_way[1], "zero gain does not contract");
+
+        let reciprocal = super::directed_quotient_screen_component_roots(
+            2,
+            &cells,
+            &unprotected,
+            &zero_volume,
+            &zero_volume,
+            &[(0, 1, 1, 1, false)],
+        );
+        assert_eq!(
+            reciprocal[0], reciprocal[1],
+            "positive reciprocal-flow gain contracts"
+        );
+    }
+
+    #[test]
+    fn directed_screen_compression_keeps_protected_quotient_bridges_separate() {
+        let roots = super::directed_quotient_screen_component_roots(
+            3,
+            &[Some((0, 0)); 3],
+            &[false; 3],
+            &[0; 3],
+            &[0; 3],
+            &[(0, 1, 5, 5, false), (1, 2, 1, 1, true)],
+        );
+        assert_eq!(roots[0], roots[1], "the stronger reciprocal tie contracts");
+        assert_ne!(roots[1], roots[2], "the quotient bridge remains visible");
+    }
+
+    #[test]
     fn screen_compression_prefers_stronger_modularity_merge_before_protected_cut() {
         let roots = super::quotient_screen_component_roots(
             3,
@@ -65903,8 +66226,9 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|text| text.contains("edge weight = distinct entity pairs")),
-            "the dense topology legend discloses pair-weighted edge strength"
+                .any(|text| text.contains("edge width = distinct entity pairs")
+                    && text.contains("compression gain = directed record volume")),
+            "the dense topology legend distinguishes visual pair width from directed compression weight"
         );
         assert!(
             texts
@@ -72885,7 +73209,7 @@ mod tests {
     }
 
     #[test]
-    fn community_quotient_layout_uses_distinct_pairs_not_repeated_record_volume() {
+    fn community_partition_and_quotient_layout_respond_to_record_volume() {
         let mut case = super::demo_case();
         case.entities = (0..12)
             .map(|index| layout_entity(&format!("Quotient member {index}"), "PERSON", false))
@@ -72920,8 +73244,8 @@ mod tests {
         assert_eq!(baseline.interactions.len(), 2);
         let baseline_positions = super::community_quotient_layout(&baseline);
 
-        // Duplicate one relationship record many times without adding any
-        // distinct entity pair. Layout input and resulting positions are stable.
+        // Repeating a bridge adds interaction strength without adding a new
+        // endpoint pair. Weighted modularity should reconsider the grouping.
         let repeated_pair = case
             .links
             .iter()
@@ -72934,11 +73258,12 @@ mod tests {
             case.links.push(duplicate);
         }
         let repeated = super::detected_community_analysis(&case);
-        assert_eq!(repeated.groups, baseline.groups);
-        assert_eq!(repeated_positions_for_pairs(&repeated), baseline_positions);
-        assert!(repeated.interactions.iter().any(|interaction| {
-            interaction.relationship_record_count > interaction.distinct_endpoint_pair_count
-        }));
+        assert_ne!(repeated.groups, baseline.groups);
+        assert_eq!(
+            repeated_positions_for_pairs(&repeated).len(),
+            repeated.groups.len()
+        );
+        assert_ne!(repeated_positions_for_pairs(&repeated), baseline_positions);
     }
 
     fn repeated_positions_for_pairs(analysis: &super::CommunityAnalysis) -> Vec<(u16, u16)> {
@@ -73077,13 +73402,14 @@ mod tests {
             repeated_records_case.links.push(repeated_link.clone());
         }
         let repeated_records_analysis = super::detected_community_analysis(&repeated_records_case);
-        assert_eq!(repeated_records_analysis.groups, analysis.groups);
+        assert_ne!(repeated_records_analysis.groups, analysis.groups);
         let repeated_proxy = repeated_records_analysis
             .proxies
             .iter()
             .find(|proxy| proxy.entity_id == ids[3])
             .unwrap();
-        assert_eq!(repeated_proxy.participation_coefficient_milli, 560);
+        assert!(repeated_proxy.distinct_community_contacts > 0);
+        assert_eq!(repeated_proxy.distinct_neighbor_entities, 5);
         assert_eq!(repeated_proxy.betweenness_nano, proxy.betweenness_nano);
         assert_eq!(repeated_proxy.relationship_record_count, 15);
     }
@@ -73508,7 +73834,7 @@ mod tests {
         );
         assert!(default.contains("exact all-source Brandes (12/12 entity sources)"));
         assert!(default.contains("| 1 | Entity 003 | "));
-        assert!(default.contains("single-level greedy modularity local-move heuristic"));
+        assert!(default.contains("greedy directed modularity local-move heuristic"));
         assert!(default.contains("not asserted real-world groups or affiliations"));
         assert!(!default.contains("PRIVATE ACTOR"));
         assert!(!default.contains("PRIVATE|ACTOR"));

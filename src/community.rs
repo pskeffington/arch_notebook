@@ -1,15 +1,17 @@
 //! Deterministic structural community partitioning for chart exploration.
 //!
-//! This is a dependency-free, **single-level greedy modularity local-move**
-//! heuristic. It is not Louvain or Leiden. It treats each distinct unordered
-//! entity pair as one unweighted edge, ignores self-links and edges with an
-//! unknown endpoint, uses modularity resolution `gamma = 1.0`, visits entities
-//! in UUID order (so labels cannot affect membership), and performs at most 50
-//! full sweeps.
-//! Any disconnected fragments left with the same provisional label are split
-//! into connected communities after optimization. Isolates remain singleton
-//! communities. These are exploratory structural partitions, not ground-truth
-//! social groups.
+//! Dependency-free deterministic modularity heuristics for chart exploration.
+//! The communication hierarchy uses directed modularity with separate
+//! in/out strengths, preserves distinct arc direction through quotient levels,
+//! and treats undirected links as reciprocal arcs. It is not Louvain or Leiden:
+//! it uses local moves, resolution `gamma = 1.0`, UUID-ordered traversal, and
+//! at most 50 sweeps. Each relationship record contributes one unit of weight
+//! to its directed arc; undirected records contribute to both directions.
+//! Dates, confidence, and relationship type do not affect membership. The
+//! legacy simple-graph partition helper remains for undirected analyses.
+//! Disconnected fragments sharing a provisional label are split by weak
+//! connectivity. Isolates remain singleton communities. These are exploratory
+//! structural partitions, not ground-truth social groups.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -182,6 +184,7 @@ where
 /// is the number of distinct underlying entity pairs between its endpoints.
 /// The returned levels start with the existing entity-level partition; each
 /// later level contains unions of groups from the previous level.
+#[cfg(test)]
 pub(super) fn detected_community_hierarchy<'a, E, L>(entities: E, edges: L) -> Vec<Vec<Vec<Uuid>>>
 where
     E: IntoIterator<Item = (Uuid, &'a str)>,
@@ -271,6 +274,257 @@ where
     levels
 }
 
+/// Directed modularity hierarchy for communication graphs. Directed links
+/// contribute one arc; undirected links contribute one arc in each direction.
+/// Repeated records accumulate as arc weight at entity level. Coarser quotient
+/// arcs sum those record weights. Community connectivity remains weak
+/// connectivity so a one-way communication path can still belong to one
+/// inspectable group.
+pub(super) fn detected_directed_community_hierarchy<'a, E, L>(
+    entities: E,
+    edges: L,
+) -> Vec<Vec<Vec<Uuid>>>
+where
+    E: IntoIterator<Item = (Uuid, &'a str)>,
+    L: IntoIterator<Item = (Uuid, Uuid, bool)>,
+{
+    const MAX_LEVELS: usize = 8;
+
+    let entities: Vec<_> = entities.into_iter().collect();
+    let mut ordered_entities: Vec<_> = entities.iter().map(|(id, _)| *id).collect();
+    ordered_entities.sort_unstable();
+    ordered_entities.dedup();
+    if ordered_entities.is_empty() {
+        return Vec::new();
+    }
+    let id_to_index: HashMap<_, _> = ordered_entities
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (*id, index))
+        .collect();
+    let mut arcs = HashMap::<(usize, usize), usize>::new();
+    for (from, to, directed) in edges {
+        let (Some(&from), Some(&to)) = (id_to_index.get(&from), id_to_index.get(&to)) else {
+            continue;
+        };
+        if from == to {
+            continue;
+        }
+        let weight = arcs.entry((from, to)).or_default();
+        *weight = weight.saturating_add(1);
+        if !directed {
+            let weight = arcs.entry((to, from)).or_default();
+            *weight = weight.saturating_add(1);
+        }
+    }
+    let weighted_arcs: Vec<_> = arcs
+        .iter()
+        .map(|(&(from, to), &weight)| (from, to, weight))
+        .collect();
+    let base_partition = partition_weighted_directed_graph(ordered_entities.len(), &weighted_arcs);
+    let mut current_groups: Vec<Vec<Uuid>> = base_partition
+        .iter()
+        .map(|members| {
+            members
+                .iter()
+                .map(|&index| ordered_entities[index])
+                .collect()
+        })
+        .collect();
+    if current_groups.len() < 2 {
+        return vec![current_groups];
+    }
+
+    let mut levels = vec![current_groups.clone()];
+    let mut community_by_entity = HashMap::new();
+    for (community, members) in current_groups.iter().enumerate() {
+        for entity in members {
+            community_by_entity.insert(*entity, community);
+        }
+    }
+    let mut quotient_weights = HashMap::<(usize, usize), usize>::new();
+    for ((from, to), weight) in arcs {
+        let (Some(&from_entity), Some(&to_entity)) =
+            (ordered_entities.get(from), ordered_entities.get(to))
+        else {
+            continue;
+        };
+        let (Some(&from), Some(&to)) = (
+            community_by_entity.get(&from_entity),
+            community_by_entity.get(&to_entity),
+        ) else {
+            continue;
+        };
+        *quotient_weights.entry((from, to)).or_default() += weight;
+    }
+
+    for _ in 1..MAX_LEVELS {
+        let weighted_arcs: Vec<_> = quotient_weights
+            .iter()
+            .map(|(&(from, to), &weight)| (from, to, weight))
+            .collect();
+        let partition = partition_weighted_directed_graph(current_groups.len(), &weighted_arcs);
+        if partition.len() >= current_groups.len() || partition.is_empty() {
+            break;
+        }
+        let mut current_to_next = vec![0; current_groups.len()];
+        let mut next_groups = Vec::with_capacity(partition.len());
+        for (next_id, children) in partition.iter().enumerate() {
+            let mut members = Vec::new();
+            for &child in children {
+                current_to_next[child] = next_id;
+                members.extend(current_groups[child].iter().copied());
+            }
+            members.sort_unstable();
+            next_groups.push(members);
+        }
+        let mut next_weights = HashMap::<(usize, usize), usize>::new();
+        for ((from, to), weight) in quotient_weights {
+            *next_weights
+                .entry((current_to_next[from], current_to_next[to]))
+                .or_default() += weight;
+        }
+        levels.push(next_groups.clone());
+        current_groups = next_groups;
+        quotient_weights = next_weights;
+    }
+    levels
+}
+
+/// Greedy directed modularity local moves (Leicht–Newman form) over a weighted
+/// arc list. The null model uses separate in/out strengths; candidate links
+/// count arcs in both directions. Final labels are split by weak connectivity.
+fn partition_weighted_directed_graph(
+    node_count: usize,
+    arcs: &[(usize, usize, usize)],
+) -> Vec<Vec<usize>> {
+    if node_count == 0 {
+        return Vec::new();
+    }
+    let mut weights = HashMap::<(usize, usize), usize>::new();
+    for &(from, to, weight) in arcs {
+        if from < node_count && to < node_count && weight > 0 {
+            *weights.entry((from, to)).or_default() += weight;
+        }
+    }
+    let mut outgoing = vec![Vec::<(usize, usize)>::new(); node_count];
+    let mut incoming = vec![Vec::<(usize, usize)>::new(); node_count];
+    let mut out_degree = vec![0_usize; node_count];
+    let mut in_degree = vec![0_usize; node_count];
+    for ((from, to), weight) in weights {
+        outgoing[from].push((to, weight));
+        incoming[to].push((from, weight));
+        out_degree[from] = out_degree[from].saturating_add(weight);
+        in_degree[to] = in_degree[to].saturating_add(weight);
+    }
+    for neighbors in outgoing.iter_mut().chain(incoming.iter_mut()) {
+        neighbors.sort_unstable_by_key(|(neighbor, _)| *neighbor);
+    }
+    let total_weight: usize = out_degree.iter().sum();
+    let mut community = (0..node_count).collect::<Vec<_>>();
+    if total_weight > 0 {
+        let mut community_out: Vec<f64> = out_degree.iter().map(|&degree| degree as f64).collect();
+        let mut community_in: Vec<f64> = in_degree.iter().map(|&degree| degree as f64).collect();
+        let mut links_by_community = HashMap::<usize, usize>::new();
+        let mut candidates = Vec::new();
+        for _ in 0..MAX_SWEEPS {
+            let mut moved = false;
+            for node in 0..node_count {
+                let old = community[node];
+                let node_out = out_degree[node] as f64;
+                let node_in = in_degree[node] as f64;
+                community_out[old] -= node_out;
+                community_in[old] -= node_in;
+                links_by_community.clear();
+                for &(neighbor, weight) in &outgoing[node] {
+                    if neighbor == node {
+                        continue;
+                    }
+                    *links_by_community.entry(community[neighbor]).or_default() += weight;
+                }
+                for &(neighbor, weight) in &incoming[node] {
+                    if neighbor == node {
+                        continue;
+                    }
+                    *links_by_community.entry(community[neighbor]).or_default() += weight;
+                }
+                candidates.clear();
+                candidates.extend(links_by_community.keys().copied());
+                candidates.sort_unstable();
+                let score = |candidate: usize| {
+                    links_by_community.get(&candidate).copied().unwrap_or(0) as f64
+                        - RESOLUTION
+                            * (node_out * community_in[candidate]
+                                + node_in * community_out[candidate])
+                            / total_weight as f64
+                };
+                let mut best = old;
+                let mut best_score = score(old);
+                for &candidate in &candidates {
+                    let candidate_score = score(candidate);
+                    if candidate_score > best_score + MOVE_EPSILON {
+                        best = candidate;
+                        best_score = candidate_score;
+                    }
+                }
+                community[node] = best;
+                community_out[best] += node_out;
+                community_in[best] += node_in;
+                moved |= best != old;
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+
+    let mut weak_neighbors = vec![Vec::new(); node_count];
+    for (from, neighbors) in outgoing.iter().enumerate() {
+        for &(to, _) in neighbors {
+            weak_neighbors[from].push(to);
+            weak_neighbors[to].push(from);
+        }
+    }
+    for neighbors in &mut weak_neighbors {
+        neighbors.sort_unstable();
+        neighbors.dedup();
+    }
+    let mut by_label = HashMap::<usize, Vec<usize>>::new();
+    for (node, label) in community.into_iter().enumerate() {
+        by_label.entry(label).or_default().push(node);
+    }
+    let mut groups = Vec::new();
+    for members in by_label.values() {
+        let allowed: HashSet<_> = members.iter().copied().collect();
+        let mut visited = HashSet::new();
+        for &seed in members {
+            if !visited.insert(seed) {
+                continue;
+            }
+            let mut queue = VecDeque::from([seed]);
+            let mut group = Vec::new();
+            while let Some(node) = queue.pop_front() {
+                group.push(node);
+                for &neighbor in &weak_neighbors[node] {
+                    if allowed.contains(&neighbor) && visited.insert(neighbor) {
+                        queue.push_back(neighbor);
+                    }
+                }
+            }
+            group.sort_unstable();
+            groups.push(group);
+        }
+    }
+    groups.sort_by(|first, second| {
+        second
+            .len()
+            .cmp(&first.len())
+            .then_with(|| first.first().cmp(&second.first()))
+    });
+    groups
+}
+
+#[cfg(test)]
 fn partition_weighted_graph(node_count: usize, edges: &[(usize, usize, usize)]) -> Vec<Vec<usize>> {
     if node_count == 0 {
         return Vec::new();
@@ -412,7 +666,10 @@ fn modularity_move_score(
 
 #[cfg(test)]
 mod tests {
-    use super::{detected_communities, detected_community_hierarchy, partition_weighted_graph};
+    use super::{
+        detected_communities, detected_community_hierarchy, detected_directed_community_hierarchy,
+        partition_weighted_directed_graph, partition_weighted_graph,
+    };
     use std::collections::{HashMap, HashSet, VecDeque};
     use uuid::Uuid;
 
@@ -439,6 +696,106 @@ mod tests {
         let second = partition_weighted_graph(4, &edges);
         assert_eq!(first, second);
         assert_eq!(first, vec![vec![0, 1], vec![2, 3]]);
+    }
+
+    #[test]
+    fn directed_modularity_keeps_one_way_star_arcs_distinct_and_transpose_stable() {
+        let nodes: Vec<_> = (1..=4).map(|index| (id(index), "entity")).collect();
+        let outgoing = [
+            (id(1), id(2), true),
+            (id(1), id(3), true),
+            (id(1), id(4), true),
+        ];
+        let incoming: Vec<_> = outgoing
+            .iter()
+            .map(|&(from, to, directed)| (to, from, directed))
+            .collect();
+        let detect = |edges: &[(Uuid, Uuid, bool)]| {
+            detected_directed_community_hierarchy(
+                nodes.iter().map(|(entity, name)| (*entity, *name)),
+                edges.iter().copied(),
+            )
+        };
+
+        let outward = detect(&outgoing);
+        let inward = detect(&incoming);
+        assert_eq!(outward, inward, "transposing all arcs preserves modularity");
+        assert_eq!(outward[0].len(), 4, "a one-way star has no dense module");
+        let undirected = detected_communities(
+            nodes.iter().map(|(entity, name)| (*entity, *name)),
+            outgoing.iter().map(|&(from, to, _)| (from, to)),
+        );
+        assert_ne!(outward[0], undirected, "direction changes the partition");
+    }
+
+    #[test]
+    fn directed_hierarchy_is_deterministic_and_preserves_reciprocity() {
+        let nodes: Vec<_> = (1..=6).map(|index| (id(index), "entity")).collect();
+        let arcs = [
+            (id(1), id(2), true),
+            (id(1), id(2), true),
+            (id(2), id(1), true),
+            (id(3), id(4), false),
+            (id(5), id(6), true),
+        ];
+        let hierarchy = detected_directed_community_hierarchy(
+            nodes.iter().map(|(entity, name)| (*entity, *name)),
+            arcs,
+        );
+        let flattened: HashSet<_> = hierarchy[0].iter().flatten().copied().collect();
+        assert_eq!(flattened, nodes.iter().map(|(entity, _)| *entity).collect());
+        assert!(hierarchy[0].iter().all(|group| !group.is_empty()));
+        assert_eq!(
+            detected_directed_community_hierarchy(
+                nodes.iter().map(|(entity, name)| (*entity, *name)),
+                [
+                    (id(1), id(2), true),
+                    (id(2), id(1), true),
+                    (id(3), id(4), false),
+                    (id(5), id(6), true),
+                ],
+            ),
+            hierarchy,
+            "repeated directed records do not perturb the result"
+        );
+        assert_eq!(
+            detected_directed_community_hierarchy(
+                nodes.iter().map(|(entity, name)| (*entity, *name)),
+                arcs.into_iter().rev(),
+            ),
+            hierarchy,
+            "arc insertion order does not perturb the result"
+        );
+    }
+
+    #[test]
+    fn directed_weighted_modularity_uses_relationship_strength_against_a_bridge() {
+        let strong_silos = [
+            (0, 1, 8),
+            (1, 0, 8),
+            (2, 3, 8),
+            (3, 2, 8),
+            (1, 2, 1),
+            (2, 1, 1),
+        ];
+        let dominant_bridge = [
+            (0, 1, 8),
+            (1, 0, 8),
+            (2, 3, 8),
+            (3, 2, 8),
+            (1, 2, 40),
+            (2, 1, 40),
+        ];
+        assert_eq!(
+            partition_weighted_directed_graph(4, &strong_silos),
+            vec![vec![0, 1], vec![2, 3]],
+            "a weak bridge does not absorb two dense reciprocal groups"
+        );
+        assert_eq!(
+            partition_weighted_directed_graph(4, &dominant_bridge),
+            vec![vec![0, 1, 2, 3]],
+            "high relationship volume changes the modularity grouping"
+        );
     }
 
     #[test]
