@@ -299,3 +299,16 @@ The final screen-space coarsening step now uses the quotient graph. Communities 
 - **Regression:** `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::dense_chart_paints_community_quotient_edges_instead_of_sampled_routes -- --exact --nocapture` — **PASS**. The test clicks a rendered parent, verifies the child quotient level, clicks a rendered community node, checks the exact 750-member focus set, waits for the asynchronous dense overview, and confirms `FOCUSED GROUP OVERVIEW` is rendered.
 - **Full optimized suite:** `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline` — **PASS**, 232 passed, 0 failed, 20 ignored, 16.88 s. `cargo fmt --all -- --check` and `git diff --check` — **PASS**.
 - **Outcome:** compressed-parent navigation now reaches a visible exact community member set in headless UI coverage. Clinton mailbox and native display/GPU acceptance remain open.
+
+
+## Complete topology adjacency for screen coarsening — 2026-12-12
+
+- **Task / owner:** Continue large-scale topology UI acceptance; implementation session.
+- **Source:** branch `codex/ui-00-chart-nested-conditions`, baseline `aec439628d82f64d1b141a3ec4731188298cd234`.
+- **Change:** Removed the 32-neighbor cap from the worker-precomputed quotient adjacency used by 40 px same-cell coarsening. Every nonzero distinct-endpoint-pair tie now participates in deciding whether two colliding quotient vertices are connected and may merge. Neighbor IDs are sorted for deterministic frame traversal. This does not alter the modularity partitions or interaction edge-page ranking.
+- **Focused regression:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline quotient_coarsening_neighbor_cache_preserves_all_ties_with_stable_order -- --nocapture` — **PASS**, 1 passed, 0 failed.
+- **Graph test group:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline community_ -- --nocapture` — **PASS**, 16 passed, 0 failed, 2 opt-in stress tests ignored; includes hierarchy bridge protection, quotient coarsening aggregation, deterministic weighted layouts, and chart rendering.
+- **Formatting / whitespace:** `cargo fmt --all -- --check` and `git diff --check` — **PASS**, exit 0.
+- **Scale memory/performance check:** optimized and debug opt-in `community_hierarchy_worker_handles_100k_entities_and_1m_links` were attempted. In each run, the test executable was launched but the command session stopped emitting output and no cargo/rustc/test process remained; neither run produced a test result. Status: **BLOCKED / no scale claim**. The 100k/1m adjacency-cache memory and runtime impact is still unmeasured.
+- **Tradeoff:** retaining all quotient adjacency consumes O(V+E) additional neighbor-index storage instead of O(V·32) bounded storage. It removes false omissions in graph connectivity but requires the outstanding scale run to quantify the cost.
+- **Outcome:** complete quotient-tie coverage for screen coarsening **PASS** in focused and graph-group tests; 100k/1m performance and memory impact **BLOCKED**; native GUI/GPU and Clinton-corpus acceptance remain open.

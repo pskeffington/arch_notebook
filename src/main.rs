@@ -21743,7 +21743,7 @@ fn detected_community_analysis_snapshot(
                     })
                     .or_default() += interaction.distinct_endpoint_pair_count;
             }
-            strongest_quotient_neighbors(level_groups.len(), quotient_weights)
+            quotient_neighbors(level_groups.len(), quotient_weights)
         })
         .collect();
     CommunityAnalysis {
@@ -21762,7 +21762,7 @@ fn detected_community_analysis_snapshot(
     }
 }
 
-fn strongest_quotient_neighbors(
+fn quotient_neighbors(
     node_count: usize,
     weighted_edges: HashMap<(usize, usize), usize>,
 ) -> Vec<Vec<usize>> {
@@ -21777,10 +21777,10 @@ fn strongest_quotient_neighbors(
     neighbors
         .into_iter()
         .map(|mut adjacent| {
-            adjacent.sort_unstable_by(|left, right| {
-                right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0))
-            });
-            adjacent.truncate(DENSE_TOPOLOGY_COARSENING_NEIGHBOR_LIMIT);
+            // Keep the complete quotient adjacency. A per-node top-k list can
+            // drop a real tie when both endpoints have high degree, making
+            // connected nodes in one screen cell overlap without coarsening.
+            adjacent.sort_unstable_by_key(|(neighbor, _)| *neighbor);
             adjacent.into_iter().map(|(neighbor, _)| neighbor).collect()
         })
         .collect()
@@ -40133,7 +40133,6 @@ struct DenseEntityOverview {
 }
 
 const DENSE_COMMUNITY_GRAPH_CELL_SIZE: f32 = 40.0;
-const DENSE_TOPOLOGY_COARSENING_NEIGHBOR_LIMIT: usize = 32;
 
 #[derive(Debug, Default)]
 struct DenseCommunityGraphNode {
@@ -66436,19 +66435,19 @@ mod tests {
     }
 
     #[test]
-    fn quotient_coarsening_neighbor_cache_keeps_strongest_ties_with_stable_order() {
+    fn quotient_coarsening_neighbor_cache_preserves_all_ties_with_stable_order() {
         let weighted_edges = (1..=40).map(|neighbor| ((0, neighbor), neighbor)).collect();
 
-        let neighbors = super::strongest_quotient_neighbors(41, weighted_edges);
+        let neighbors = super::quotient_neighbors(41, weighted_edges);
 
         assert_eq!(
             neighbors[0],
-            (9..=40).rev().collect::<Vec<_>>(),
-            "the bounded cache retains the 32 ties with greatest distinct-pair weight"
+            (1..=40).collect::<Vec<_>>(),
+            "all quotient ties remain available for topology-aware coarsening"
         );
         assert!(
             neighbors[1].contains(&0),
-            "a low-ranked tie remains discoverable from its low-degree endpoint"
+            "adjacency is symmetric even when endpoint weights differ"
         );
     }
 
