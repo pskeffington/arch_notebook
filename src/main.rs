@@ -40824,6 +40824,9 @@ struct DenseCommunityGraphOverview {
 struct DenseTopologyFocusRenderData {
     communities: HashSet<usize>,
     hierarchy_vertices_by_level: Vec<Vec<usize>>,
+    focus_hierarchy_bridges_by_level: Vec<HashSet<(usize, usize)>>,
+    focus_hierarchy_articulation_vertices_by_level: Vec<HashSet<usize>>,
+    focus_hierarchy_core_numbers_by_level: Vec<Vec<usize>>,
     internal_interaction_indices: Vec<usize>,
     boundary_interaction_count: usize,
     boundary_record_count: usize,
@@ -40834,7 +40837,7 @@ fn dense_topology_focus_render_data(
     analysis: &CommunityAnalysis,
     communities: HashSet<usize>,
 ) -> DenseTopologyFocusRenderData {
-    let hierarchy_vertices_by_level = if analysis.hierarchy_levels.is_empty() {
+    let hierarchy_vertices_by_level: Vec<Vec<usize>> = if analysis.hierarchy_levels.is_empty() {
         vec![
             (0..analysis.groups.len())
                 .filter(|community| communities.contains(community))
@@ -40858,9 +40861,92 @@ fn dense_topology_focus_render_data(
             })
             .collect()
     };
+    let mut focus_hierarchy_bridges_by_level =
+        Vec::with_capacity(hierarchy_vertices_by_level.len());
+    let mut focus_hierarchy_articulation_vertices_by_level =
+        Vec::with_capacity(hierarchy_vertices_by_level.len());
+    let mut focus_hierarchy_core_numbers_by_level =
+        Vec::with_capacity(hierarchy_vertices_by_level.len());
+    for (level, focus_vertices) in hierarchy_vertices_by_level.iter().enumerate() {
+        let Some(neighbors) = analysis.hierarchy_neighbors.get(level) else {
+            focus_hierarchy_bridges_by_level.push(
+                analysis
+                    .hierarchy_bridges
+                    .get(level)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            focus_hierarchy_articulation_vertices_by_level.push(
+                analysis
+                    .hierarchy_articulation_vertices
+                    .get(level)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            focus_hierarchy_core_numbers_by_level.push(
+                analysis
+                    .hierarchy_core_numbers
+                    .get(level)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            continue;
+        };
+
+        let mut local_index_by_global = vec![usize::MAX; neighbors.len()];
+        for (local_index, &global_index) in focus_vertices.iter().enumerate() {
+            if let Some(slot) = local_index_by_global.get_mut(global_index) {
+                *slot = local_index;
+            }
+        }
+        let focused_neighbors: Vec<Vec<usize>> = focus_vertices
+            .iter()
+            .map(|&global_index| {
+                neighbors
+                    .get(global_index)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&global_neighbor| {
+                        local_index_by_global
+                            .get(global_neighbor)
+                            .copied()
+                            .filter(|&local_neighbor| local_neighbor != usize::MAX)
+                    })
+                    .collect()
+            })
+            .collect();
+        let focus_bridges = quotient_graph_bridges(&focused_neighbors)
+            .into_iter()
+            .map(|(first, second)| {
+                let (first, second) = (focus_vertices[first], focus_vertices[second]);
+                if first < second {
+                    (first, second)
+                } else {
+                    (second, first)
+                }
+            })
+            .collect();
+        let focus_articulation_vertices = quotient_graph_articulation_vertices(&focused_neighbors)
+            .into_iter()
+            .map(|local_index| focus_vertices[local_index])
+            .collect();
+        let local_core_numbers = quotient_graph_core_numbers(&focused_neighbors);
+        let mut focus_core_numbers = vec![0; neighbors.len()];
+        for (&global_index, core_number) in focus_vertices.iter().zip(local_core_numbers) {
+            if let Some(slot) = focus_core_numbers.get_mut(global_index) {
+                *slot = core_number;
+            }
+        }
+        focus_hierarchy_bridges_by_level.push(focus_bridges);
+        focus_hierarchy_articulation_vertices_by_level.push(focus_articulation_vertices);
+        focus_hierarchy_core_numbers_by_level.push(focus_core_numbers);
+    }
     let mut render_data = DenseTopologyFocusRenderData {
         communities,
         hierarchy_vertices_by_level,
+        focus_hierarchy_bridges_by_level,
+        focus_hierarchy_articulation_vertices_by_level,
+        focus_hierarchy_core_numbers_by_level,
         ..Default::default()
     };
     for (index, interaction) in analysis.interactions.iter().enumerate() {
@@ -40994,6 +41080,20 @@ fn dense_community_graph_overview_with_focus_render_data(
             ..Default::default()
         };
     }
+    let focused_metrics = focus_vertices.and(focus_render_data);
+    let quotient_bridges = focused_metrics
+        .and_then(|data| data.focus_hierarchy_bridges_by_level.get(hierarchy_level))
+        .or_else(|| analysis.hierarchy_bridges.get(hierarchy_level));
+    let quotient_articulation_vertices = focused_metrics
+        .and_then(|data| {
+            data.focus_hierarchy_articulation_vertices_by_level
+                .get(hierarchy_level)
+        })
+        .or_else(|| {
+            analysis
+                .hierarchy_articulation_vertices
+                .get(hierarchy_level)
+        });
     let mut visible_positions = vec![None; topology_community_count];
     let mut visible_cells = vec![None; topology_community_count];
     let hierarchy_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
@@ -41034,9 +41134,12 @@ fn dense_community_graph_overview_with_focus_render_data(
         ));
     }
 
-    let core_numbers = analysis
-        .hierarchy_core_numbers
-        .get(hierarchy_level)
+    let core_numbers = focused_metrics
+        .and_then(|data| {
+            data.focus_hierarchy_core_numbers_by_level
+                .get(hierarchy_level)
+        })
+        .or_else(|| analysis.hierarchy_core_numbers.get(hierarchy_level))
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let maximum_core_number = focus_vertices.map_or_else(
@@ -41094,9 +41197,7 @@ fn dense_community_graph_overview_with_focus_render_data(
         let is_core_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
             core_representative_by_cell.get(&cell) == Some(&hierarchy_community)
         });
-        let is_quotient_articulation = analysis
-            .hierarchy_articulation_vertices
-            .get(hierarchy_level)
+        let is_quotient_articulation = quotient_articulation_vertices
             .is_some_and(|vertices| vertices.contains(&hierarchy_community));
         protected_hierarchy_vertices[hierarchy_community] = is_core_representative
             || is_quotient_articulation
@@ -41154,7 +41255,6 @@ fn dense_community_graph_overview_with_focus_render_data(
         }
     };
     if let Some(neighbors) = analysis.hierarchy_neighbors.get(hierarchy_level) {
-        let bridges = analysis.hierarchy_bridges.get(hierarchy_level);
         let neighbor_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
             Some(vertices) => Box::new(vertices.iter().copied()),
             None => Box::new(0..topology_community_count),
@@ -41169,7 +41269,7 @@ fn dense_community_graph_overview_with_focus_render_data(
                 } else {
                     (second, first)
                 };
-                if bridges.is_some_and(|bridges| bridges.contains(&edge)) {
+                if quotient_bridges.is_some_and(|bridges| bridges.contains(&edge)) {
                     continue;
                 }
                 merge_same_cell_neighbors(first, second);
@@ -41246,9 +41346,7 @@ fn dense_community_graph_overview_with_focus_render_data(
         let mut y = 0.0;
         let member_count = members.len() as f32;
         for (hierarchy_community, position) in members {
-            if analysis
-                .hierarchy_articulation_vertices
-                .get(hierarchy_level)
+            if quotient_articulation_vertices
                 .is_some_and(|vertices| vertices.contains(&hierarchy_community))
             {
                 node.quotient_articulation_count += 1;
@@ -41342,7 +41440,7 @@ fn dense_community_graph_overview_with_focus_render_data(
                 .get(interaction.second_community)
                 .copied()
                 .flatten(),
-            analysis.hierarchy_bridges.get(hierarchy_level),
+            quotient_bridges,
         ) {
             (Some(first), Some(second), Some(bridges)) if first != second => {
                 let edge = if first < second {
@@ -67719,6 +67817,104 @@ mod tests {
         assert!(overview.community_to_node[2].is_none());
         assert!(overview.community_to_node[3].is_none());
         assert_eq!(overview.boundary_record_count, 5);
+    }
+
+    #[test]
+    fn focused_parent_recomputes_cut_metrics_on_its_induced_graph() {
+        let groups: Vec<_> = (0..4)
+            .map(|index| vec![Uuid::from_u128(index + 1)])
+            .collect();
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels: vec![vec![vec![0], vec![1], vec![2], vec![3]]],
+            hierarchy_neighbors: vec![vec![vec![1, 3], vec![0, 2], vec![1, 3], vec![0, 2]]],
+            hierarchy_bridges: vec![HashSet::new()],
+            hierarchy_articulation_vertices: vec![HashSet::new()],
+            hierarchy_core_numbers: vec![vec![2; 4]],
+            quotient_positions: vec![(32_768, 32_768); 4],
+            interactions: vec![
+                super::CommunityInteraction {
+                    first_community: 0,
+                    second_community: 1,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                },
+                super::CommunityInteraction {
+                    first_community: 1,
+                    second_community: 2,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                },
+                super::CommunityInteraction {
+                    first_community: 2,
+                    second_community: 3,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                },
+                super::CommunityInteraction {
+                    first_community: 0,
+                    second_community: 3,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let focus = HashSet::from([0, 1, 2]);
+        let render_data = super::dense_topology_focus_render_data(&analysis, focus.clone());
+
+        assert_eq!(analysis.hierarchy_bridges[0], HashSet::new());
+        assert_eq!(analysis.hierarchy_articulation_vertices[0], HashSet::new());
+        assert_eq!(
+            render_data.focus_hierarchy_bridges_by_level[0],
+            HashSet::from([(0, 1), (1, 2)])
+        );
+        assert_eq!(
+            render_data.focus_hierarchy_articulation_vertices_by_level[0],
+            HashSet::from([1]),
+            "the selected path creates a quotient cut vertex absent from the full cycle"
+        );
+        assert_eq!(
+            render_data.focus_hierarchy_core_numbers_by_level[0],
+            [1, 1, 1, 0]
+        );
+
+        let overview = super::dense_community_graph_overview_with_focus_render_data(
+            &analysis,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0)),
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+            Some(&focus),
+            Some(&render_data),
+        );
+
+        assert_eq!(
+            overview.nodes.len(),
+            3,
+            "the induced cut vertex stays visible between its two peers"
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.quotient_articulation_count)
+                .sum::<usize>(),
+            1
+        );
+        assert!(
+            overview
+                .nodes
+                .iter()
+                .any(|node| { node.communities == [1] && node.quotient_articulation_count == 1 })
+        );
+        assert_eq!(overview.edges.len(), 2);
+        assert!(overview.edges.iter().all(|edge| edge.is_quotient_bridge));
+        assert!(overview.edges.iter().all(|edge| {
+            super::dense_community_graph_edge_stroke(edge).color
+                == super::DENSE_COMMUNITY_BRIDGE_COLOR
+        }));
     }
 
     #[test]
