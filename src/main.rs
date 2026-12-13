@@ -1000,6 +1000,8 @@ struct CommunityAnalysis {
     /// Normalized quotient-graph positions, indexed by community id and
     /// computed off the UI thread without changing source entity positions.
     quotient_positions: Vec<(u16, u16)>,
+    /// Independently computed weighted graph layouts for each modularity level.
+    hierarchy_positions: Vec<Vec<(u16, u16)>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -6871,6 +6873,7 @@ impl App {
         thread::spawn(move || {
             let mut analysis = detected_community_analysis_snapshot(&entities, &links);
             analysis.quotient_positions = community_quotient_layout(&analysis);
+            analysis.hierarchy_positions = community_hierarchy_quotient_layout(&analysis);
             let _ = sender.send(CommunityAnalysisWorkerResult {
                 chart_id,
                 graph_revision,
@@ -19390,17 +19393,220 @@ fn community_quotient_layout(analysis: &CommunityAnalysis) -> Vec<(u16, u16)> {
         .collect()
 }
 
-fn community_graph_screen_position(
+fn community_hierarchy_quotient_layout(analysis: &CommunityAnalysis) -> Vec<Vec<(u16, u16)>> {
+    use crate::layout::{LayoutNode, LayoutSettings};
+
+    let mut layouts = Vec::with_capacity(analysis.hierarchy_levels.len());
+    for (level_index, groups) in analysis.hierarchy_levels.iter().enumerate() {
+        if level_index == 0 {
+            layouts.push(analysis.quotient_positions.clone());
+            continue;
+        }
+        if groups.is_empty() {
+            layouts.push(Vec::new());
+            continue;
+        }
+
+        let mut base_community_to_level = vec![None; analysis.groups.len()];
+        for (level_community, base_communities) in groups.iter().enumerate() {
+            for &base_community in base_communities {
+                if let Some(slot) = base_community_to_level.get_mut(base_community) {
+                    *slot = Some(level_community);
+                }
+            }
+        }
+
+        let mut edge_weights = BTreeMap::<(usize, usize), usize>::new();
+        for interaction in &analysis.interactions {
+            let (Some(Some(first)), Some(Some(second))) = (
+                base_community_to_level.get(interaction.first_community),
+                base_community_to_level.get(interaction.second_community),
+            ) else {
+                continue;
+            };
+            if first == second {
+                continue;
+            }
+            let pair = if first < second {
+                (*first, *second)
+            } else {
+                (*second, *first)
+            };
+            *edge_weights.entry(pair).or_default() += interaction.distinct_endpoint_pair_count;
+        }
+
+        let nodes: Vec<_> = groups
+            .iter()
+            .enumerate()
+            .map(|(level_community, base_communities)| {
+                let angle = std::f32::consts::TAU * level_community as f32 / groups.len() as f32
+                    - std::f32::consts::FRAC_PI_2;
+                let entity_count: usize = base_communities
+                    .iter()
+                    .filter_map(|base| analysis.groups.get(*base))
+                    .map(Vec::len)
+                    .sum();
+                let radius =
+                    (0.34 - (entity_count as f32).log2().max(0.0) * 0.008).clamp(0.18, 0.34);
+                LayoutNode {
+                    x: 0.5 + angle.cos() * radius,
+                    y: 0.5 + angle.sin() * radius,
+                    pinned: false,
+                    community: level_community,
+                }
+            })
+            .collect();
+        let edges: Vec<_> = edge_weights
+            .into_iter()
+            .map(|((first, second), weight)| (first, second, weight.max(1) as f32))
+            .collect();
+        let positions = crate::layout::force_layout_weighted(
+            &nodes,
+            &edges,
+            LayoutSettings {
+                iterations: 12,
+                seed: 0x4849_4552_4152_4348 ^ level_index as u64,
+            },
+        );
+        layouts.push(
+            positions
+                .into_iter()
+                .map(|(x, y)| {
+                    (
+                        (x.clamp(0.0, 1.0) * u16::MAX as f32).round() as u16,
+                        (y.clamp(0.0, 1.0) * u16::MAX as f32).round() as u16,
+                    )
+                })
+                .collect(),
+        );
+    }
+
+    const CHILD_CLUSTER_RADIUS: f32 = 0.12;
+    for child_level in (0..layouts.len().saturating_sub(1)).rev() {
+        let (finer, coarser) = layouts.split_at_mut(child_level + 1);
+        let child_positions = &mut finer[child_level];
+        let parent_positions = &mut coarser[0];
+        let child_groups = &analysis.hierarchy_levels[child_level];
+        let parent_groups = &analysis.hierarchy_levels[child_level + 1];
+
+        let mut parent_by_base = vec![None; analysis.groups.len()];
+        for (parent_id, base_communities) in parent_groups.iter().enumerate() {
+            for &base_community in base_communities {
+                if let Some(parent) = parent_by_base.get_mut(base_community) {
+                    *parent = Some(parent_id);
+                }
+            }
+        }
+        let mut children_by_parent = vec![Vec::new(); parent_groups.len()];
+        for (child_id, base_communities) in child_groups.iter().enumerate() {
+            if let Some(parent_id) = base_communities
+                .first()
+                .and_then(|base| parent_by_base.get(*base))
+                .copied()
+                .flatten()
+            {
+                if let Some(children) = children_by_parent.get_mut(parent_id) {
+                    children.push(child_id);
+                }
+            }
+        }
+
+        for (parent_id, child_ids) in children_by_parent.iter().enumerate() {
+            if child_ids.is_empty() {
+                continue;
+            }
+            let mut center_x = 0.0;
+            let mut center_y = 0.0;
+            for &child_id in child_ids {
+                let Some(&(x, y)) = child_positions.get(child_id) else {
+                    continue;
+                };
+                center_x += x as f32 / u16::MAX as f32;
+                center_y += y as f32 / u16::MAX as f32;
+            }
+            center_x /= child_ids.len() as f32;
+            center_y /= child_ids.len() as f32;
+            let max_radius = child_ids
+                .iter()
+                .filter_map(|child_id| child_positions.get(*child_id))
+                .map(|&(x, y)| {
+                    let dx = x as f32 / u16::MAX as f32 - center_x;
+                    let dy = y as f32 / u16::MAX as f32 - center_y;
+                    (dx * dx + dy * dy).sqrt()
+                })
+                .fold(0.0_f32, f32::max);
+            let scale = if max_radius > CHILD_CLUSTER_RADIUS {
+                CHILD_CLUSTER_RADIUS / max_radius
+            } else {
+                1.0
+            };
+            let Some(parent_position) = parent_positions.get_mut(parent_id) else {
+                continue;
+            };
+            let anchor_margin = CHILD_CLUSTER_RADIUS + 0.02;
+            let anchor_x = (parent_position.0 as f32 / u16::MAX as f32)
+                .clamp(anchor_margin, 1.0 - anchor_margin);
+            let anchor_y = (parent_position.1 as f32 / u16::MAX as f32)
+                .clamp(anchor_margin, 1.0 - anchor_margin);
+            *parent_position = (
+                (anchor_x * u16::MAX as f32).round() as u16,
+                (anchor_y * u16::MAX as f32).round() as u16,
+            );
+            for &child_id in child_ids {
+                let Some(child_position) = child_positions.get_mut(child_id) else {
+                    continue;
+                };
+                let x = child_position.0 as f32 / u16::MAX as f32;
+                let y = child_position.1 as f32 / u16::MAX as f32;
+                child_position.0 = ((anchor_x + (x - center_x) * scale).clamp(0.02, 0.98)
+                    * u16::MAX as f32)
+                    .round() as u16;
+                child_position.1 = ((anchor_y + (y - center_y) * scale).clamp(0.02, 0.98)
+                    * u16::MAX as f32)
+                    .round() as u16;
+            }
+        }
+    }
+    layouts
+}
+
+fn hierarchy_graph_screen_position(
     analysis: &CommunityAnalysis,
-    community_id: usize,
+    hierarchy_level: usize,
+    level_community: usize,
     rect: egui::Rect,
     zoom: f32,
     pan: egui::Vec2,
 ) -> Option<egui::Pos2> {
-    let &(x, y) = analysis.quotient_positions.get(community_id)?;
+    let position = analysis
+        .hierarchy_positions
+        .get(hierarchy_level)
+        .and_then(|positions| positions.get(level_community))
+        .copied();
+    let position = position
+        .or_else(|| {
+            analysis
+                .hierarchy_levels
+                .get(hierarchy_level)
+                .and_then(|groups| groups.get(level_community))
+                .and_then(|base_communities| {
+                    let mut positions = base_communities
+                        .iter()
+                        .filter_map(|community| analysis.quotient_positions.get(*community));
+                    let first = positions.next()?;
+                    let (mut x, mut y, mut count) = (first.0 as f32, first.1 as f32, 1.0);
+                    for &(next_x, next_y) in positions {
+                        x += next_x as f32;
+                        y += next_y as f32;
+                        count += 1.0;
+                    }
+                    Some(((x / count) as u16, (y / count) as u16))
+                })
+        })
+        .or_else(|| analysis.quotient_positions.get(level_community).copied())?;
     let base = egui::pos2(
-        rect.left() + x as f32 / u16::MAX as f32 * rect.width(),
-        rect.top() + y as f32 / u16::MAX as f32 * rect.height(),
+        rect.left() + position.0 as f32 / u16::MAX as f32 * rect.width(),
+        rect.top() + position.1 as f32 / u16::MAX as f32 * rect.height(),
     );
     Some(rect.center() + (base - rect.center()) * zoom + pan)
 }
@@ -21449,6 +21655,7 @@ fn detected_community_analysis_snapshot(
         proxy_entity_ids,
         proxy_counts_by_community,
         quotient_positions: Vec::new(),
+        hierarchy_positions: Vec::new(),
     }
 }
 
@@ -33500,7 +33707,12 @@ impl eframe::App for App {
                             }
                         }
                         if let Some((center, pointer)) = clicked_graph_cluster {
-                            let next_zoom = clamp_chart_zoom(self.chart_zoom * 2.0);
+                            let hierarchy_level_count = self
+                                .community_analysis
+                                .as_deref()
+                                .map_or(0, |analysis| analysis.hierarchy_levels.len());
+                            let next_zoom =
+                                dense_topology_zoom_in(self.chart_zoom, hierarchy_level_count);
                             if next_zoom > self.chart_zoom {
                                 let graph_relative_center =
                                     center - rect.center() - self.chart_pan;
@@ -39770,6 +39982,22 @@ fn dense_topology_hierarchy_level(level_count: usize, zoom: f32) -> usize {
     (zoom_out_fraction * (level_count - 1) as f32).round() as usize
 }
 
+fn dense_topology_zoom_for_level(level: usize, level_count: usize) -> f32 {
+    if level_count <= 1 {
+        return 1.0;
+    }
+    1.0 - level.min(level_count - 1) as f32 / (level_count - 1) as f32 * 0.75
+}
+
+fn dense_topology_zoom_in(zoom: f32, level_count: usize) -> f32 {
+    let current_level = dense_topology_hierarchy_level(level_count, zoom);
+    if current_level > 0 {
+        dense_topology_zoom_for_level(current_level - 1, level_count)
+    } else {
+        clamp_chart_zoom(zoom * 2.0)
+    }
+}
+
 fn dense_community_graph_node_radius(node: &DenseCommunityGraphNode) -> f32 {
     (3.0 + (node.communities.len() as f32).sqrt() * 0.65).clamp(3.0, 9.0)
 }
@@ -39788,27 +40016,16 @@ fn dense_community_graph_overview(
     let topology_community_count = level_groups.map_or(analysis.groups.len(), Vec::len);
     let mut cells = BTreeMap::<(i32, i32), Vec<(usize, egui::Pos2)>>::new();
     for hierarchy_community in 0..topology_community_count {
-        let singleton = [hierarchy_community];
-        let base_communities = level_groups
-            .map(|groups| groups[hierarchy_community].as_slice())
-            .unwrap_or(&singleton);
-        let mut x = 0.0;
-        let mut y = 0.0;
-        let mut positioned = 0usize;
-        for &community_id in base_communities {
-            let Some(position) =
-                community_graph_screen_position(analysis, community_id, rect, zoom, pan)
-            else {
-                continue;
-            };
-            x += position.x;
-            y += position.y;
-            positioned += 1;
-        }
-        if positioned == 0 {
+        let Some(position) = hierarchy_graph_screen_position(
+            analysis,
+            hierarchy_level,
+            hierarchy_community,
+            rect,
+            zoom,
+            pan,
+        ) else {
             continue;
-        }
-        let position = egui::pos2(x / positioned as f32, y / positioned as f32);
+        };
         if !rect.expand(12.0).contains(position) {
             continue;
         }
@@ -63267,6 +63484,10 @@ mod tests {
                     .collect(),
             ],
             hierarchy_levels: vec![vec![vec![0], vec![1]], vec![vec![0, 1]]],
+            hierarchy_positions: vec![
+                vec![(16_384, 32_768), (49_152, 32_768)],
+                vec![(32_768, 16_384)],
+            ],
             community_by_entity,
             interactions: vec![interaction],
             quotient_positions: vec![(16_384, 32_768), (49_152, 32_768)],
@@ -65608,6 +65829,26 @@ mod tests {
     }
 
     #[test]
+    fn parent_click_zoom_advances_one_hierarchy_level_at_a_time() {
+        for level_count in 2..=8 {
+            for current_level in 1..level_count {
+                let current_zoom = super::dense_topology_zoom_for_level(current_level, level_count);
+                assert_eq!(
+                    super::dense_topology_hierarchy_level(level_count, current_zoom),
+                    current_level
+                );
+                let next_zoom = super::dense_topology_zoom_in(current_zoom, level_count);
+                assert_eq!(
+                    super::dense_topology_hierarchy_level(level_count, next_zoom),
+                    current_level - 1,
+                    "one parent click should reveal exactly one child level"
+                );
+                assert!(next_zoom > current_zoom);
+            }
+        }
+    }
+
+    #[test]
     fn dense_quotient_edge_hover_uses_distance_to_the_rendered_segment() {
         let start = egui::pos2(10.0, 10.0);
         let end = egui::pos2(30.0, 10.0);
@@ -67135,14 +67376,24 @@ mod tests {
             level.len() == analysis.groups.len() && level.iter().all(|group| group.len() == 1)
         }));
         assert!(analysis.hierarchy_levels.len() <= 8);
+        assert_eq!(
+            analysis.hierarchy_positions.len(),
+            analysis.hierarchy_levels.len(),
+            "each quotient level has its own precomputed graph layout"
+        );
+        assert!(
+            analysis
+                .hierarchy_positions
+                .iter()
+                .zip(&analysis.hierarchy_levels)
+                .all(|(positions, groups)| positions.len() == groups.len())
+        );
+        let hierarchy_level_count = analysis.hierarchy_levels.len();
+        let community_counts: Vec<_> = analysis.hierarchy_levels.iter().map(Vec::len).collect();
         println!(
             "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} elapsed_ms={}",
-            analysis.hierarchy_levels.len(),
-            analysis
-                .hierarchy_levels
-                .iter()
-                .map(Vec::len)
-                .collect::<Vec<_>>(),
+            hierarchy_level_count,
+            community_counts,
             started.elapsed().as_millis(),
         );
     }
@@ -67275,12 +67526,86 @@ mod tests {
         let mut positioned = analysis;
         positioned.quotient_positions = first;
         let left =
-            super::community_graph_screen_position(&positioned, 0, rect, 1.0, egui::Vec2::ZERO)
+            super::hierarchy_graph_screen_position(&positioned, 0, 0, rect, 1.0, egui::Vec2::ZERO)
                 .unwrap();
         let right =
-            super::community_graph_screen_position(&positioned, 1, rect, 1.0, egui::Vec2::ZERO)
+            super::hierarchy_graph_screen_position(&positioned, 0, 1, rect, 1.0, egui::Vec2::ZERO)
                 .unwrap();
         assert!(left.distance_sq(right) > 1.0);
+    }
+
+    #[test]
+    fn parent_quotient_layout_uses_parent_edges_instead_of_child_centroids() {
+        let base_positions = vec![
+            (6_554, 13_107),
+            (7_864, 52_428),
+            (57_327, 13_107),
+            (58_638, 52_428),
+        ];
+        let analysis = super::CommunityAnalysis {
+            groups: (1..=4)
+                .map(|entity| vec![Uuid::from_u128(entity)])
+                .collect(),
+            hierarchy_levels: vec![
+                vec![vec![0], vec![1], vec![2], vec![3]],
+                vec![vec![0, 1], vec![2, 3]],
+            ],
+            interactions: vec![
+                super::CommunityInteraction {
+                    first_community: 0,
+                    second_community: 2,
+                    distinct_endpoint_pair_count: 8,
+                    ..Default::default()
+                },
+                super::CommunityInteraction {
+                    first_community: 1,
+                    second_community: 3,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                },
+            ],
+            quotient_positions: base_positions.clone(),
+            ..Default::default()
+        };
+
+        let first = super::community_hierarchy_quotient_layout(&analysis);
+        let second = super::community_hierarchy_quotient_layout(&analysis);
+
+        assert_eq!(first, second, "all hierarchy layouts are deterministic");
+        assert_ne!(
+            first[0], base_positions,
+            "base layout offsets are nested beneath their graph-level parents"
+        );
+        assert_eq!(first[1].len(), 2);
+        let original_child_centroid = (
+            ((base_positions[0].0 as usize + base_positions[1].0 as usize) / 2) as u16,
+            ((base_positions[0].1 as usize + base_positions[1].1 as usize) / 2) as u16,
+        );
+        assert_ne!(
+            first[1][0], original_child_centroid,
+            "parent positions follow the weighted parent graph rather than raw child centroids"
+        );
+        assert_ne!(first[1][0], first[1][1]);
+        for (parent_id, child_ids) in [[0, 1], [2, 3]].iter().enumerate() {
+            let child_center = (
+                ((first[0][child_ids[0]].0 as usize + first[0][child_ids[1]].0 as usize) / 2)
+                    as u16,
+                ((first[0][child_ids[0]].1 as usize + first[0][child_ids[1]].1 as usize) / 2)
+                    as u16,
+            );
+            assert!(
+                first[1][parent_id].0.abs_diff(child_center.0) <= 1
+                    && first[1][parent_id].1.abs_diff(child_center.1) <= 1,
+                "parent anchor remains at the center of its children for click-to-zoom"
+            );
+        }
+        let mut without_edges = analysis.clone();
+        without_edges.interactions.clear();
+        assert_ne!(
+            first[1],
+            super::community_hierarchy_quotient_layout(&without_edges)[1],
+            "distinct-pair parent ties affect the coarse layout"
+        );
     }
 
     #[test]
