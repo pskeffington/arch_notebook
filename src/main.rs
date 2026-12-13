@@ -1007,6 +1007,9 @@ struct CommunityAnalysis {
     /// Quotient bridge edges by hierarchy level. These graph cuts remain
     /// visible when screen-space coarsening merges other connected vertices.
     hierarchy_bridges: Vec<HashSet<(usize, usize)>>,
+    /// Quotient articulation vertices by hierarchy level. Removing one
+    /// disconnects its component, so screen-space coarsening keeps it explicit.
+    hierarchy_articulation_vertices: Vec<HashSet<usize>>,
     community_by_entity: HashMap<Uuid, usize>,
     interactions: Vec<CommunityInteraction>,
     cross_community_record_count: usize,
@@ -22061,6 +22064,10 @@ fn detected_community_analysis_snapshot(
         .iter()
         .map(|neighbors| quotient_graph_bridges(neighbors))
         .collect();
+    let hierarchy_articulation_vertices: Vec<HashSet<usize>> = hierarchy_neighbors
+        .iter()
+        .map(|neighbors| quotient_graph_articulation_vertices(neighbors))
+        .collect();
     // Quotient cut ties appear first in dense graph pages at every hierarchy
     // scale. Within that structural class, broader distinct-pair ties rank
     // before repeated-record volume.
@@ -22084,6 +22091,7 @@ fn detected_community_analysis_snapshot(
         hierarchy_neighbors,
         hierarchy_core_numbers,
         hierarchy_bridges,
+        hierarchy_articulation_vertices,
         community_by_entity,
         interactions,
         cross_community_record_count,
@@ -22226,6 +22234,60 @@ fn quotient_graph_bridges(neighbors: &[Vec<usize>]) -> HashSet<(usize, usize)> {
         }
     }
     bridges
+}
+
+/// Find articulation vertices in a simple undirected graph with an iterative
+/// Tarjan traversal so very deep quotient components do not recurse on the
+/// stack. Invalid and self neighbors are ignored like the bridge detector.
+fn quotient_graph_articulation_vertices(neighbors: &[Vec<usize>]) -> HashSet<usize> {
+    let node_count = neighbors.len();
+    let mut discovery = vec![0usize; node_count];
+    let mut low = vec![0usize; node_count];
+    let mut parent = vec![None; node_count];
+    let mut child_count = vec![0usize; node_count];
+    let mut articulation_vertices = HashSet::new();
+    let mut time = 0usize;
+
+    for root in 0..node_count {
+        if discovery[root] != 0 {
+            continue;
+        }
+        time += 1;
+        discovery[root] = time;
+        low[root] = time;
+        let mut stack = vec![(root, 0usize)];
+        while let Some((node, next_neighbor)) = stack.last_mut() {
+            let current = *node;
+            let neighbor = neighbors[current].get(*next_neighbor).copied();
+            if let Some(neighbor) = neighbor {
+                *next_neighbor += 1;
+                if neighbor >= node_count || neighbor == current {
+                    continue;
+                }
+                if discovery[neighbor] == 0 {
+                    parent[neighbor] = Some(current);
+                    child_count[current] += 1;
+                    time += 1;
+                    discovery[neighbor] = time;
+                    low[neighbor] = time;
+                    stack.push((neighbor, 0));
+                } else if parent[current] != Some(neighbor) {
+                    low[current] = low[current].min(discovery[neighbor]);
+                }
+            } else {
+                let (finished, _) = stack.pop().expect("DFS frame exists");
+                if let Some(predecessor) = parent[finished] {
+                    if parent[predecessor].is_some() && low[finished] >= discovery[predecessor] {
+                        articulation_vertices.insert(predecessor);
+                    }
+                    low[predecessor] = low[predecessor].min(low[finished]);
+                } else if child_count[finished] > 1 {
+                    articulation_vertices.insert(finished);
+                }
+            }
+        }
+    }
+    articulation_vertices
 }
 
 fn network_analysis_method_card(case: &CaseFile) -> NetworkAnalysisMethodCard {
@@ -33425,7 +33487,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are nodes · tie strength = distinct entity pairs · amber edges = quotient bridges · hover shows record volume · gold rings = proxies · violet rings = articulation entities".to_owned()
+                                "TOPOLOGY GRAPH · communities are nodes · edge weight = distinct entity pairs · amber bridge = edge removal disconnects this level · mint ring = quotient articulation community · violet ring = entity articulation · gold ring = proxy".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -33554,7 +33616,7 @@ impl eframe::App for App {
                                         nearest_hover = Some((
                                             distance,
                                             format!(
-                                                "Graph node {} ↔ {}{} · {} source community pairs on this page · {} relationship records · {} distinct entity pairs · {} forward / {} reverse / {} undirected. Exact records are available in Analysis.",
+                                                "Graph node {} ↔ {}{} · {} source community-pair ties · {} relationship records · {} distinct entity pairs across these ties · {} forward / {} reverse / {} undirected. A quotient bridge is one edge whose removal disconnects this hierarchy-level component. Exact records are available in Analysis.",
                                                 edge.first_node + 1,
                                                 edge.second_node + 1,
                                                 if edge.is_quotient_bridge { " · QUOTIENT BRIDGE CUT" } else { "" },
@@ -34309,15 +34371,33 @@ impl eframe::App for App {
                                         ),
                                     );
                                 }
+                                if node.quotient_articulation_count > 0 {
+                                    p.circle_stroke(
+                                        center,
+                                        radius
+                                            + if node.articulation_count > 0 {
+                                                9.5
+                                            } else if node.proxy_count > 0 {
+                                                7.0
+                                            } else {
+                                                4.5
+                                            },
+                                        egui::Stroke::new(
+                                            1.2_f32,
+                                            DENSE_COMMUNITY_ARTICULATION_COLOR,
+                                        ),
+                                    );
+                                }
                                 if response.hover_pos().is_some_and(|pointer| {
                                     pointer.distance_sq(center) <= (radius + 2.0).powi(2)
                                 }) {
                                     response = response.on_hover_text(format!(
-                                        "{} detected communities · {} entities · {} proxy entities · {} articulation entities · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+                                        "{} detected communities · {} entities · {} proxy entities · {} entity articulation points · {} quotient articulation communities · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
                                         node.communities.len(),
                                         node.entity_count,
                                         node.proxy_count,
                                         node.articulation_count,
+                                        node.quotient_articulation_count,
                                         node.internal_interaction_count,
                                         node.internal_distinct_endpoint_pair_count,
                                         node.internal_record_count,
@@ -40681,6 +40761,7 @@ struct DenseEntityOverview {
 
 const DENSE_COMMUNITY_GRAPH_CELL_SIZE: f32 = 40.0;
 const DENSE_COMMUNITY_BRIDGE_COLOR: egui::Color32 = egui::Color32::from_rgb(245, 190, 92);
+const DENSE_COMMUNITY_ARTICULATION_COLOR: egui::Color32 = egui::Color32::from_rgb(106, 218, 188);
 
 #[derive(Debug, Default)]
 struct DenseCommunityGraphNode {
@@ -40689,6 +40770,7 @@ struct DenseCommunityGraphNode {
     entity_count: usize,
     proxy_count: usize,
     articulation_count: usize,
+    quotient_articulation_count: usize,
     internal_interaction_count: usize,
     internal_record_count: usize,
     internal_distinct_endpoint_pair_count: usize,
@@ -40992,8 +41074,9 @@ fn dense_community_graph_overview_with_focus_render_data(
     // Within each collision cell, merge only vertices joined by a real
     // quotient tie. Transitive merges therefore represent connected pieces of
     // the local quotient graph, and isolated vertices remain independently
-    // inspectable. Vertices containing proxy or articulation entities remain
-    // separate so their broker/cut role is not swallowed by visual coarsening.
+    // inspectable. Vertices containing proxy or articulation entities, or
+    // articulation vertices in the quotient graph, remain separate so their
+    // broker/cut role is not swallowed by visual coarsening.
     // One maximum-core representative per visible cell remains as an anchor;
     // dense-core peers in that cell can still coarsen.
     // Use the precomputed topology shortlist so edge pagination cannot alter
@@ -41011,7 +41094,12 @@ fn dense_community_graph_overview_with_focus_render_data(
         let is_core_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
             core_representative_by_cell.get(&cell) == Some(&hierarchy_community)
         });
+        let is_quotient_articulation = analysis
+            .hierarchy_articulation_vertices
+            .get(hierarchy_level)
+            .is_some_and(|vertices| vertices.contains(&hierarchy_community));
         protected_hierarchy_vertices[hierarchy_community] = is_core_representative
+            || is_quotient_articulation
             || base_communities.iter().any(|&community_id| {
                 analysis
                     .proxy_counts_by_community
@@ -41158,6 +41246,13 @@ fn dense_community_graph_overview_with_focus_render_data(
         let mut y = 0.0;
         let member_count = members.len() as f32;
         for (hierarchy_community, position) in members {
+            if analysis
+                .hierarchy_articulation_vertices
+                .get(hierarchy_level)
+                .is_some_and(|vertices| vertices.contains(&hierarchy_community))
+            {
+                node.quotient_articulation_count += 1;
+            }
             let singleton = [hierarchy_community];
             let base_communities = level_groups
                 .map(|groups| groups[hierarchy_community].as_slice())
@@ -64756,20 +64851,21 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|text| text.contains("violet rings = articulation entities")),
+                .any(|text| text.contains("violet ring = entity articulation")
+                    && text.contains("mint ring = quotient articulation community")),
             "the dense topology legend explains articulation marks"
         );
         assert!(
             texts
                 .iter()
-                .any(|text| text.contains("tie strength = distinct entity pairs")),
+                .any(|text| text.contains("edge weight = distinct entity pairs")),
             "the dense topology legend discloses pair-weighted edge strength"
         );
         assert!(
             texts
                 .iter()
-                .any(|text| text.contains("amber edges = quotient bridges")),
-            "the dense topology legend distinguishes graph cuts"
+                .any(|text| text.contains("amber bridge = edge removal disconnects this level")),
+            "the dense topology legend explains the quotient cut semantics"
         );
         fn has_articulation_ring(shape: &egui::Shape) -> bool {
             match shape {
@@ -67878,6 +67974,97 @@ mod tests {
     }
 
     #[test]
+    fn dense_screen_compression_preserves_quotient_articulation_vertices() {
+        // Two triangles sharing one quotient vertex have no bridge edges,
+        // but removing their shared vertex separates the quotient graph.
+        let neighbors = vec![
+            vec![1, 2],
+            vec![0, 2],
+            vec![0, 1, 3, 4],
+            vec![2, 4],
+            vec![2, 3],
+        ];
+        assert!(super::quotient_graph_bridges(&neighbors).is_empty());
+        let articulation_vertices = super::quotient_graph_articulation_vertices(&neighbors);
+        assert_eq!(articulation_vertices, HashSet::from([2]));
+
+        let groups: Vec<_> = (0..5)
+            .map(|index| vec![Uuid::from_u128(index + 1)])
+            .collect();
+        let mut interactions = Vec::new();
+        for (first, adjacent) in neighbors.iter().enumerate() {
+            for &second in adjacent.iter().filter(|&&second| first < second) {
+                interactions.push(super::CommunityInteraction {
+                    first_community: first,
+                    second_community: second,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                });
+            }
+        }
+        let same_position = (32_768, 32_768);
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels: vec![(0..5).map(|community| vec![community]).collect()],
+            hierarchy_neighbors: vec![neighbors],
+            hierarchy_core_numbers: vec![vec![0; 5]],
+            hierarchy_articulation_vertices: vec![articulation_vertices],
+            quotient_positions: vec![same_position; 5],
+            interactions,
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+
+        let overview =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+
+        assert_eq!(
+            overview.nodes.len(),
+            3,
+            "each triangle's peer pair can coarsen, but their shared cut vertex stays explicit"
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.quotient_articulation_count)
+                .sum::<usize>(),
+            1
+        );
+        assert!(
+            overview.nodes.iter().any(|node| {
+                node.quotient_articulation_count == 1
+                    && node.communities == [2]
+                    && node.articulation_count == 0
+            }),
+            "quotient articulation is kept distinct from entity-level articulation"
+        );
+    }
+
+    #[test]
+    fn quotient_articulation_detection_handles_roots_and_disconnected_components() {
+        let neighbors = vec![
+            vec![1, 2],
+            vec![0, 2],
+            vec![0, 1],
+            vec![4],
+            vec![3, 5],
+            vec![4],
+            vec![6, usize::MAX],
+        ];
+        assert_eq!(
+            super::quotient_graph_articulation_vertices(&neighbors),
+            HashSet::from([4]),
+            "a cycle root is not a cut vertex; the middle of a disconnected path is"
+        );
+        assert_eq!(
+            super::quotient_graph_articulation_vertices(&[vec![1, 2], vec![0], vec![0]]),
+            HashSet::from([0]),
+            "a DFS root with multiple child components is an articulation vertex"
+        );
+    }
+
+    #[test]
     fn dense_screen_compression_preserves_quotient_bridge_cuts() {
         let groups: Vec<_> = (0..4)
             .map(|index| vec![Uuid::from_u128(index + 1)])
@@ -69697,6 +69884,20 @@ mod tests {
         let hierarchy_level_count = analysis.hierarchy_levels.len();
         let community_counts: Vec<_> = analysis.hierarchy_levels.iter().map(Vec::len).collect();
         assert_eq!(
+            analysis.hierarchy_articulation_vertices.len(),
+            hierarchy_level_count,
+            "the worker computes quotient articulation vertices at every hierarchy level"
+        );
+        assert!(
+            analysis
+                .hierarchy_articulation_vertices
+                .iter()
+                .zip(&analysis.hierarchy_levels)
+                .all(|(articulation_vertices, groups)| articulation_vertices
+                    .iter()
+                    .all(|&vertex| vertex < groups.len()))
+        );
+        assert_eq!(
             analysis
                 .articulation_counts_by_community
                 .iter()
@@ -69753,6 +69954,15 @@ mod tests {
                 .sum::<usize>(),
             analysis.articulation_points.len(),
             "articulation entities remain represented after hierarchy compression"
+        );
+        assert_eq!(
+            quotient_view
+                .nodes
+                .iter()
+                .map(|node| node.quotient_articulation_count)
+                .sum::<usize>(),
+            analysis.hierarchy_articulation_vertices[coarsest_level].len(),
+            "quotient articulation communities remain explicit after screen compression"
         );
         assert!(
             quotient_view.edges.len() <= super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
@@ -69954,7 +70164,7 @@ mod tests {
         }
         let peak_rss_after_worker_kib = process_peak_rss_kib();
         println!(
-            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} quotient_articulation_entities={} clicked_focus_communities={} clicked_focus_entities={} clicked_boundary_ties={} clicked_boundary_pairs={} clicked_boundary_records={} cold_quotient_frame_ms={:.3} warm_quotient_frame_ms={:.3} elapsed_ms={} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
+            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} quotient_articulation_entities={} quotient_articulation_communities={} clicked_focus_communities={} clicked_focus_entities={} clicked_boundary_ties={} clicked_boundary_pairs={} clicked_boundary_records={} cold_quotient_frame_ms={:.3} warm_quotient_frame_ms={:.3} elapsed_ms={} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
             hierarchy_level_count,
             community_counts,
             quotient_view.nodes.len(),
@@ -69973,6 +70183,11 @@ mod tests {
                 .nodes
                 .iter()
                 .map(|node| node.articulation_count)
+                .sum::<usize>(),
+            quotient_view
+                .nodes
+                .iter()
+                .map(|node| node.quotient_articulation_count)
                 .sum::<usize>(),
             focused_detail_view.focus_community_count,
             focused_detail_entity_count,

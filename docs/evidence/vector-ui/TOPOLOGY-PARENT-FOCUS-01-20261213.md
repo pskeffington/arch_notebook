@@ -6,6 +6,8 @@ Fix the large-chart interaction where clicking a compressed quotient node advanc
 
 This connects visual compression to graph semantics: community hierarchy supplies the quotient vertices; quotient edges aggregate source interactions and distinct endpoint pairs; screen coarsening only merges adjacent quotient vertices in the same cell; bridge edges and proxy/articulation-bearing communities remain separately visible. One deterministic representative from the maximum non-trivial k-core per occupied cell remains as a dense-backbone anchor, while its connected peers can still compress. Parent focus then follows the selected vertex's descendants while accounting for cut ties leaving that subgraph.
 
+The chart legend and edge hover now explain the graph semantics directly: an amber quotient bridge is a single edge whose removal disconnects that hierarchy-level component, while edge weight is the number of distinct entity pairs represented by its source community-pair ties. Relationship-record volume remains a separate hover count and does not inflate structural edge weight.
+
 ## Acceptance
 
 - Focused hierarchy excludes vertices outside the selected parent descendant set: PASS (headless regression asserts unrelated communities map to no visible node).
@@ -14,6 +16,7 @@ This connects visual compression to graph semantics: community hierarchy supplie
 - Parent boundary ties and source-record volume are counted: PASS (headless regression: 2 boundary interactions, 7 records).
 - Large fixture parent scope excludes unrelated base communities and accounts exactly for selected parent entities: PASS (production hierarchy test on 100k entities / 1m records).
 - Rendered quotient node click enters parent focus, starts the background index, and displays the focused detail state: PASS (headless egui press/release regression).
+- Dense chart legend discloses distinct-pair weighting and the quotient-bridge cut property: PASS (`dense_chart_paints_community_quotient_edges_instead_of_sampled_routes`).
 - Large fixture native parent click no longer expands every base community: BLOCKED (native pointer input was unavailable in this desktop session).
 - Native GPU/compositor timing and real Clinton corpus: NOT RUN / unavailable in this workspace.
 
