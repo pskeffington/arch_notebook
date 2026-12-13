@@ -70278,6 +70278,24 @@ mod tests {
             "deterministic source sampling must be repeatable"
         );
         assert!(first.0[50] > first.0[0]);
+
+        let layer_count = 1_100;
+        let mut layered_graph = vec![Vec::new(); layer_count * 2];
+        for layer in 0..layer_count - 1 {
+            for left in 0..2 {
+                for right in 0..2 {
+                    let first = layer * 2 + left;
+                    let second = (layer + 1) * 2 + right;
+                    layered_graph[first].push(second);
+                    layered_graph[second].push(first);
+                }
+            }
+        }
+        let (layered_scores, layered_sources) =
+            super::approximate_undirected_betweenness_nano(&layered_graph);
+        assert_eq!(layered_sources, 64);
+        assert!(layered_scores.iter().any(|score| *score > 0));
+        assert!(layered_scores.iter().all(|score| *score <= 1_000_000_000));
     }
 
     #[test]

@@ -89,7 +89,7 @@ Cross-community proxies now rank first by normalized undirected vertex betweenne
 
 ### Betweenness validation and scale cost
 
-- `normalized_betweenness_is_exact_for_small_graphs_and_repeatable_when_sampled`: PASS (path and star centralities match normalized Brandes values; 100-vertex path sampling uses the same 64 deterministic sources on repeated runs).
+- `normalized_betweenness_is_exact_for_small_graphs_and_repeatable_when_sampled`: PASS (path and star centralities match normalized Brandes values; 100-vertex path sampling uses the same 64 deterministic sources on repeated runs; a 2,200-vertex layered graph with more than `2^1024` shortest paths produces bounded scores using log-space path counts).
 - `community_proxy_ranking_uses_betweenness_before_neighbor_spread`: PASS (higher betweenness ranks first even when its participation coefficient is lower).
 - `detected_community_proxy_counts_only_other_communities`: PASS (proxy betweenness remains unchanged when ten duplicate records are added; record count changes from 5 to 15).
 - `analysis_packet_reports_detected_communities_and_cross_group_records`: PASS (finding packet exposes normalized betweenness and exact `12/12` source coverage for its small fixture).
@@ -98,6 +98,7 @@ Cross-community proxies now rank first by normalized undirected vertex betweenne
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline`: PASS (241 passed, 0 failed, 21 ignored; 79.72 s).
 - `cargo fmt --all -- --check` and `git diff --check`: PASS.
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-focus-20261213 cargo build --release --locked --offline`: PASS (after the final proxy comparator regression; 2m33s; binary SHA-256 `03dd85a96376bad03c866a8774cd1437567d59dd6faf4b2928475ffc9dceb3b5`; five pre-existing dead-code warnings).
+- Clinton corpus rerun: NOT RUN; the documented PDF, case JSON, and SQLite input under `/home/sysadmin/Research.Databases/TRANSCRIBE/` were absent in this session. The targeted topology and corpus acceptance fixtures remain available for when the share is mounted.
 
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked participation_coefficient_measures_distinct_neighbor_spread -- --nocapture`: PASS (balanced, concentrated, single-community, and no-neighbor cases).
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked detected_community_proxy_counts_only_other_communities -- --nocapture`: PASS (real proxy fixture score 0.560; adding 10 duplicate relationship records leaves the score and community partition unchanged while record volume rises from 5 to 15).
