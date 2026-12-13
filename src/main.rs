@@ -68065,6 +68065,60 @@ mod tests {
     }
 
     #[test]
+    fn quotient_articulation_matches_vertex_removal_oracle_for_all_graphs_through_six_vertices() {
+        fn component_count(neighbors: &[Vec<usize>], removed: Option<usize>) -> usize {
+            let mut seen = vec![false; neighbors.len()];
+            let mut count = 0;
+            for root in 0..neighbors.len() {
+                if Some(root) == removed || seen[root] {
+                    continue;
+                }
+                count += 1;
+                seen[root] = true;
+                let mut stack = vec![root];
+                while let Some(vertex) = stack.pop() {
+                    for &neighbor in &neighbors[vertex] {
+                        if neighbor < neighbors.len()
+                            && Some(neighbor) != removed
+                            && !seen[neighbor]
+                        {
+                            seen[neighbor] = true;
+                            stack.push(neighbor);
+                        }
+                    }
+                }
+            }
+            count
+        }
+
+        for node_count in 0..=6 {
+            let possible_edges: Vec<_> = (0..node_count)
+                .flat_map(|first| ((first + 1)..node_count).map(move |second| (first, second)))
+                .collect();
+            for edge_mask in 0..(1usize << possible_edges.len()) {
+                let mut neighbors = vec![Vec::new(); node_count];
+                for (edge_index, &(first, second)) in possible_edges.iter().enumerate() {
+                    if edge_mask & (1 << edge_index) != 0 {
+                        neighbors[first].push(second);
+                        neighbors[second].push(first);
+                    }
+                }
+                let original_components = component_count(&neighbors, None);
+                let expected: HashSet<_> = (0..node_count)
+                    .filter(|&vertex| {
+                        component_count(&neighbors, Some(vertex)) > original_components
+                    })
+                    .collect();
+                assert_eq!(
+                    super::quotient_graph_articulation_vertices(&neighbors),
+                    expected,
+                    "articulation mismatch for n={node_count}, edge mask={edge_mask:#x}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn dense_screen_compression_preserves_quotient_bridge_cuts() {
         let groups: Vec<_> = (0..4)
             .map(|index| vec![Uuid::from_u128(index + 1)])
