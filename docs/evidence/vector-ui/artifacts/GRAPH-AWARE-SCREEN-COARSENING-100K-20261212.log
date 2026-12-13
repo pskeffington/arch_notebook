@@ -62,3 +62,20 @@ Result: all commands exited 0. Cargo check reported existing dead-code
 warnings for DenseEntityOverview fields and dense_visible_community_interactions helpers.
 
 Native rendering/GPU and retained Clinton mailbox input remain unverified.
+
+Rendered parent-node drill-down regression on candidate source:
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline dense_chart_paints_community_quotient_edges_instead_of_sampled_routes -- --nocapture
+Result: exit 0; 1 passed. Test locates the painted merged parent circle,
+dispatches pointer move/press/release at its center, checks chart zoom advances
+to the child level, then confirms the next rendered frame shows both child
+communities.
+
+Full optimized suite with rendered parent click path:
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline
+Result: exit 0; 229 passed, 0 failed, 20 ignored; 15.52 s.
+
+Current environment recheck: retained Clinton mailbox case and mounted SMB/NFS
+share are unavailable; only staged source PDFs are accessible, with no case
+database/.case.json. X11 and Wayland display access are denied. Native visual,
+GPU/compositor, and real-corpus validation remain blocked; headless test results
+must not be presented as those forms of acceptance.

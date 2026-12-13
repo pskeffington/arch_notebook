@@ -63828,6 +63828,64 @@ mod tests {
                 .any(|text| text.starts_with("GRAPH LOD · level 2/2 · 1 topology groups")),
             "zooming out selects the weighted parent quotient level"
         );
+        fn merged_parent_node_center(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Circle(circle)
+                    if circle.fill == egui::Color32::from_rgb(96, 145, 166) =>
+                {
+                    Some(circle.center)
+                }
+                egui::Shape::Vec(children) => children.iter().find_map(merged_parent_node_center),
+                _ => None,
+            }
+        }
+        let parent_center = coarse_shapes
+            .iter()
+            .find_map(|clipped| merged_parent_node_center(&clipped.shape))
+            .expect("coarse hierarchy paints a merged parent node");
+        time += 1.0 / 60.0;
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(parent_center),
+                egui::Event::PointerButton {
+                    pos: parent_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        time += 1.0 / 60.0;
+        let _ = render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerButton {
+                pos: parent_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        assert_eq!(
+            app.chart_zoom, 1.0,
+            "clicking the parent zooms to its child level"
+        );
+        time += 1.0 / 60.0;
+        let child_shapes =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(
+            collect_headless_texts(&child_shapes)
+                .iter()
+                .any(|text| text.starts_with("GRAPH LOD · level 1/2 · 2 topology groups")),
+            "a rendered parent click reveals its two child communities: {:?}",
+            collect_headless_texts(&child_shapes)
+        );
     }
 
     #[test]
