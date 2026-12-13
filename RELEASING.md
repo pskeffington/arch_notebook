@@ -4,6 +4,10 @@ The build workflow creates Linux x86_64 and ARM64 archives, an Arch Linux x86_64
 
 For the first public release, use the step-by-step [0.1.0 first-release walkthrough](docs/first-release-walkthrough.md). It records current blockers, agent handoffs, exact candidate validation, signed dossier requirements, and the published-event asset timing in the repository's workflow.
 
+## Current branch topology QA — 2026-12-13
+
+Compressed topology nodes now report complete distinct neighboring on-screen quotient degree, regardless of which 240-tie detail page is selected. The release-profile 100k-entity/1m-link quotient render passes at 2.888 ms cold and 1.298 ms warm overview preparation; the warm complete frame measures 3.562 ms. The full offline suite passes (249/0/21 ignored). Debug stress samples exceeded 16.7 ms for overview preparation, so the optimized release result is the relevant frame-budget evidence. This branch QA does not establish native GPU rendering, Clinton corpus rendering, or release readiness. See [compressed node degree QA](docs/evidence/vector-ui/COMPRESSED-NODE-DEGREE-01-20261213.md).
+
 ## Release readiness — 2026-11-25
 
 - Current Cargo version: 0.1.0.

@@ -34392,9 +34392,10 @@ impl eframe::App for App {
                                     pointer.distance_sq(center) <= (radius + 2.0).powi(2)
                                 }) {
                                     response = response.on_hover_text(format!(
-                                        "{} detected communities · {} entities · {} proxy entities · {} entity articulation points · {} quotient articulation communities · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+                                        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} proxy entities · {} entity articulation points · {} quotient articulation communities · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
                                         node.communities.len(),
                                         node.entity_count,
+                                        node.distinct_neighbor_node_count,
                                         node.proxy_count,
                                         node.articulation_count,
                                         node.quotient_articulation_count,
@@ -40768,6 +40769,8 @@ struct DenseCommunityGraphNode {
     communities: Vec<usize>,
     center: egui::Pos2,
     entity_count: usize,
+    /// Distinct adjacent on-screen quotient nodes, independent of edge paging.
+    distinct_neighbor_node_count: usize,
     proxy_count: usize,
     articulation_count: usize,
     quotient_articulation_count: usize,
@@ -41005,7 +41008,9 @@ fn dense_topology_zoom_in(zoom: f32, level_count: usize) -> f32 {
 }
 
 fn dense_community_graph_node_radius(node: &DenseCommunityGraphNode) -> f32 {
-    (3.0 + (node.communities.len() as f32).sqrt() * 0.65).clamp(3.0, 9.0)
+    (3.0 + (node.communities.len() as f32).sqrt() * 0.55
+        + (node.distinct_neighbor_node_count as f32).sqrt() * 0.35)
+        .clamp(3.0, 9.0)
 }
 
 fn dense_community_graph_overview(
@@ -41339,6 +41344,7 @@ fn dense_community_graph_overview_with_focus_render_data(
             .map_or(0, |data| data.boundary_distinct_endpoint_pair_count),
         ..Default::default()
     };
+    let mut hierarchy_vertex_to_node = vec![None; topology_community_count];
     for members in cell_groups.into_values() {
         let node_id = overview.nodes.len();
         let mut node = DenseCommunityGraphNode::default();
@@ -41346,6 +41352,7 @@ fn dense_community_graph_overview_with_focus_render_data(
         let mut y = 0.0;
         let member_count = members.len() as f32;
         for (hierarchy_community, position) in members {
+            hierarchy_vertex_to_node[hierarchy_community] = Some(node_id);
             if quotient_articulation_vertices
                 .is_some_and(|vertices| vertices.contains(&hierarchy_community))
             {
@@ -41387,6 +41394,31 @@ fn dense_community_graph_overview_with_focus_render_data(
         }
         node.center = egui::pos2(x / member_count, y / member_count);
         overview.nodes.push(node);
+    }
+
+    // Count each visible compressed node's complete distinct quotient
+    // neighborhood. Unlike the tie details below, this is not paginated and
+    // repeated source records cannot inflate it.
+    if let Some(neighbors) = analysis.hierarchy_neighbors.get(hierarchy_level) {
+        let mut display_neighbors = vec![Vec::new(); overview.nodes.len()];
+        for (vertex, adjacent) in neighbors.iter().enumerate() {
+            let Some(Some(node_id)) = hierarchy_vertex_to_node.get(vertex) else {
+                continue;
+            };
+            for &neighbor in adjacent {
+                let Some(Some(neighbor_node_id)) = hierarchy_vertex_to_node.get(neighbor) else {
+                    continue;
+                };
+                if node_id != neighbor_node_id {
+                    display_neighbors[*node_id].push(*neighbor_node_id);
+                }
+            }
+        }
+        for (node, mut adjacent) in overview.nodes.iter_mut().zip(display_neighbors) {
+            adjacent.sort_unstable();
+            adjacent.dedup();
+            node.distinct_neighbor_node_count = adjacent.len();
+        }
     }
 
     let mut base_to_hierarchy = vec![None; analysis.groups.len()];
@@ -68208,6 +68240,59 @@ mod tests {
             1,
             "internal interaction totals are scoped to the selected edge page"
         );
+    }
+
+    #[test]
+    fn compressed_node_neighbor_degree_uses_full_distinct_quotient_adjacency() {
+        let groups: Vec<_> = (0..4)
+            .map(|index| vec![Uuid::from_u128(index + 1)])
+            .collect();
+        let first_cell = (32_768, 32_768);
+        let second_cell = (55_000, 32_768);
+        let neighbors = vec![vec![1, 2, 3], vec![0, 2, 3], vec![0, 1, 3], vec![0, 1, 2]];
+        let interactions = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+            .into_iter()
+            .map(
+                |(first_community, second_community)| super::CommunityInteraction {
+                    first_community,
+                    second_community,
+                    relationship_record_count: 2,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                },
+            )
+            .collect();
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels: vec![vec![vec![0], vec![1], vec![2], vec![3]]],
+            hierarchy_neighbors: vec![neighbors],
+            hierarchy_core_numbers: vec![vec![0; 4]],
+            quotient_positions: vec![first_cell, first_cell, second_cell, second_cell],
+            interactions,
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+
+        let first_page =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+        let later_page =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 5, 0);
+
+        assert_eq!(first_page.nodes.len(), 2);
+        assert!(
+            first_page
+                .nodes
+                .iter()
+                .all(|node| node.distinct_neighbor_node_count == 1)
+        );
+        assert!(
+            later_page
+                .nodes
+                .iter()
+                .all(|node| node.distinct_neighbor_node_count == 1)
+        );
+        assert_eq!(first_page.edges[0].distinct_endpoint_pair_count, 4);
+        assert!(later_page.edges.is_empty());
     }
 
     #[test]
