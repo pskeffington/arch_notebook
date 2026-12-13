@@ -3652,6 +3652,8 @@ struct App {
     network_groups: Option<std::sync::Arc<Vec<Vec<Uuid>>>>,
     community_analysis: Option<std::sync::Arc<CommunityAnalysis>>,
     community_graph_edge_offset: usize,
+    chart_topology_focus: Option<HashSet<usize>>,
+    topology_focus_level: Option<usize>,
     selected_community_interaction: Option<(usize, usize)>,
     network_bridges: Option<std::sync::Arc<Vec<(Uuid, usize)>>>,
     network_proximity_analysis: Option<(Uuid, std::sync::Arc<proximity::Analysis>)>,
@@ -4428,6 +4430,8 @@ impl Default for App {
             network_groups: None,
             community_analysis: None,
             community_graph_edge_offset: 0,
+            chart_topology_focus: None,
+            topology_focus_level: None,
             selected_community_interaction: None,
             network_bridges: None,
             network_proximity_analysis: None,
@@ -6883,6 +6887,8 @@ impl App {
         self.community_analysis_worker = Some(receiver);
         self.community_analysis = None;
         self.community_graph_edge_offset = 0;
+        self.chart_topology_focus = None;
+        self.topology_focus_level = None;
         self.selected_community_interaction = None;
         self.status = "COMMUNITY DETECTION RUNNING · CHART REMAINS RESPONSIVE".into();
         let context = ctx.clone();
@@ -10028,6 +10034,8 @@ impl App {
             network_groups: None,
             community_analysis: None,
             community_graph_edge_offset: 0,
+            chart_topology_focus: None,
+            topology_focus_level: None,
             selected_community_interaction: None,
             network_bridges: None,
             network_proximity_analysis: None,
@@ -32539,7 +32547,15 @@ impl eframe::App for App {
                                         analysis.groups.len(),
                                         analysis.interactions.iter().map(|item| item.relationship_record_count).sum::<usize>(),
                                     ));
-                                    let edge_count = analysis.interactions.len();
+                                    let edge_count = self.chart_topology_focus.as_ref().map_or(
+                                        analysis.interactions.len(),
+                                        |focus| {
+                                            analysis.interactions.iter().filter(|interaction| {
+                                                focus.contains(&interaction.first_community)
+                                                    && focus.contains(&interaction.second_community)
+                                            }).count()
+                                        },
+                                    );
                                     let last_page_offset = edge_count
                                         .saturating_sub(1)
                                         / DENSE_CHART_COMMUNITY_EDGE_LIMIT
@@ -32547,6 +32563,19 @@ impl eframe::App for App {
                                     self.community_graph_edge_offset = self
                                         .community_graph_edge_offset
                                         .min(last_page_offset);
+                                    if let Some(focus) = self.chart_topology_focus.as_ref() {
+                                        ui.label(format!("PARENT DETAIL · {} base communities", focus.len()));
+                                        if ui.small_button("Show full graph").clicked() {
+                                            self.chart_topology_focus = None;
+                                            self.topology_focus_level = None;
+                                            self.community_graph_edge_offset = 0;
+                                            self.chart_zoom = dense_topology_coarsest_overview_zoom(
+                                                analysis.hierarchy_levels.len(),
+                                            );
+                                            self.chart_pan = egui::Vec2::ZERO;
+                                            self.sync_active_chart_viewport();
+                                        }
+                                    }
                                     let page_start = self.community_graph_edge_offset;
                                     let page_end = (page_start + DENSE_CHART_COMMUNITY_EDGE_LIMIT)
                                         .min(edge_count);
@@ -33048,16 +33077,19 @@ impl eframe::App for App {
                             .as_deref()
                             .filter(|_| topology_quotient_mode)
                             .map(|analysis| {
-                                dense_community_graph_overview(
+                                dense_community_graph_overview_with_focus(
                                     analysis,
                                     rect,
                                     self.chart_zoom,
                                     self.chart_pan,
                                     self.community_graph_edge_offset,
-                                    dense_topology_hierarchy_level(
-                                        analysis.hierarchy_levels.len(),
-                                        self.chart_zoom,
-                                    ),
+                                    self.topology_focus_level.unwrap_or_else(|| {
+                                        dense_topology_hierarchy_level(
+                                            analysis.hierarchy_levels.len(),
+                                            self.chart_zoom,
+                                        )
+                                    }),
+                                    self.chart_topology_focus.as_ref(),
                                 )
                             })
                             .unwrap_or_default();
@@ -33082,9 +33114,23 @@ impl eframe::App for App {
                                 egui::FontId::proportional(8.0),
                                 egui::Color32::from_rgb(145, 178, 190),
                             );
+                            if self.chart_topology_focus.is_some() {
+                                p.text(
+                                    rect.left_top() + egui::vec2(16.0, 58.0),
+                                    egui::Align2::LEFT_TOP,
+                                    format!(
+                                        "PARENT DETAIL · {} communities · {} boundary ties / {} records",
+                                        community_graph_overview.focus_community_count,
+                                        community_graph_overview.boundary_interaction_count,
+                                        community_graph_overview.boundary_record_count,
+                                    ),
+                                    egui::FontId::proportional(8.0),
+                                    egui::Color32::from_rgb(225, 176, 105),
+                                );
+                            }
                         }
                         let mut clicked_community_members = None;
-                        let mut clicked_graph_cluster = None;
+                        let mut clicked_graph_cluster: Option<(egui::Pos2, egui::Pos2, Vec<usize>)> = None;
                         let mut nearest_dense_marker_hover: Option<(f32, String)> = None;
                         if topology_quotient_mode {
                             let pointer = response.hover_pos();
@@ -33908,12 +33954,12 @@ impl eframe::App for App {
                                     } else if let Some(pointer) =
                                         response.interact_pointer_pos()
                                     {
-                                        clicked_graph_cluster = Some((center, pointer));
+                                        clicked_graph_cluster = Some((center, pointer, node.communities.clone()));
                                     }
                                 }
                             }
                         }
-                        if let Some((center, pointer)) = clicked_graph_cluster {
+                        if let Some((center, pointer, communities)) = clicked_graph_cluster {
                             let hierarchy_level_count = self
                                 .community_analysis
                                 .as_deref()
@@ -33921,6 +33967,15 @@ impl eframe::App for App {
                             let next_zoom =
                                 dense_topology_zoom_in(self.chart_zoom, hierarchy_level_count);
                             if next_zoom > self.chart_zoom {
+                                let current_level = dense_topology_hierarchy_level(
+                                    hierarchy_level_count,
+                                    self.chart_zoom,
+                                );
+                                self.topology_focus_level = Some(
+                                    current_level.saturating_sub(1),
+                                );
+                                self.chart_topology_focus = Some(communities.into_iter().collect());
+                                self.community_graph_edge_offset = 0;
                                 let graph_relative_center =
                                     center - rect.center() - self.chart_pan;
                                 self.chart_pan = pointer
@@ -33931,6 +33986,8 @@ impl eframe::App for App {
                             }
                         }
                         if let Some(members) = clicked_community_members {
+                            self.chart_topology_focus = None;
+                            self.topology_focus_level = None;
                             self.set_chart_focus_group(Some(members.iter().copied().collect()));
                             self.chart_fit_entities = Some(members.clone());
                             self.chart_fit_path = None;
@@ -34087,16 +34144,19 @@ impl eframe::App for App {
                         );
                         let navigator_graph_overview = if topology_quotient_mode {
                             self.community_analysis.as_deref().map(|analysis| {
-                                dense_community_graph_overview(
+                                dense_community_graph_overview_with_focus(
                                     analysis,
                                     navigator_map,
                                     1.0,
                                     egui::Vec2::ZERO,
                                     self.community_graph_edge_offset,
-                                    dense_topology_hierarchy_level(
-                                        analysis.hierarchy_levels.len(),
-                                        self.chart_zoom,
-                                    ),
+                                    self.topology_focus_level.unwrap_or_else(|| {
+                                        dense_topology_hierarchy_level(
+                                            analysis.hierarchy_levels.len(),
+                                            self.chart_zoom,
+                                        )
+                                    }),
+                                    self.chart_topology_focus.as_ref(),
                                 )
                             })
                         } else {
@@ -40233,6 +40293,10 @@ struct DenseCommunityGraphOverview {
     hierarchy_level: usize,
     hierarchy_level_count: usize,
     topology_community_count: usize,
+    focus_community_count: usize,
+    boundary_interaction_count: usize,
+    boundary_record_count: usize,
+    boundary_distinct_endpoint_pair_count: usize,
 }
 
 fn dense_topology_hierarchy_level(level_count: usize, zoom: f32) -> usize {
@@ -40283,6 +40347,26 @@ fn dense_community_graph_overview(
     edge_offset: usize,
     hierarchy_level: usize,
 ) -> DenseCommunityGraphOverview {
+    dense_community_graph_overview_with_focus(
+        analysis,
+        rect,
+        zoom,
+        pan,
+        edge_offset,
+        hierarchy_level,
+        None,
+    )
+}
+
+fn dense_community_graph_overview_with_focus(
+    analysis: &CommunityAnalysis,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    edge_offset: usize,
+    hierarchy_level: usize,
+    focus_communities: Option<&HashSet<usize>>,
+) -> DenseCommunityGraphOverview {
     let hierarchy_level_count = analysis.hierarchy_levels.len().max(1);
     let hierarchy_level = hierarchy_level.min(hierarchy_level_count - 1);
     let level_groups = analysis.hierarchy_levels.get(hierarchy_level);
@@ -40290,6 +40374,17 @@ fn dense_community_graph_overview(
     let mut visible_positions = vec![None; topology_community_count];
     let mut visible_cells = vec![None; topology_community_count];
     for hierarchy_community in 0..topology_community_count {
+        let singleton = [hierarchy_community];
+        let base_communities = level_groups
+            .map(|groups| groups[hierarchy_community].as_slice())
+            .unwrap_or(&singleton);
+        if focus_communities.is_some_and(|focus| {
+            !base_communities
+                .iter()
+                .any(|community| focus.contains(community))
+        }) {
+            continue;
+        }
         let Some(position) = hierarchy_graph_screen_position(
             analysis,
             hierarchy_level,
@@ -40446,6 +40541,7 @@ fn dense_community_graph_overview(
 
     let mut overview = DenseCommunityGraphOverview {
         community_to_node: vec![None; analysis.groups.len()],
+        focus_community_count: focus_communities.map_or(0, HashSet::len),
         ..Default::default()
     };
     for members in cell_groups.into_values() {
@@ -40493,10 +40589,25 @@ fn dense_community_graph_overview(
         overview.nodes.push(node);
     }
 
+    let mut local_interactions = Vec::new();
+    for interaction in &analysis.interactions {
+        let first_in_focus =
+            focus_communities.is_none_or(|focus| focus.contains(&interaction.first_community));
+        let second_in_focus =
+            focus_communities.is_none_or(|focus| focus.contains(&interaction.second_community));
+        if first_in_focus != second_in_focus {
+            overview.boundary_interaction_count += 1;
+            overview.boundary_record_count += interaction.relationship_record_count;
+            overview.boundary_distinct_endpoint_pair_count +=
+                interaction.distinct_endpoint_pair_count;
+        }
+        if first_in_focus && second_in_focus {
+            local_interactions.push(interaction);
+        }
+    }
     let mut edges = BTreeMap::<(usize, usize), DenseCommunityGraphEdge>::new();
-    for interaction in analysis
-        .interactions
-        .iter()
+    for interaction in local_interactions
+        .into_iter()
         .skip(edge_offset)
         .take(DENSE_CHART_COMMUNITY_EDGE_LIMIT)
     {
@@ -66434,6 +66545,34 @@ mod tests {
         assert_eq!(overview.edges[0].distinct_endpoint_pair_count, 7);
         assert_eq!(overview.edges[0].first_to_second_record_count, 3);
         assert_eq!(overview.edges[0].second_to_first_record_count, 4);
+
+        let focus = HashSet::from([0, 1]);
+        let focused = super::dense_community_graph_overview_with_focus(
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+            Some(&focus),
+        );
+        assert!(focused.community_to_node[0].is_some());
+        assert!(focused.community_to_node[1].is_some());
+        assert!(focused.community_to_node[2].is_none());
+        assert!(focused.community_to_node[3].is_none());
+        assert_eq!(focused.focus_community_count, 2);
+        assert_eq!(focused.boundary_interaction_count, 2);
+        assert_eq!(focused.boundary_record_count, 7);
+        assert_eq!(focused.edges.len(), 0);
+        assert_eq!(
+            focused
+                .nodes
+                .iter()
+                .map(|node| node.internal_interaction_count)
+                .sum::<usize>(),
+            1,
+            "the local parent detail retains the internal tie"
+        );
 
         let coarse =
             super::dense_community_graph_overview(&analysis, rect, 0.5, egui::Vec2::ZERO, 0, 1);
