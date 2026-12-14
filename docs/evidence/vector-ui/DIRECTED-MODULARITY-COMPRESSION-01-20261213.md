@@ -1,5 +1,20 @@
 # Directed modularity in community and screen compression
 
+## Follow-up: exact aggregate cross-edge gain (2026-12-13)
+
+Screen-cell contractions now store each live quotient pair's directional arc totals and update them through a neighbor index when components merge. Each candidate is scored with the sum of all arcs between its current roots and their current directed in/out volumes. Initially non-positive eligible ties are retained in the deterministic candidate sequence: after another merge, multiple source ties can become one positive-gain quotient edge. The regression `directed_screen_compression_uses_aggregated_cross_arcs_after_merge` demonstrates this with reciprocal A↔B weight 10 and A↔C, B↔C weights 3: A↔B merges first, after which the aggregated tie to C becomes positive and contracts.
+
+This corrects cross-edge aggregation and live gain evaluation. It remains a deterministic greedy heuristic: candidates keep their initial sort order, so gains are not globally re-ranked after every merge and this is not an optimality guarantee. The incremental merge update walks only neighbors of the two components; a release-scale timing run specifically measuring this coarsener remains outstanding.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all && git diff --check` | **PASS**, exit 0 |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline directed_screen_compression -- --nocapture` | **PASS**, 3 passed, 0 failed |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` | **PASS**, 269 passed, 0 failed, 21 ignored; 94.21 s |
+| Source SHA-256 at test completion | `24dc8469e7e428c461cb65f0a9bfb5fda8b4b8b2cf68799685b19e26802d3b44` |
+
+The tests verify the synthetic aggregate-arc condition and preserve existing directed gain and protected-bridge behavior. They do not establish production-scale coarsening timing or Clinton-corpus topology quality.
+
 **Task / owner:** large-scale topology graphing / Codex orchestrator  
 **Branch:** `codex/ui-00-chart-nested-conditions`  
 **Baseline:** `8517ce1867965cd00b6ca522f08368bcd2e9fb0f`

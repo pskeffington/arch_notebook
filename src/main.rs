@@ -41815,7 +41815,8 @@ fn quotient_screen_component_roots(
 
 /// Contract screen-cell quotient vertices using directed, record-weighted
 /// modularity. Bridge and low-strength edges stay incompatible; candidates are
-/// rechecked against current merged in/out strengths before acceptance.
+/// rechecked against current merged in/out strengths before acceptance. The
+/// cross weight is maintained as the exact sum of arcs between live components.
 fn directed_quotient_screen_component_roots(
     vertex_count: usize,
     visible_cells: &[Option<(i32, i32)>],
@@ -41833,6 +41834,11 @@ fn directed_quotient_screen_component_roots(
         .collect();
     let mut incompatible = vec![HashSet::<usize>::new(); vertex_count];
     let mut merge_edges = Vec::new();
+    // For (low id, high id), store arcs low→high and high→low. This aggregate
+    // is updated on each contraction so later modularity gains use the exact
+    // quotient edge, not whichever original edge happened to trigger a merge.
+    let mut cross_weights = HashMap::<(usize, usize), (usize, usize)>::new();
+    let mut cross_neighbors = vec![HashSet::<usize>::new(); vertex_count];
 
     for &(first, second, forward, reverse, is_cut) in edges {
         if first >= vertex_count || second >= vertex_count || first == second {
@@ -41842,6 +41848,21 @@ fn directed_quotient_screen_component_roots(
         in_volume[second] = in_volume[second].saturating_add(forward);
         out_volume[second] = out_volume[second].saturating_add(reverse);
         in_volume[first] = in_volume[first].saturating_add(reverse);
+        let pair = if first < second {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let entry = cross_weights.entry(pair).or_default();
+        cross_neighbors[first].insert(second);
+        cross_neighbors[second].insert(first);
+        if first == pair.0 {
+            entry.0 = entry.0.saturating_add(forward);
+            entry.1 = entry.1.saturating_add(reverse);
+        } else {
+            entry.0 = entry.0.saturating_add(reverse);
+            entry.1 = entry.1.saturating_add(forward);
+        }
         if forward.saturating_add(reverse) == 0 {
             continue;
         }
@@ -41880,9 +41901,10 @@ fn directed_quotient_screen_component_roots(
             in_volume[second],
             total_arc_weight,
         );
-        if gain > 0.0 {
-            candidates.push((gain, first, second, cross_weight));
-        }
+        // Keep non-positive ties in the worklist too: contracting another
+        // neighbor can aggregate parallel cross arcs and make their live
+        // quotient edge profitable even when each original tie was not.
+        candidates.push((gain, first, second, cross_weight));
     }
     candidates.sort_unstable_by(
         |(first_gain, first_a, first_b, _), (second_gain, second_a, second_b, _)| {
@@ -41893,12 +41915,21 @@ fn directed_quotient_screen_component_roots(
         },
     );
 
-    for (_, first, second, source_cross_weight) in candidates {
+    for (_, first, second, _) in candidates {
         let first = quotient_screen_component_root(&mut parent, first);
         let second = quotient_screen_component_root(&mut parent, second);
         if first == second || incompatible[first].contains(&second) {
             continue;
         }
+        let pair = if first < second {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let Some(&(low_to_high, high_to_low)) = cross_weights.get(&pair) else {
+            continue;
+        };
+        let source_cross_weight = low_to_high.saturating_add(high_to_low);
         let current_gain = directed_quotient_modularity_merge_gain(
             source_cross_weight,
             out_volume[first],
@@ -41920,6 +41951,51 @@ fn directed_quotient_screen_component_roots(
         in_volume[root] = in_volume[root].saturating_add(in_volume[child]);
         out_volume[child] = 0;
         in_volume[child] = 0;
+
+        // Contract quotient edges exactly. Reorient the child’s directional
+        // weights to the surviving root before summing parallel ties.
+        let mut neighbors = std::mem::take(&mut cross_neighbors[root]);
+        neighbors.extend(std::mem::take(&mut cross_neighbors[child]));
+        neighbors.remove(&root);
+        neighbors.remove(&child);
+        cross_weights.remove(&(root.min(child), root.max(child)));
+        for neighbor in neighbors {
+            let root_pair = (root.min(neighbor), root.max(neighbor));
+            let child_pair = (child.min(neighbor), child.max(neighbor));
+            let mut root_to_neighbor = cross_weights
+                .remove(&root_pair)
+                .map(|weights| {
+                    if root < neighbor {
+                        weights
+                    } else {
+                        (weights.1, weights.0)
+                    }
+                })
+                .unwrap_or_default();
+            let child_to_neighbor = cross_weights
+                .remove(&child_pair)
+                .map(|weights| {
+                    if child < neighbor {
+                        weights
+                    } else {
+                        (weights.1, weights.0)
+                    }
+                })
+                .unwrap_or_default();
+            root_to_neighbor.0 = root_to_neighbor.0.saturating_add(child_to_neighbor.0);
+            root_to_neighbor.1 = root_to_neighbor.1.saturating_add(child_to_neighbor.1);
+            let target_pair = (root.min(neighbor), root.max(neighbor));
+            let normalized = if root < neighbor {
+                root_to_neighbor
+            } else {
+                (root_to_neighbor.1, root_to_neighbor.0)
+            };
+            cross_weights.insert(target_pair, normalized);
+            cross_neighbors[neighbor].remove(&child);
+            cross_neighbors[neighbor].remove(&root);
+            cross_neighbors[neighbor].insert(root);
+            cross_neighbors[root].insert(neighbor);
+        }
 
         let mut merged_incompatible = std::mem::take(&mut incompatible[root]);
         merged_incompatible.extend(std::mem::take(&mut incompatible[child]));
@@ -59667,6 +59743,30 @@ mod tests {
         );
         assert_eq!(roots[0], roots[1], "the stronger reciprocal tie contracts");
         assert_ne!(roots[1], roots[2], "the quotient bridge remains visible");
+    }
+
+    #[test]
+    fn directed_screen_compression_uses_aggregated_cross_arcs_after_merge() {
+        // A↔B is profitable and merges first. A↔C and B↔C are each
+        // unprofitable in isolation, but their aggregate quotient tie is
+        // profitable after A and B contract.
+        let roots = super::directed_quotient_screen_component_roots(
+            3,
+            &[Some((0, 0)); 3],
+            &[false; 3],
+            &[0; 3],
+            &[0; 3],
+            &[
+                (0, 1, 10, 10, false),
+                (0, 2, 3, 3, false),
+                (1, 2, 3, 3, false),
+            ],
+        );
+        assert_eq!(roots[0], roots[1]);
+        assert_eq!(
+            roots[1], roots[2],
+            "parallel ties combine in the live quotient"
+        );
     }
 
     #[test]
