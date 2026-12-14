@@ -10970,7 +10970,7 @@ impl App {
                 "SAVE OR DISCARD THE OPEN SQL JOB EDIT BEFORE INSTALLING A SCHEDULE".into();
             return;
         }
-        if self.has_unsaved_changes() {
+        if self.has_unsaved_changes_hint() {
             self.status = "SAVE CASE AND JOB CHANGES BEFORE INSTALLING A SCHEDULE".into();
             return;
         }
@@ -11117,7 +11117,7 @@ impl App {
         if self.automation_worker.is_some() || self.automation_schedule_worker.is_some() {
             return;
         }
-        if self.has_unsaved_changes() || self.disk_case_json.is_none() {
+        if self.has_unsaved_changes_hint() || self.disk_case_json.is_none() {
             self.status = "SAVE CASE AND JOB CHANGES BEFORE PREFLIGHT".into();
             return;
         }
@@ -16195,7 +16195,7 @@ impl App {
             self.status = "AUTOMATION ALREADY RUNNING".into();
             return;
         }
-        if self.has_unsaved_changes() || self.disk_case_json.is_none() {
+        if self.has_unsaved_changes_hint() || self.disk_case_json.is_none() {
             self.status = "SAVE CASE AND JOB CHANGES BEFORE RUNNING AUTOMATION".into();
             return;
         }
@@ -16719,7 +16719,7 @@ impl App {
             self.status = "ANOTHER SQL OPERATION IS RUNNING".into();
             return;
         }
-        if self.has_unsaved_changes() || self.disk_case_json.is_none() {
+        if self.has_unsaved_changes_hint() || self.disk_case_json.is_none() {
             self.status = "SAVE THE CASE AND JOB CHANGES BEFORE INSPECTING A QUERY PLAN".into();
             return;
         }
@@ -73914,8 +73914,11 @@ mod tests {
         assert_eq!(case.entities.len(), ENTITY_COUNT);
         assert_eq!(case.links.len(), LINK_COUNT);
         let rss_after_fixture_kib = process_rss_kib();
-        let mut app =
-            super::App::automation_context(case, "/tmp/community-hierarchy-100k-1m.case.json");
+        let stress_case_path = format!(
+            "/tmp/community-hierarchy-100k-1m-{}.case.json",
+            Uuid::new_v4()
+        );
+        let mut app = super::App::automation_context(case, &stress_case_path);
         let rss_after_app_setup_kib = process_rss_kib();
         let mut exact_dirty_check_max_ns = 0_u128;
         for _ in 0..3 {
@@ -73934,6 +73937,65 @@ mod tests {
         assert!(
             fast_dirty_check_max_ns < 16_700_000,
             "100k/1m fast dirty hint took {fast_dirty_check_max_ns} ns"
+        );
+        let ui_action_guard_started = Instant::now();
+        app.install_automation_schedule();
+        assert!(app.status.contains("SAVE THE CASE TO A FILE"));
+        app.preflight_automation_jobs();
+        assert_eq!(app.status, "SAVE CASE AND JOB CHANGES BEFORE PREFLIGHT");
+        app.start_automation_work(
+            Vec::new(),
+            None,
+            false,
+            super::AutomationParameterOverrides {
+                global: Vec::new(),
+                scoped: Vec::new(),
+            },
+            None,
+        );
+        assert_eq!(
+            app.status,
+            "SAVE CASE AND JOB CHANGES BEFORE RUNNING AUTOMATION"
+        );
+        app.explain_automation_job(Uuid::nil());
+        assert_eq!(
+            app.status,
+            "SAVE THE CASE AND JOB CHANGES BEFORE INSPECTING A QUERY PLAN"
+        );
+        let ui_action_guard_ns = ui_action_guard_started.elapsed().as_nanos();
+        assert!(
+            ui_action_guard_ns < 16_700_000,
+            "100k/1m automation UI action guards took {ui_action_guard_ns} ns"
+        );
+        assert!(app.automation_worker.is_none());
+        assert!(app.automation_schedule_worker.is_none());
+        app.case.title.push_str(" · unsaved");
+        app.mark_case_modified();
+        app.install_automation_schedule();
+        assert_eq!(
+            app.status,
+            "SAVE CASE AND JOB CHANGES BEFORE INSTALLING A SCHEDULE"
+        );
+        app.preflight_automation_jobs();
+        assert_eq!(app.status, "SAVE CASE AND JOB CHANGES BEFORE PREFLIGHT");
+        app.start_automation_work(
+            Vec::new(),
+            None,
+            false,
+            super::AutomationParameterOverrides {
+                global: Vec::new(),
+                scoped: Vec::new(),
+            },
+            None,
+        );
+        assert_eq!(
+            app.status,
+            "SAVE CASE AND JOB CHANGES BEFORE RUNNING AUTOMATION"
+        );
+        app.explain_automation_job(Uuid::nil());
+        assert_eq!(
+            app.status,
+            "SAVE THE CASE AND JOB CHANGES BEFORE INSPECTING A QUERY PLAN"
         );
         let context = egui::Context::default();
         let started = Instant::now();
@@ -74267,7 +74329,7 @@ mod tests {
         }
         let peak_rss_after_worker_kib = process_peak_rss_kib();
         println!(
-            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} quotient_articulation_entities={} quotient_articulation_communities={} clicked_focus_communities={} clicked_focus_entities={} clicked_boundary_ties={} clicked_boundary_pairs={} clicked_boundary_records={} cold_quotient_frame_ms={:.3} cold_quotient_phases={:?} warm_quotient_frame_ms={:.3} exact_dirty_check_max_ms={:.3} fast_dirty_check_max_us={:.3} elapsed_ms={} rss_after_fixture_kib={:?} rss_after_app_setup_kib={:?} rss_before_worker_kib={:?} rss_during_worker_max_kib={:?} rss_after_analysis_kib={:?} rss_after_focus_kib={:?} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
+            "COMMUNITY_HIERARCHY_100K entities={ENTITY_COUNT} links={LINK_COUNT} levels={} community_counts={:?} quotient_nodes={} quotient_edges={} quotient_entities={} quotient_proxies={} quotient_articulation_entities={} quotient_articulation_communities={} clicked_focus_communities={} clicked_focus_entities={} clicked_boundary_ties={} clicked_boundary_pairs={} clicked_boundary_records={} cold_quotient_frame_ms={:.3} cold_quotient_phases={:?} warm_quotient_frame_ms={:.3} exact_dirty_check_max_ms={:.3} fast_dirty_check_max_us={:.3} ui_action_guard_ms={:.3} elapsed_ms={} rss_after_fixture_kib={:?} rss_after_app_setup_kib={:?} rss_before_worker_kib={:?} rss_during_worker_max_kib={:?} rss_after_analysis_kib={:?} rss_after_focus_kib={:?} peak_rss_before_worker_kib={:?} peak_rss_after_worker_kib={:?}",
             hierarchy_level_count,
             community_counts,
             quotient_view.nodes.len(),
@@ -74302,6 +74364,7 @@ mod tests {
             warm_quotient_frame_ns as f64 / 1_000_000.0,
             exact_dirty_check_max_ns as f64 / 1_000_000.0,
             fast_dirty_check_max_ns as f64 / 1_000.0,
+            ui_action_guard_ns as f64 / 1_000_000.0,
             started.elapsed().as_millis(),
             rss_after_fixture_kib,
             rss_after_app_setup_kib,
