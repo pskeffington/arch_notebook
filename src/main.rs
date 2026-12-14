@@ -60285,6 +60285,103 @@ mod tests {
     }
 
     #[test]
+    fn clinton_scale_hub_skew_and_parallel_records_keep_brokers_explicit() {
+        const ENTITY_COUNT: usize = 2_813;
+        const RECORD_COUNT: usize = 6_173;
+        const CLUSTER_COUNT: usize = 8;
+        const CLUSTER_SIZE: usize = 350;
+
+        let mut edges = Vec::with_capacity(RECORD_COUNT);
+        for cluster in 0..CLUSTER_COUNT {
+            let base = cluster * CLUSTER_SIZE;
+            for member in 1..CLUSTER_SIZE {
+                edges.push((base, base + member, 1, 1, false));
+            }
+            for member in 0..CLUSTER_SIZE {
+                edges.push((
+                    base + member,
+                    base + (member + 1) % CLUSTER_SIZE,
+                    1,
+                    1,
+                    false,
+                ));
+            }
+        }
+        let ordinary_record_count = edges.len();
+        // Concentrate duplicate records on one unprotected leaf-pair per
+        // cluster; the brokers themselves have highly skewed degree.
+        while edges.len() < RECORD_COUNT - (CLUSTER_COUNT - 1) {
+            let duplicate = edges.len() - ordinary_record_count;
+            let cluster = duplicate % CLUSTER_COUNT;
+            let base = cluster * CLUSTER_SIZE;
+            edges.push((base + 1, base + 2, 1, 1, false));
+        }
+        for cluster in 0..CLUSTER_COUNT - 1 {
+            edges.push((
+                cluster * CLUSTER_SIZE,
+                (cluster + 1) * CLUSTER_SIZE,
+                1,
+                1,
+                true,
+            ));
+        }
+        assert_eq!(ordinary_record_count, 5_592);
+        assert_eq!(edges.len(), RECORD_COUNT);
+
+        let mut protected = vec![false; ENTITY_COUNT];
+        let proxies: Vec<_> = (0..CLUSTER_COUNT)
+            .map(|cluster| {
+                let proxy = cluster * CLUSTER_SIZE;
+                protected[proxy] = true;
+                proxy
+            })
+            .collect();
+        let mut compression = super::directed_quotient_screen_component_roots(
+            ENTITY_COUNT,
+            &vec![Some((0, 0)); ENTITY_COUNT],
+            &protected,
+            &vec![0; ENTITY_COUNT],
+            &vec![0; ENTITY_COUNT],
+            &edges,
+        );
+        let compressed_roots: Vec<_> = (0..ENTITY_COUNT)
+            .map(|vertex| super::quotient_screen_component_root(&mut compression.roots, vertex))
+            .collect();
+        let roots: HashSet<_> = compressed_roots.iter().copied().collect();
+        let preserved_bridges = edges[RECORD_COUNT - (CLUSTER_COUNT - 1)..]
+            .iter()
+            .filter(|(first, second, _, _, _)| {
+                compressed_roots[*first] != compressed_roots[*second]
+            })
+            .count();
+        println!(
+            "CLINTON_SCALE_HUB_SKEW vertices={ENTITY_COUNT} records={RECORD_COUNT} compressed_nodes={} protected_proxies={} preserved_bridges={preserved_bridges} high_multiplicity_records={}",
+            roots.len(),
+            proxies.len(),
+            RECORD_COUNT - (CLUSTER_COUNT - 1) - ordinary_record_count
+        );
+
+        assert!(
+            roots.len() * 5 < ENTITY_COUNT,
+            "dense leaves still condense under hub skew"
+        );
+        assert!(
+            proxies
+                .iter()
+                .all(|&proxy| compressed_roots[proxy] == proxy)
+        );
+        assert_eq!(preserved_bridges, CLUSTER_COUNT - 1);
+        assert!((ENTITY_COUNT - 13..ENTITY_COUNT).all(|id| compressed_roots[id] == id));
+        assert!(
+            edges[ordinary_record_count..RECORD_COUNT - (CLUSTER_COUNT - 1)]
+                .iter()
+                .any(|(first, second, _, _, _)| compressed_roots[*first]
+                    == compressed_roots[*second]),
+            "high-multiplicity leaf ties are contracted without absorbing the proxy"
+        );
+    }
+
+    #[test]
     fn directed_screen_conductance_blocks_boundary_worsening_merge() {
         assert!(!super::directed_screen_merge_preserves_conductance(
             40, 32, 40, 32, 1, 100

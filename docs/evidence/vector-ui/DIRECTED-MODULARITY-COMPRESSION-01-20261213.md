@@ -154,7 +154,10 @@ Because the retained mailbox case is absent, a generated graph now directly exer
 |---|---|
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::clinton_scale_dense_quotient_compresses_clusters_and_preserves_boundaries -- --exact --nocapture` | **PASS**, 1 passed; 2,813 vertices / 6,173 records condense to 40 screen nodes (98.6% reduction), with all 8 protected proxies, all 7 boundary bridges, and all 13 isolates preserved. |
 | Same test in optimized release mode | **PASS**, 1 passed; same 40-node result; coarsener test completed in 0.02 s. |
-| `src/main.rs` SHA-256 including scale-matched fixture | `c4fe7984587427cc03d212c56ccef47fcd6445a935b52fdbbc12a50ea1be7389` |
-| Full offline suite on this source | **PASS**, 274 passed, 0 failed, 21 ignored; 101.23 s. |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::clinton_scale_hub_skew_and_parallel_records_keep_brokers_explicit -- --exact --nocapture` | **PASS**, 1 passed; 2,813 vertices / 6,173 records condense to 37 nodes with 574 high-multiplicity records, preserving 8 protected brokers, 7 bridges, and 13 isolates. |
+| Same hub-skew test in optimized release mode | **PASS**, 1 passed; same 37-node result; coarsener test completed in 0.01 s. |
+| `src/main.rs` SHA-256 including dense scale-matched fixture, before hub-skew test | `c4fe7984587427cc03d212c56ccef47fcd6445a935b52fdbbc12a50ea1be7389` |
+| `src/main.rs` SHA-256 including hub-skew and parallel-record fixture | `339d1857a6cbae0f578413dbd71a204cc6c60c8a7e15d31c82dbac31a18d7c9e` |
+| Full offline suite on this source | **PASS**, 275 passed, 0 failed, 21 ignored; 99.06 s. |
 
 This fixture validates graph-structure behavior at Clinton scale, not the content or degree distribution of the actual Clinton mailbox. Real-corpus compression and visual validation remain open until the retained case is restored.
