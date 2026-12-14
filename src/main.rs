@@ -33916,7 +33916,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain · hover conductance = boundary / smaller-side volume · amber bridge = edge removal disconnects this level · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · gold ring = proxy".to_owned()
+                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain · hover conductance = boundary / smaller-side volume · amber bridge = edge removal disconnects this level · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -34864,14 +34864,11 @@ impl eframe::App for App {
                                     );
                                 }
                                 if node.proxy_count > 0 {
-                                    p.circle_stroke(
-                                        center,
-                                        radius + 4.5,
-                                        egui::Stroke::new(
-                                            1.0_f32,
-                                            egui::Color32::from_rgb(245, 195, 94),
-                                        ),
-                                    );
+                                    if let Some(stroke) =
+                                        dense_community_graph_proxy_ring_stroke(node)
+                                    {
+                                        p.circle_stroke(center, radius + 4.5, stroke);
+                                    }
                                 }
                                 if node.articulation_count > 0 {
                                     p.circle_stroke(
@@ -34903,9 +34900,22 @@ impl eframe::App for App {
                                 if response.hover_pos().is_some_and(|pointer| {
                                     pointer.distance_sq(center) <= (radius + 2.0).powi(2)
                                 }) {
-                                    response = response.on_hover_text(
-                                        dense_community_graph_node_hover_text(node),
-                                    );
+                                    let proxy_anchor_name = node
+                                        .proxy_anchor_entity_id
+                                        .and_then(|id| entity_indices.get(&id))
+                                        .and_then(|&index| self.case.entities.get(index))
+                                        .map(|entity| truncate_chart_label(&entity.name, 64));
+                                    let hover_text = if let Some(name) =
+                                        proxy_anchor_name.as_deref()
+                                    {
+                                        dense_community_graph_node_hover_text_with_proxy_anchor(
+                                            node,
+                                            Some(name),
+                                        )
+                                    } else {
+                                        dense_community_graph_node_hover_text(node)
+                                    };
+                                    response = response.on_hover_text(hover_text);
                                 }
                                 if response.clicked()
                                     && response.interact_pointer_pos().is_some_and(|pointer| {
@@ -41410,6 +41420,9 @@ struct DenseCommunityGraphNode {
     /// Undirected records on complete quotient edges incident to this screen node.
     external_undirected_record_count: usize,
     proxy_count: usize,
+    /// Identity of the highest-ranked proxy anchored to this screen node.
+    /// Other proxy entities may still be included in `proxy_count`.
+    proxy_anchor_entity_id: Option<Uuid>,
     articulation_count: usize,
     quotient_articulation_count: usize,
     /// Minimum and maximum k-core values among represented hierarchy vertices.
@@ -41453,6 +41466,17 @@ fn dense_community_graph_edge_stroke(edge: &DenseCommunityGraphEdge) -> egui::St
         egui::Color32::from_rgba_unmultiplied(111, 184, 211, alpha)
     };
     egui::Stroke::new(weight, color)
+}
+
+fn dense_community_graph_proxy_ring_stroke(node: &DenseCommunityGraphNode) -> Option<egui::Stroke> {
+    (node.proxy_count > 0).then(|| {
+        let color = if node.proxy_anchor_entity_id.is_some() {
+            egui::Color32::from_rgb(245, 195, 94)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(178, 137, 65, 150)
+        };
+        egui::Stroke::new(1.0_f32, color)
+    })
 }
 
 fn dense_community_graph_edge_hover_text(
@@ -42463,6 +42487,13 @@ fn directed_quotient_screen_component_roots(
 }
 
 fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> String {
+    dense_community_graph_node_hover_text_with_proxy_anchor(node, None)
+}
+
+fn dense_community_graph_node_hover_text_with_proxy_anchor(
+    node: &DenseCommunityGraphNode,
+    proxy_anchor_name: Option<&str>,
+) -> String {
     let core_summary = node.quotient_core_range.map_or_else(
         || "quotient k-core unavailable".to_owned(),
         |(minimum, maximum)| {
@@ -42477,8 +42508,11 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
         || "symmetrized conductance n/a".to_owned(),
         |value| format!("symmetrized conductance {value:.3}"),
     );
+    let proxy_anchor = proxy_anchor_name
+        .map(|name| format!(" · top-ranked proxy anchor {name}"))
+        .unwrap_or_default();
     format!(
-        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} external records in / {} out / {} undirected · {} proxy entities · {} entity articulation points · {} quotient articulation communities · {} · {} · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} external records in / {} out / {} undirected · {} proxy entities{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
         node.communities.len(),
         node.entity_count,
         node.distinct_neighbor_node_count,
@@ -42486,6 +42520,7 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
         node.external_out_record_count,
         node.external_undirected_record_count,
         node.proxy_count,
+        proxy_anchor,
         node.articulation_count,
         node.quotient_articulation_count,
         core_summary,
@@ -43014,7 +43049,9 @@ fn dense_community_graph_overview_with_focus_render_data(
         ..Default::default()
     };
     let mut hierarchy_vertex_to_node = vec![None; topology_community_count];
-    for members in cell_groups.into_values() {
+    for ((cell_x, cell_y, _), members) in cell_groups {
+        let cell_proxy_representative =
+            proxy_representative_by_cell.get(&(cell_x, cell_y)).copied();
         let node_id = overview.nodes.len();
         let mut node = DenseCommunityGraphNode::default();
         let mut x = 0.0;
@@ -43022,6 +43059,14 @@ fn dense_community_graph_overview_with_focus_render_data(
         let mut component_root = None;
         let member_count = members.len() as f32;
         for (hierarchy_community, position) in members {
+            if let Some((proxy_rank, representative)) = cell_proxy_representative
+                && representative == hierarchy_community
+            {
+                node.proxy_anchor_entity_id = analysis
+                    .proxies
+                    .get(proxy_rank)
+                    .map(|proxy| proxy.entity_id);
+            }
             hierarchy_vertex_to_node[hierarchy_community] = Some(node_id);
             component_root = Some(quotient_screen_component_root(
                 &mut screen_compression.roots,
@@ -60520,6 +60565,23 @@ mod tests {
             "the highest-ranked proxy stays a standalone graph node"
         );
         assert_eq!(
+            rendered.nodes[top_proxy_node].proxy_anchor_entity_id,
+            Some(analysis.proxies[0].entity_id),
+            "the standalone anchor retains the identity of its key proxy"
+        );
+        let proxy_name = entities
+            .iter()
+            .find(|(entity_id, _)| *entity_id == analysis.proxies[0].entity_id)
+            .map(|(_, name)| name.as_str())
+            .expect("the top-ranked proxy has a source entity name");
+        assert!(
+            super::dense_community_graph_node_hover_text_with_proxy_anchor(
+                &rendered.nodes[top_proxy_node],
+                Some(proxy_name),
+            )
+            .contains(&format!("top-ranked proxy anchor {proxy_name}"))
+        );
+        assert_eq!(
             visible_bridge_count,
             analysis.hierarchy_bridges[hierarchy_level].len(),
             "every detected quotient bridge remains visible in the rendered graph"
@@ -67461,6 +67523,8 @@ mod tests {
         app.chart_zoom = 1.0;
         app.chart_pan = egui::Vec2::ZERO;
         app.sync_active_chart_viewport();
+        let proxy_anchor_id = app.case.entities[0].id;
+        let proxy_anchor_name = app.case.entities[0].name.clone();
         app.community_analysis = Some(std::sync::Arc::new(super::CommunityAnalysis {
             groups: vec![
                 app.case.entities[..750]
@@ -67482,6 +67546,14 @@ mod tests {
             hierarchy_bridges: vec![HashSet::from([(0, 1)]), HashSet::new()],
             community_by_entity,
             interactions,
+            hierarchy_proxy_representative_ranks: vec![vec![Some(0), None], vec![Some(0)]],
+            proxies: vec![super::CommunityProxy {
+                entity_id: proxy_anchor_id,
+                betweenness_nano: 1_000_000_000,
+                ..Default::default()
+            }],
+            proxy_entity_ids: HashSet::from([proxy_anchor_id]),
+            proxy_counts_by_community: vec![1, 0],
             articulation_counts_by_community: vec![1, 0],
             quotient_positions: vec![(16_384, 32_768), (49_152, 32_768)],
             ..Default::default()
@@ -67546,6 +67618,30 @@ mod tests {
                 .iter()
                 .any(|text| text.contains("pink tie = below mean strength at both ends")),
             "the dense topology legend discloses the adaptive weak-tie screen"
+        );
+        let proxy_anchor_center = app
+            .topology_graph_overview_cache
+            .as_ref()
+            .and_then(|cache| {
+                cache
+                    .overview
+                    .nodes
+                    .iter()
+                    .find(|node| node.proxy_anchor_entity_id == Some(proxy_anchor_id))
+            })
+            .map(|node| node.center)
+            .expect("the rendered quotient retains the key proxy anchor");
+        time += 1.0 / 60.0;
+        let hovered_proxy = render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerMoved(proxy_anchor_center)],
+        );
+        assert!(
+            find_headless_text_point(&hovered_proxy, &proxy_anchor_name).is_some(),
+            "hovering the visible proxy anchor resolves its entity name"
         );
         fn has_articulation_ring(shape: &egui::Shape) -> bool {
             match shape {
@@ -74768,6 +74864,33 @@ mod tests {
             std::cmp::Ordering::Less,
             "higher shortest-path brokerage ranks before wider neighbor spread"
         );
+    }
+
+    #[test]
+    fn quotient_proxy_anchors_are_distinct_from_aggregated_proxy_counts() {
+        let mut node = super::DenseCommunityGraphNode {
+            proxy_count: 7,
+            ..Default::default()
+        };
+        let aggregated_stroke = super::dense_community_graph_proxy_ring_stroke(&node)
+            .expect("aggregated proxy candidates keep a ring");
+        assert_eq!(
+            aggregated_stroke.color,
+            egui::Color32::from_rgba_unmultiplied(178, 137, 65, 150)
+        );
+        node.proxy_anchor_entity_id = Some(Uuid::from_u128(77));
+        let anchor_stroke = super::dense_community_graph_proxy_ring_stroke(&node)
+            .expect("the selected key proxy keeps a highlighted ring");
+        assert_eq!(anchor_stroke.color, egui::Color32::from_rgb(245, 195, 94));
+        assert_ne!(anchor_stroke.color, aggregated_stroke.color);
+        assert!(
+            super::dense_community_graph_node_hover_text_with_proxy_anchor(
+                &node,
+                Some("Synthetic key broker"),
+            )
+            .contains("top-ranked proxy anchor Synthetic key broker")
+        );
+        assert!(super::dense_community_graph_node_hover_text(&node).contains("7 proxy entities"));
     }
 
     #[test]

@@ -196,3 +196,31 @@ Proxy rank aggregation now runs while the analysis worker builds the hierarchy. 
 | Optimized Clinton-scale synthetic production compression test on rank-precomputation source | **PASS**, 1 passed; 1,253 → 33 rendered nodes, 2,092 proxies and four bridges conserved. |
 
 The two post-fix cold-frame samples are 8.066–8.998 ms, below the 16.7 ms threshold, but remain a small sample. The 100k/1m fixtures are synthetic, and these timings do not establish native GPU/compositor performance.
+
+### Surface the identity of the key proxy anchor (2026-12-13)
+
+Proxy totals were visible on compressed nodes, but the graph did not distinguish the per-cell top-ranked broker from other aggregated candidates, and hover reported only a count. The strongest proxy anchor now has a bright gold ring and its source entity name in the node tooltip. Other nodes with proxy totals retain a dim gold ring and the exact aggregated count. Articulation and quotient-articulation rings remain independent. The production overview carries the proxy UUID from the precomputed hierarchy rank into the visible node; the UI resolves its display name from the current chart entity index.
+
+| Verification | Result |
+|---|---|
+| `quotient_proxy_anchors_are_distinct_from_aggregated_proxy_counts` | **PASS**, verifies separate anchor/aggregate ring colors, broker-name hover text, and exact proxy count disclosure. |
+| Clinton-scale synthetic production detector/overview test in debug and optimized release | **PASS**, 2,813 entities / 6,173 records; 1,253 quotient vertices → 33 rendered nodes; all 2,092 proxy counts and four hierarchy bridges conserved; top-ranked proxy identity remains on its standalone node and appears in hover text. Release test runtime 0.11 s after build. |
+| Full offline suite | **PASS**, 277 passed, 0 failed, 21 ignored; 102.16 s. |
+| Optimized 100k/1m hierarchy frame gate | **PASS**, 100,000 proxy counts conserved; 8 quotient nodes / 19 edges; 6.465 ms cold / 2.559 ms warm frame; 11.376 s worker analysis; peak RSS 1,237,264 KiB. |
+| `cargo fmt --all -- --check && git diff --check` and `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline` | **PASS**, exit 0; four existing dead-code warnings. |
+| Source SHA-256 | `src/main.rs` = `2ed744f2aacb846c4cb553dd55c5ffae6806b07f324ccbba80b64b9e11009dae`. |
+
+These checks validate proxy identity propagation and model/UI hover semantics. The optimized frame sample uses a synthetic graph; native community-quotient visual inspection remains unverified because this session cannot send input to the display.
+
+### Current-source release renderer retest (2026-12-14)
+
+The optimized renderer stress was rebuilt with the proxy-anchor UI integration present in the current worktree. This distinguishes the 10k injected-community renderer fixture from the separate production hierarchy test: it measures dense quotient chart rendering for 100k source entities and 1m links, not community-detector quality.
+
+| Verification | Result |
+|---|---|
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` | **PASS**, two consecutive current-source runs; 100k entities / 1m links / 10k injected communities; 57 visible nodes and 240 visible edges. Cold max frames 9.784 ms and 9.316 ms; warmed max frames 2.868 ms and 3.240 ms; both cold samples are below 16.7 ms. |
+| Same release stress with default release profile settings | **NOT RUN TO COMPLETION**, compilation produced no output and was stopped; the successful reruns used the repository's documented low-resource release settings above. |
+| `cargo test --locked --offline -- --test-threads=1` | **PASS**, 277 passed, 0 failed, 21 ignored; 265.03 s. The previously load-sensitive 100k worker test passes when the suite is serialized. |
+| `src/main.rs` SHA-256 | `2e4e8db88382622d68a0497c6d2cfc0786299324432f4c1a2c43da78a3d769ea` |
+
+The successful runs cover current-source CPU/headless rendering only. They do not validate native GPU/compositor presentation or the actual Clinton corpus. The full serial suite passed; 21 opt-in tests, including the separate renderer and production hierarchy stresses, are excluded from that suite.
