@@ -11197,8 +11197,9 @@ impl App {
     }
 
     fn request_case_action(&mut self, action: PendingCaseAction) {
-        let scale_confirmation =
-            self.case.entities.len() >= 10_000 || self.case.links.len() >= 100_000;
+        let scale_confirmation = self.case.entities.len()
+            >= CASE_ACTION_SCALE_CONFIRM_ENTITY_THRESHOLD
+            || self.case.links.len() >= CASE_ACTION_SCALE_CONFIRM_LINK_THRESHOLD;
         self.pending_case_action_scale_confirmation = scale_confirmation;
         if scale_confirmation || self.has_unsaved_changes() {
             self.pending_case_action = Some(action);
@@ -41374,6 +41375,8 @@ const DENSE_CHART_PATH_ENTITY_EMPTY_QUERY_LIMIT: usize = 100;
 const DENSE_CHART_ROUTE_SAMPLE_LIMIT: usize = 24;
 const DENSE_CHART_ROUTE_SAMPLE_MAX: usize = 600;
 const DENSE_CHART_GROUP_OVERVIEW_LIMIT: usize = 500;
+const CASE_ACTION_SCALE_CONFIRM_ENTITY_THRESHOLD: usize = 5_000;
+const CASE_ACTION_SCALE_CONFIRM_LINK_THRESHOLD: usize = 50_000;
 const DENSE_ENTITY_MARKER_CELL_SIZE: f32 = 32.0;
 const DENSE_ENTITY_MARKER_LARGE_CASE_THRESHOLD: usize = 50_000;
 const DENSE_ENTITY_MARKER_LARGE_CELL_SIZE: f32 = 256.0;
@@ -76147,6 +76150,73 @@ mod tests {
         assert!(!app.pending_case_action_scale_confirmation);
         assert_eq!(app.case.entities.len(), 10_000);
         assert_eq!(app.case_path, "/tmp/large-open-start.case.json");
+    }
+
+    #[test]
+    #[ignore = "opt-in near-threshold case-action latency check for 10k entities / 100k links"]
+    fn near_threshold_case_action_confirms_without_serializing_dirty_snapshot() {
+        const ENTITY_COUNT: usize = 9_999;
+        const LINK_COUNT: usize = 99_999;
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("correctness fixture is valid");
+        let entity_template = case.entities[0].clone();
+        let link_template = case.links[0].clone();
+        case.entities = (0..ENTITY_COUNT)
+            .map(|index| Entity {
+                id: Uuid::from_u128(20_000_000 + index as u128),
+                name: format!("Near-threshold entity {index:05}"),
+                ..entity_template.clone()
+            })
+            .collect();
+        case.links = (0..LINK_COUNT)
+            .map(|index| {
+                let source = index % ENTITY_COUNT;
+                super::Link {
+                    from: case.entities[source].id,
+                    to: case.entities[(source + 1) % ENTITY_COUNT].id,
+                    connection_id: format!("NEAR-THRESHOLD-{index:06}"),
+                    ..link_template.clone()
+                }
+            })
+            .collect();
+        let case_path = format!("/tmp/near-threshold-{}.case.json", Uuid::new_v4());
+        let mut app = App::automation_context(case, &case_path);
+        let unsaved_description = "Unmarked but user-authored note";
+        app.case.description = unsaved_description.into();
+        app.case_path_input = "/tmp/next-near-threshold.case.json".into();
+
+        let action_started = std::time::Instant::now();
+        app.request_case_action(super::PendingCaseAction::Open);
+        let action_elapsed_ns = action_started.elapsed().as_nanos();
+        assert!(app.pending_case_action_scale_confirmation);
+        assert!(matches!(
+            app.pending_case_action,
+            Some(super::PendingCaseAction::Open)
+        ));
+        assert!(
+            action_elapsed_ns < 16_700_000,
+            "near-threshold File → Open action took {action_elapsed_ns} ns"
+        );
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let _ = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+        let prompt =
+            render_headless_app_frame(&context, &mut app, &mut frame, 1.0 / 60.0, Vec::new());
+        assert!(find_headless_text_point(&prompt, "Any unsaved changes will be lost.").is_some());
+        assert!(find_headless_text_point(&prompt, "Continue to open").is_some());
+        assert!(find_headless_text_point(&prompt, "Discard and open").is_none());
+        let mut time = 2.0 / 60.0;
+        let _ = click_headless_visible_text(
+            &context, &mut app, &mut frame, &mut time, &prompt, "Cancel",
+        );
+        assert!(app.pending_case_action.is_none());
+        assert_eq!(app.case.description, unsaved_description);
+        println!(
+            "NEAR_THRESHOLD_CASE_ACTION entities={ENTITY_COUNT} links={LINK_COUNT} action_ms={:.3} prompt_shown=true cancel_preserves_case=true",
+            action_elapsed_ns as f64 / 1_000_000.0
+        );
     }
 
     #[test]
