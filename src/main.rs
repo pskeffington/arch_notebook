@@ -23355,7 +23355,9 @@ fn chart_navigator_map_point(
     )
 }
 
-const CHART_NAVIGATOR_ENTITY_SAMPLE_LIMIT: usize = 1_200;
+// The 154×116 navigator is only an orientation aid; cap its marker tessellation
+// below the main chart budget on large imports while keeping selected entities.
+const CHART_NAVIGATOR_ENTITY_SAMPLE_LIMIT: usize = 600;
 
 #[cfg(test)]
 fn chart_navigator_entity_sample_indices(

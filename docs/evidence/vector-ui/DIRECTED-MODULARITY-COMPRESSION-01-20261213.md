@@ -3,7 +3,7 @@
 **Task / owner:** large-scale topology graphing / Codex orchestrator  
 **Branch:** `codex/ui-00-chart-nested-conditions`  
 **Baseline:** `8517ce1867965cd00b6ca522f08368bcd2e9fb0f`
-**Source SHA-256:** `src/community.rs` = `265134d846041191dd14f43f9a500ad9a4dcb868f775fd604698ddf774025f25`; `src/main.rs` = `c48a104b68f36e8a4b86eb6e73303b1b161171eddf8ec364273430a6fe1ed154`
+**Source SHA-256:** `src/community.rs` = `265134d846041191dd14f43f9a500ad9a4dcb868f775fd604698ddf774025f25`; `src/main.rs` = `df21d5a6684ae32f3ec3dfd0f05506ef397f9e0fb96551401f943be41beee706`
 
 ## Change
 
@@ -49,11 +49,13 @@ The separate opt-in `tests::million_link_topology_analysis_runs_in_worker_and_re
 | Subsequent runs | **PASS** at 6.453 ms, 7.314 ms, and 6.925 ms maximum complete frame |
 | Debug functional runs | **PASS**; maximum complete frames varied from 20.571 to 31.232 ms, as expected for an unoptimized build |
 
-Latest passing release output is preserved in [`TOPOLOGY-100K-1M-RELEASE-STRESS-20261213.log`](artifacts/TOPOLOGY-100K-1M-RELEASE-STRESS-20261213.log). The production frame gate is **INTERMITTENT**, not a stable pass: the failure breakdown shows canvas, navigator, and sidebar are the largest chart UI contributors on a slow sample. More controlled load runs and native rendering validation are required before asserting a consistent 60 fps result.
+To address the measured navigator share, the large-chart marker sample is now capped at 600 (down from 1,200); selected entities remain prioritized and the UI continues to label the navigator as sampled. The navigator bound/selection test and production sampled-state UI test both pass. With the 600-mark cap, three consecutive optimized gate runs pass at 8.419, 7.563, and 6.049 ms. Slow-frame navigator phases were 0.272–1.011 ms in these samples. This reduces navigator work; continued sampling under competing/native display load is still needed to establish a stable application-wide budget.
+
+Pre-cap passing output is preserved in [`TOPOLOGY-100K-1M-RELEASE-STRESS-20261213.log`](artifacts/TOPOLOGY-100K-1M-RELEASE-STRESS-20261213.log); current 600-mark output is in [`TOPOLOGY-100K-1M-NAV600-RELEASE-STRESS-20261213.log`](artifacts/TOPOLOGY-100K-1M-NAV600-RELEASE-STRESS-20261213.log). The production frame gate passed three consecutive times after the cap, following two slower pre-cap misses. More controlled load runs and native rendering validation are required before asserting a consistent 60 fps result.
 
 The latest directed-summary refinement is covered by the full offline suite, and its added edge-budget conservation assertion passed on the 300-edge K25 fixture. Four consecutive release quotient-paint stress runs on that source remained below 16.7 ms (14.448–15.264 ms). Earlier identical-case runs on prior revisions missed the limit; continue monitoring margin under native display load. A fresh Clinton topology rerun remains unavailable because this checkout has the aggregate QA summary but not the retained case/database files.
 
 An earlier production hierarchy rerun on this branch recorded a 12.888 ms cold quotient frame and a 3.039 ms warmed frame for 100k/1m data, including parent drill-down. The named Clinton corpus and native GPU/compositor path were not available in this worktree/environment and are not validated by these synthetic stress runs.
 
-**Changed paths:** `src/community.rs`, `src/main.rs`, `README.md`, `RELEASING.md`, this evidence note, and `docs/evidence/vector-ui/artifacts/TOPOLOGY-100K-1M-RELEASE-STRESS-20261213.log`.
+**Changed paths:** `src/community.rs`, `src/main.rs`, `README.md`, `RELEASING.md`, this evidence note, `docs/evidence/vector-ui/artifacts/TOPOLOGY-100K-1M-RELEASE-STRESS-20261213.log`, and `docs/evidence/vector-ui/artifacts/TOPOLOGY-100K-1M-NAV600-RELEASE-STRESS-20261213.log`.
 **Next action:** stabilize the production 100k/1m completion-frame budget, then run the real Clinton corpus through the directed hierarchy and inspect the rendered topology, proxy ranking, and cut behavior.
