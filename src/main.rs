@@ -33789,7 +33789,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain · amber bridge = edge removal disconnects this level · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · gold ring = proxy".to_owned()
+                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain · hover conductance = boundary / smaller-side volume · amber bridge = edge removal disconnects this level · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · gold ring = proxy".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -41224,6 +41224,9 @@ struct DenseCommunityGraphNode {
     quotient_articulation_count: usize,
     /// Minimum and maximum k-core values among represented hierarchy vertices.
     quotient_core_range: Option<(usize, usize)>,
+    /// Conductance of this screen-compressed vertex in the full active
+    /// directed-record quotient, symmetrized by in+out degree volume.
+    conductance: Option<f64>,
     internal_interaction_count: usize,
     internal_record_count: usize,
     internal_distinct_endpoint_pair_count: usize,
@@ -41909,6 +41912,27 @@ fn quotient_screen_component_roots(
 /// modularity. Bridge and low-strength edges stay incompatible; candidates are
 /// rechecked against current merged in/out strengths before acceptance. The
 /// cross weight is maintained as the exact sum of arcs between live components.
+#[derive(Debug, Default)]
+struct DirectedScreenCompression {
+    roots: Vec<usize>,
+    /// Total in+out degree volume represented by each live component root.
+    component_volume: Vec<usize>,
+    /// Degree volume internal to each live component, including quotient
+    /// self-loops and arcs contracted by screen compression.
+    internal_volume: Vec<usize>,
+    total_volume: usize,
+}
+
+fn directed_screen_component_conductance(
+    compression: &DirectedScreenCompression,
+    root: usize,
+) -> Option<f64> {
+    let volume = compression.component_volume.get(root).copied()?;
+    let internal = compression.internal_volume.get(root).copied()?;
+    let denominator = volume.min(compression.total_volume.saturating_sub(volume));
+    (denominator > 0).then_some(volume.saturating_sub(internal) as f64 / denominator as f64)
+}
+
 fn directed_quotient_screen_component_roots(
     vertex_count: usize,
     visible_cells: &[Option<(i32, i32)>],
@@ -41916,13 +41940,22 @@ fn directed_quotient_screen_component_roots(
     internal_out_volumes: &[usize],
     internal_in_volumes: &[usize],
     edges: &[(usize, usize, usize, usize, bool)],
-) -> Vec<usize> {
+) -> DirectedScreenCompression {
     let mut parent: Vec<_> = (0..vertex_count).collect();
     let mut out_volume: Vec<_> = (0..vertex_count)
         .map(|vertex| internal_out_volumes.get(vertex).copied().unwrap_or(0))
         .collect();
     let mut in_volume: Vec<_> = (0..vertex_count)
         .map(|vertex| internal_in_volumes.get(vertex).copied().unwrap_or(0))
+        .collect();
+    let mut internal_volume: Vec<_> = (0..vertex_count)
+        .map(|vertex| {
+            internal_out_volumes
+                .get(vertex)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(internal_in_volumes.get(vertex).copied().unwrap_or(0))
+        })
         .collect();
     let mut incompatible = vec![HashSet::<usize>::new(); vertex_count];
     let mut merge_edges = Vec::new();
@@ -41977,8 +42010,18 @@ fn directed_quotient_screen_component_roots(
     let total_arc_weight = out_volume
         .iter()
         .fold(0_usize, |total, value| total.saturating_add(*value));
+    let total_volume = total_arc_weight.saturating_mul(2);
     if total_arc_weight == 0 {
-        return parent;
+        return DirectedScreenCompression {
+            roots: parent,
+            component_volume: out_volume
+                .iter()
+                .zip(&in_volume)
+                .map(|(out, input)| out.saturating_add(*input))
+                .collect(),
+            internal_volume,
+            total_volume,
+        };
     }
     let mut candidates = Vec::new();
     for (first, second, cross_weight) in merge_edges {
@@ -42041,8 +42084,12 @@ fn directed_quotient_screen_component_roots(
         parent[child] = root;
         out_volume[root] = out_volume[root].saturating_add(out_volume[child]);
         in_volume[root] = in_volume[root].saturating_add(in_volume[child]);
+        internal_volume[root] = internal_volume[root]
+            .saturating_add(internal_volume[child])
+            .saturating_add(source_cross_weight.saturating_mul(2));
         out_volume[child] = 0;
         in_volume[child] = 0;
+        internal_volume[child] = 0;
 
         // Contract quotient edges exactly. Reorient the child’s directional
         // weights to the surviving root before summing parallel ties.
@@ -42100,7 +42147,16 @@ fn directed_quotient_screen_component_roots(
         }
         incompatible[root] = merged_incompatible;
     }
-    parent
+    DirectedScreenCompression {
+        roots: parent,
+        component_volume: out_volume
+            .iter()
+            .zip(&in_volume)
+            .map(|(out, input)| out.saturating_add(*input))
+            .collect(),
+        internal_volume,
+        total_volume,
+    }
 }
 
 fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> String {
@@ -42114,8 +42170,12 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
             }
         },
     );
+    let conductance = node.conductance.map_or_else(
+        || "symmetrized conductance n/a".to_owned(),
+        |value| format!("symmetrized conductance {value:.3}"),
+    );
     format!(
-        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} external records in / {} out / {} undirected · {} proxy entities · {} entity articulation points · {} quotient articulation communities · {} · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} external records in / {} out / {} undirected · {} proxy entities · {} entity articulation points · {} quotient articulation communities · {} · {} · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
         node.communities.len(),
         node.entity_count,
         node.distinct_neighbor_node_count,
@@ -42126,6 +42186,7 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
         node.articulation_count,
         node.quotient_articulation_count,
         core_summary,
+        conductance,
         node.internal_interaction_count,
         node.internal_distinct_endpoint_pair_count,
         node.internal_record_count,
@@ -42532,7 +42593,7 @@ fn dense_community_graph_overview_with_focus_render_data(
             }
         }
     }
-    let mut parent = directed_quotient_screen_component_roots(
+    let mut screen_compression = directed_quotient_screen_component_roots(
         topology_community_count,
         &visible_cells,
         &protected_hierarchy_vertices,
@@ -42552,7 +42613,8 @@ fn dense_community_graph_overview_with_focus_render_data(
         ) else {
             continue;
         };
-        let root = quotient_screen_component_root(&mut parent, hierarchy_community);
+        let root =
+            quotient_screen_component_root(&mut screen_compression.roots, hierarchy_community);
         cell_groups
             .entry((cell.0, cell.1, root))
             .or_default()
@@ -42575,9 +42637,14 @@ fn dense_community_graph_overview_with_focus_render_data(
         let mut node = DenseCommunityGraphNode::default();
         let mut x = 0.0;
         let mut y = 0.0;
+        let mut component_root = None;
         let member_count = members.len() as f32;
         for (hierarchy_community, position) in members {
             hierarchy_vertex_to_node[hierarchy_community] = Some(node_id);
+            component_root = Some(quotient_screen_component_root(
+                &mut screen_compression.roots,
+                hierarchy_community,
+            ));
             if let Some(core_number) = core_numbers.get(hierarchy_community).copied() {
                 node.quotient_core_range = Some(
                     node.quotient_core_range
@@ -42626,6 +42693,8 @@ fn dense_community_graph_overview_with_focus_render_data(
             y += position.y;
         }
         node.center = egui::pos2(x / member_count, y / member_count);
+        node.conductance = component_root
+            .and_then(|root| directed_screen_component_conductance(&screen_compression, root));
         overview.nodes.push(node);
     }
 
@@ -59807,7 +59876,10 @@ mod tests {
             &zero_volume,
             &[(0, 1, 1, 0, false)],
         );
-        assert_ne!(one_way[0], one_way[1], "zero gain does not contract");
+        assert_ne!(
+            one_way.roots[0], one_way.roots[1],
+            "zero gain does not contract"
+        );
 
         let reciprocal = super::directed_quotient_screen_component_roots(
             2,
@@ -59818,7 +59890,7 @@ mod tests {
             &[(0, 1, 1, 1, false)],
         );
         assert_eq!(
-            reciprocal[0], reciprocal[1],
+            reciprocal.roots[0], reciprocal.roots[1],
             "positive reciprocal-flow gain contracts"
         );
     }
@@ -59833,8 +59905,14 @@ mod tests {
             &[0; 3],
             &[(0, 1, 5, 5, false), (1, 2, 1, 1, true)],
         );
-        assert_eq!(roots[0], roots[1], "the stronger reciprocal tie contracts");
-        assert_ne!(roots[1], roots[2], "the quotient bridge remains visible");
+        assert_eq!(
+            roots.roots[0], roots.roots[1],
+            "the stronger reciprocal tie contracts"
+        );
+        assert_ne!(
+            roots.roots[1], roots.roots[2],
+            "the quotient bridge remains visible"
+        );
     }
 
     #[test]
@@ -59854,10 +59932,45 @@ mod tests {
                 (1, 2, 3, 3, false),
             ],
         );
-        assert_eq!(roots[0], roots[1]);
+        assert_eq!(roots.roots[0], roots.roots[1]);
         assert_eq!(
-            roots[1], roots[2],
+            roots.roots[1], roots.roots[2],
             "parallel ties combine in the live quotient"
+        );
+    }
+
+    #[test]
+    fn directed_screen_conductance_uses_full_cut_and_degree_volumes() {
+        // A↔B is compressed. Its one-record boundary to C is evaluated
+        // against the complete active graph, including C's internal volume.
+        let compression = super::directed_quotient_screen_component_roots(
+            3,
+            &[Some((0, 0)); 3],
+            &[false; 3],
+            &[0, 0, 50],
+            &[0, 0, 50],
+            &[(0, 1, 10, 10, false), (1, 2, 1, 1, true)],
+        );
+        assert_eq!(compression.roots[0], compression.roots[1]);
+        let conductance =
+            super::directed_screen_component_conductance(&compression, compression.roots[0])
+                .expect("the compressed node and its complement have nonzero volume");
+        assert!((conductance - 2.0 / 42.0).abs() < 1e-12, "{conductance}");
+    }
+
+    #[test]
+    fn directed_screen_conductance_is_unavailable_without_complement_volume() {
+        let compression = super::directed_quotient_screen_component_roots(
+            2,
+            &[Some((0, 0)); 2],
+            &[false; 2],
+            &[0; 2],
+            &[0; 2],
+            &[(0, 1, 1, 1, false)],
+        );
+        assert!(
+            super::directed_screen_component_conductance(&compression, compression.roots[0],)
+                .is_none()
         );
     }
 
@@ -66631,7 +66744,8 @@ mod tests {
             texts
                 .iter()
                 .any(|text| text.contains("edge width = distinct entity pairs")
-                    && text.contains("merge = positive directed modularity gain")),
+                    && text.contains("merge = positive directed modularity gain")
+                    && text.contains("hover conductance = boundary / smaller-side volume")),
             "the dense topology legend distinguishes visual pair width from directed compression weight"
         );
         assert!(
@@ -69508,6 +69622,10 @@ mod tests {
         assert!(
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
                 .contains("4 external records in / 3 out / 0 undirected")
+        );
+        assert!(
+            super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
+                .contains("symmetrized conductance")
         );
 
         let focus = HashSet::from([0, 1]);
