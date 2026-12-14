@@ -1346,13 +1346,23 @@ fn prioritize_hierarchy_bridge_interactions(
     interactions: &mut [CommunityInteraction],
     hierarchy_levels: &[Vec<Vec<usize>>],
     hierarchy_bridges: &[HashSet<(usize, usize)>],
+    hierarchy_interactions: &[Vec<HierarchyInteractionSummary>],
     base_community_count: usize,
 ) {
     let mut bridge_interactions = HashSet::new();
+    let mut low_strength_interactions = HashSet::new();
     for (level_index, level_groups) in hierarchy_levels.iter().enumerate() {
-        let Some(bridges) = hierarchy_bridges.get(level_index) else {
-            continue;
-        };
+        let bridges = hierarchy_bridges.get(level_index);
+        let low_strength_edges: HashSet<_> = hierarchy_interactions
+            .get(level_index)
+            .into_iter()
+            .flatten()
+            .filter(|summary| {
+                summary.first_community != summary.second_community
+                    && summary.is_low_relative_strength
+            })
+            .map(|summary| (summary.first_community, summary.second_community))
+            .collect();
         let mut base_to_level = vec![None; base_community_count];
         for (level_community, base_communities) in level_groups.iter().enumerate() {
             for &base_community in base_communities {
@@ -1376,13 +1386,16 @@ fn prioritize_hierarchy_bridge_interactions(
             } else {
                 (*second, *first)
             };
-            if bridges.contains(&level_edge) {
-                let base_edge = if interaction.first_community < interaction.second_community {
-                    (interaction.first_community, interaction.second_community)
-                } else {
-                    (interaction.second_community, interaction.first_community)
-                };
+            let base_edge = if interaction.first_community < interaction.second_community {
+                (interaction.first_community, interaction.second_community)
+            } else {
+                (interaction.second_community, interaction.first_community)
+            };
+            if bridges.is_some_and(|bridges| bridges.contains(&level_edge)) {
                 bridge_interactions.insert(base_edge);
+            }
+            if low_strength_edges.contains(&level_edge) {
+                low_strength_interactions.insert(base_edge);
             }
         }
     }
@@ -1400,6 +1413,11 @@ fn prioritize_hierarchy_bridge_interactions(
         bridge_interactions
             .contains(&second_edge)
             .cmp(&bridge_interactions.contains(&first_edge))
+            .then_with(|| {
+                low_strength_interactions
+                    .contains(&second_edge)
+                    .cmp(&low_strength_interactions.contains(&first_edge))
+            })
             .then_with(|| community_interaction_topology_order(first, second))
     });
 }
@@ -22484,6 +22502,7 @@ fn detected_community_analysis_snapshot(
         &mut interactions,
         &hierarchy_levels,
         &hierarchy_bridges,
+        &hierarchy_interactions,
         groups.len(),
     );
     let hierarchy_core_numbers = hierarchy_neighbors
@@ -70342,6 +70361,8 @@ mod tests {
             vec![vec![0, 1, 2], vec![3, 4, 5]],
         ];
         let hierarchy_bridges = vec![HashSet::new(), HashSet::from([(0, 1)])];
+        let (hierarchy_interactions, _) =
+            super::build_hierarchy_interactions(&interactions, &hierarchy_levels, 6);
         let mut reversed_interactions = interactions.clone();
         reversed_interactions.reverse();
 
@@ -70349,12 +70370,14 @@ mod tests {
             &mut interactions,
             &hierarchy_levels,
             &hierarchy_bridges,
+            &hierarchy_interactions,
             6,
         );
         super::prioritize_hierarchy_bridge_interactions(
             &mut reversed_interactions,
             &hierarchy_levels,
             &hierarchy_bridges,
+            &hierarchy_interactions,
             6,
         );
 
@@ -71943,6 +71966,157 @@ mod tests {
                     .sum::<usize>(),
             62,
             "coarsening retains all 60 dense-clique pairs and both weak cross-cut pairs"
+        );
+    }
+
+    #[test]
+    fn large_dense_quotient_compression_preserves_non_bridge_multi_edge_cuts() {
+        const MODULE_COUNT: usize = 250;
+        const MODULE_SIZE: usize = 4;
+        let mut interactions = Vec::new();
+        for module in 0..MODULE_COUNT {
+            let first_vertex = module * MODULE_SIZE;
+            for first in 0..MODULE_SIZE {
+                for second in first + 1..MODULE_SIZE {
+                    interactions.push(super::CommunityInteraction {
+                        first_community: first_vertex + first,
+                        second_community: first_vertex + second,
+                        relationship_record_count: 10,
+                        distinct_endpoint_pair_count: 10,
+                        ..Default::default()
+                    });
+                }
+            }
+            if module + 1 < MODULE_COUNT {
+                let next_vertex = first_vertex + MODULE_SIZE;
+                for endpoint in [0, 1] {
+                    interactions.push(super::CommunityInteraction {
+                        first_community: first_vertex + endpoint,
+                        second_community: next_vertex + endpoint,
+                        relationship_record_count: 1,
+                        distinct_endpoint_pair_count: 1,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        let vertex_count = MODULE_COUNT * MODULE_SIZE;
+        let groups: Vec<_> = (0..vertex_count)
+            .map(|index| vec![Uuid::from_u128(index as u128 + 1)])
+            .collect();
+        let hierarchy_levels = vec![(0..vertex_count).map(|vertex| vec![vertex]).collect()];
+        let (hierarchy_interactions, hierarchy_neighbors) =
+            super::build_hierarchy_interactions(&interactions, &hierarchy_levels, vertex_count);
+        let hierarchy_bridges = vec![HashSet::new()];
+        assert!(
+            super::quotient_graph_bridges(&hierarchy_neighbors[0]).is_empty(),
+            "each two-tie boundary is a cut set, but neither tie is individually a bridge"
+        );
+        super::prioritize_hierarchy_bridge_interactions(
+            &mut interactions,
+            &hierarchy_levels,
+            &hierarchy_bridges,
+            &hierarchy_interactions,
+            vertex_count,
+        );
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels,
+            hierarchy_interactions,
+            hierarchy_neighbors,
+            hierarchy_bridges,
+            hierarchy_articulation_vertices: vec![HashSet::new()],
+            hierarchy_core_numbers: vec![vec![3; vertex_count]],
+            proxy_counts_by_community: vec![0; vertex_count],
+            articulation_counts_by_community: vec![0; vertex_count],
+            quotient_positions: vec![(32_768, 32_768); vertex_count],
+            interactions,
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+        let overview =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+
+        assert!(
+            overview.nodes.len() < vertex_count / 2,
+            "dense modules condense: {} nodes",
+            overview.nodes.len()
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.entity_count)
+                .sum::<usize>(),
+            vertex_count,
+            "all source entities remain represented"
+        );
+        assert!(
+            overview.nodes.iter().all(|node| {
+                let first_module = node.communities[0] / MODULE_SIZE;
+                node.communities
+                    .iter()
+                    .all(|community| community / MODULE_SIZE == first_module)
+            }),
+            "screen coarsening must not combine communities across a low-strength cut tie"
+        );
+        let expected_cut_ties = (MODULE_COUNT - 1) * 2;
+        assert_eq!(
+            overview
+                .edges
+                .iter()
+                .map(|edge| edge.low_relative_strength_interaction_count)
+                .sum::<usize>(),
+            super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
+            "the first detail page prioritizes weak multi-edge-cut ties"
+        );
+        assert!(overview.edges.iter().all(|edge| !edge.is_quotient_bridge));
+        assert!(!overview.aggregate_edges_complete);
+
+        let mut paged_cut_ties = 0;
+        for page_start in
+            (0..analysis.interactions.len()).step_by(super::DENSE_CHART_COMMUNITY_EDGE_LIMIT)
+        {
+            let page = super::dense_community_graph_overview(
+                &analysis,
+                rect,
+                1.0,
+                egui::Vec2::ZERO,
+                page_start,
+                0,
+            );
+            let page_source = analysis
+                .interactions
+                .iter()
+                .skip(page_start)
+                .take(super::DENSE_CHART_COMMUNITY_EDGE_LIMIT);
+            let expected_pairs: usize = page_source
+                .map(|interaction| interaction.distinct_endpoint_pair_count)
+                .sum();
+            let represented_pairs = page
+                .nodes
+                .iter()
+                .map(|node| node.internal_distinct_endpoint_pair_count)
+                .sum::<usize>()
+                + page
+                    .edges
+                    .iter()
+                    .map(|edge| edge.distinct_endpoint_pair_count)
+                    .sum::<usize>();
+            assert_eq!(
+                represented_pairs, expected_pairs,
+                "page {page_start} conserves pairs"
+            );
+            assert!(page.edges.iter().all(|edge| !edge.is_quotient_bridge));
+            paged_cut_ties += page
+                .edges
+                .iter()
+                .map(|edge| edge.low_relative_strength_interaction_count)
+                .sum::<usize>();
+        }
+        assert_eq!(
+            paged_cut_ties, expected_cut_ties,
+            "all pages expose all 498 low-strength ties"
         );
     }
 
