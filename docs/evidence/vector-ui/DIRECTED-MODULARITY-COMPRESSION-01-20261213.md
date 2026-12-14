@@ -161,3 +161,20 @@ Because the retained mailbox case is absent, a generated graph now directly exer
 | Full offline suite on this source | **PASS**, 275 passed, 0 failed, 21 ignored; 99.06 s. |
 
 This fixture validates graph-structure behavior at Clinton scale, not the content or degree distribution of the actual Clinton mailbox. Real-corpus compression and visual validation remain open until the retained case is restored.
+
+### Graph-theory integration: avoid protecting every proxy candidate (2026-12-13)
+
+The scale-matched coarsener fixture above exercised a hand-built quotient and did not cover the production community detector. Extending the same synthetic records through `detected_community_analysis_snapshot` and `dense_community_graph_overview` revealed that the detector marked 2,092 of 2,813 entities as cross-community proxies across 1,253 quotient vertices. The previous rule protected every proxy-bearing quotient vertex, so despite the coarsener itself reaching 40 nodes, the actual production overview rendered all 1,253 vertices. That was graph-theoretically overprotective: proxy status is a ranking signal, whereas articulation points and quotient bridges encode cut constraints.
+
+The overview now protects the highest-ranked proxy in each occupied screen cell as a standalone anchor. Proxy ranking uses the existing order (betweenness, participation coefficient, distinct community contacts, then neighbor count, with deterministic UUID tie breaking). Other proxy counts remain exact in compressed-node summaries. Articulation entities, quotient articulation vertices, quotient bridges, and the per-cell maximum non-trivial k-core representative remain protected. This keeps representative brokerage visible while allowing dense connected peers to condense.
+
+| Verification | Result |
+|---|---|
+| `cargo test --locked --offline clinton_scale_dense_quotient_compresses_clusters_and_preserves_boundaries -- --nocapture --test-threads=1` | **PASS**, 1 passed; synthetic production detector/overview: 2,813 entities, 6,173 records, 1,253 detected base communities / quotient vertices → 33 rendered nodes; all 2,092 proxy counts conserved, all four detected hierarchy bridges visible, and the top-ranked proxy remains standalone. This is >97% reduction from the detected quotient vertices. |
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline clinton_scale_dense_quotient_compresses_clusters_and_preserves_boundaries -- --nocapture --test-threads=1` | **PASS**, same output in optimized build; 1 test passed, 0.28 s test runtime after 3m05s compilation. |
+| `cargo test --locked --offline dense_screen_compression_preserves_proxy_and_articulation_vertices -- --nocapture --test-threads=1` | **PASS**, 1 passed; legacy analysis without ranked proxy records still preserves explicit proxy and articulation vertices. |
+| `cargo fmt --all -- --check && git diff --check` | **PASS**, exit 0. |
+| `cargo test --locked --offline` | **MIXED**, 274 passed, 1 failed, 21 ignored in 124.20 s. The unrelated 100k-entity `large_community_analysis_runs_in_worker_for_100k_entities_and_100k_records` timed out under suite load waiting for worker completion. |
+| Same 100k worker test, isolated with `--test-threads=1` | **PASS**, 1 passed in 30.66 s. This supports a load-sensitive timeout; it does not convert the full-suite result to PASS. |
+
+The test forces hierarchy positions into one screen cell to exercise worst-case visual overlap. It validates partition, brokerage-anchor selection, cut preservation, entity/proxy conservation, and the production aggregation path, but not the mailbox's semantic topology or GPU/native visual quality. The retained Clinton case remains unavailable in this workspace.

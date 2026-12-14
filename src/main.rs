@@ -42601,16 +42601,49 @@ fn dense_community_graph_overview_with_focus_render_data(
         }
     }
 
+    // Proxy lists are already ordered by betweenness, participation,
+    // cross-community spread, and degree. Keep the strongest visible proxy
+    // in each screen cell explicit; other proxy counts remain exact in the
+    // compressed node summary and may coarsen with their connected peers.
+    let mut base_community_to_hierarchy = vec![None; analysis.groups.len()];
+    if let Some(level_groups) = level_groups {
+        for (hierarchy_vertex, base_communities) in level_groups.iter().enumerate() {
+            for &base_community in base_communities {
+                if let Some(slot) = base_community_to_hierarchy.get_mut(base_community) {
+                    *slot = Some(hierarchy_vertex);
+                }
+            }
+        }
+    } else {
+        for (community, slot) in base_community_to_hierarchy.iter_mut().enumerate() {
+            *slot = Some(community);
+        }
+    }
+    let mut proxy_representative_by_cell = HashMap::<(i32, i32), usize>::new();
+    for proxy in &analysis.proxies {
+        let Some(&base_community) = analysis.community_by_entity.get(&proxy.entity_id) else {
+            continue;
+        };
+        let Some(Some(hierarchy_vertex)) = base_community_to_hierarchy.get(base_community) else {
+            continue;
+        };
+        let Some(cell) = visible_cells.get(*hierarchy_vertex).copied().flatten() else {
+            continue;
+        };
+        proxy_representative_by_cell
+            .entry(cell)
+            .or_insert(*hierarchy_vertex);
+    }
+
     // Screen proximity alone is not enough to collapse graph vertices: that
     // can visually invent a relationship between disconnected communities.
     // Within each collision cell, merge only vertices joined by a real
     // quotient tie. Transitive merges therefore represent connected pieces of
     // the local quotient graph, and isolated vertices remain independently
-    // inspectable. Vertices containing proxy or articulation entities, or
-    // articulation vertices in the quotient graph, remain separate so their
-    // broker/cut role is not swallowed by visual coarsening.
-    // One maximum-core representative per visible cell remains as an anchor;
-    // dense-core peers in that cell can still coarsen.
+    // inspectable. The top-ranked proxy and one maximum-core representative
+    // per cell remain as anchors; all articulation entities and quotient
+    // articulation vertices remain explicit so their cut role is not hidden.
+    // Other proxy counts remain disclosed in each compressed node summary.
     // Use the precomputed topology shortlist so edge pagination cannot alter
     // node identity or topology.
     let mut protected_hierarchy_vertices = vec![false; topology_community_count];
@@ -42626,24 +42659,29 @@ fn dense_community_graph_overview_with_focus_render_data(
         let is_core_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
             core_representative_by_cell.get(&cell) == Some(&hierarchy_community)
         });
+        let is_proxy_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
+            proxy_representative_by_cell.get(&cell) == Some(&hierarchy_community)
+        });
         let is_quotient_articulation = quotient_articulation_vertices
             .is_some_and(|vertices| vertices.contains(&hierarchy_community));
-        protected_hierarchy_vertices[hierarchy_community] = is_core_representative
-            || is_quotient_articulation
-            || base_communities.iter().any(|&community_id| {
-                analysis
-                    .proxy_counts_by_community
-                    .get(community_id)
-                    .copied()
-                    .unwrap_or_else(|| {
-                        usize::from(
-                            analysis.groups[community_id]
-                                .iter()
-                                .any(|entity_id| analysis.proxy_entity_ids.contains(entity_id)),
-                        )
-                    })
-                    > 0
-                    || analysis
+        protected_hierarchy_vertices[hierarchy_community] =
+            is_core_representative
+                || is_proxy_representative
+                || is_quotient_articulation
+                || base_communities.iter().any(|&community_id| {
+                    let has_proxy =
+                        analysis.proxies.is_empty()
+                            && (analysis
+                                .proxy_counts_by_community
+                                .get(community_id)
+                                .copied()
+                                .unwrap_or_else(|| {
+                                    usize::from(analysis.groups[community_id].iter().any(
+                                        |entity_id| analysis.proxy_entity_ids.contains(entity_id),
+                                    ))
+                                })
+                                > 0);
+                    let has_articulation = analysis
                         .articulation_counts_by_community
                         .get(community_id)
                         .copied()
@@ -42652,8 +42690,9 @@ fn dense_community_graph_overview_with_focus_render_data(
                                 analysis.articulation_points.contains_key(entity_id)
                             }))
                         })
-                        > 0
-            });
+                        > 0;
+                    has_proxy || has_articulation
+                });
     }
     // Screen-cell collisions define possible contractions. The weighted
     // agglomeration uses the complete focus quotient graph, independent of
@@ -60282,6 +60321,91 @@ mod tests {
                 assert!(super::directed_screen_component_conductance(&compression, root).is_some());
             }
         }
+
+        // Exercise the same synthetic records through detected communities
+        // and the production quotient overview, not only the coarsener helper.
+        let entity_ids: Vec<_> = (0..ENTITY_COUNT)
+            .map(|index| Uuid::from_u128(300_000 + index as u128))
+            .collect();
+        let entities: Vec<_> = entity_ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, format!("Synthetic Clinton-scale entity {index}")))
+            .collect();
+        let records: Vec<_> = edges
+            .iter()
+            .map(|(first, second, _, _, _)| (entity_ids[*first], entity_ids[*second], false))
+            .collect();
+        let mut analysis = super::detected_community_analysis_snapshot(&entities, &records);
+        let overlap = (u16::MAX / 2, u16::MAX / 2);
+        analysis.quotient_positions = vec![overlap; analysis.groups.len()];
+        analysis.hierarchy_positions = analysis
+            .hierarchy_levels
+            .iter()
+            .map(|level| vec![overlap; level.len()])
+            .collect();
+        let hierarchy_level = 0;
+        let level_vertex_count = analysis.hierarchy_levels[hierarchy_level].len();
+        let rendered = super::dense_community_graph_overview(
+            &analysis,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_440.0, 900.0)),
+            super::dense_topology_zoom_for_level(hierarchy_level, analysis.hierarchy_levels.len()),
+            egui::Vec2::ZERO,
+            0,
+            hierarchy_level,
+        );
+        let visible_bridge_count = rendered
+            .edges
+            .iter()
+            .filter(|edge| edge.is_quotient_bridge)
+            .count();
+        println!(
+            "CLINTON_SCALE_PRODUCTION_QUOTIENT entities={ENTITY_COUNT} records={RECORD_COUNT} detected_base_communities={} quotient_vertices={level_vertex_count} rendered_nodes={} proxies={} visible_bridges={visible_bridge_count}",
+            analysis.groups.len(),
+            rendered.nodes.len(),
+            rendered
+                .nodes
+                .iter()
+                .map(|node| node.proxy_count)
+                .sum::<usize>()
+        );
+        assert_eq!(
+            rendered
+                .nodes
+                .iter()
+                .map(|node| node.entity_count)
+                .sum::<usize>(),
+            ENTITY_COUNT
+        );
+        assert!(
+            rendered.nodes.len() < ENTITY_COUNT / 5,
+            "the production overview condenses the dense graph by at least 80%"
+        );
+        assert!(
+            rendered.nodes.len() * 5 < level_vertex_count,
+            "the production overview condenses at least 80% of detected quotient vertices"
+        );
+        assert_eq!(
+            rendered
+                .nodes
+                .iter()
+                .map(|node| node.proxy_count)
+                .sum::<usize>(),
+            analysis.proxies.len()
+        );
+        let top_proxy_community = analysis.community_by_entity[&analysis.proxies[0].entity_id];
+        let top_proxy_node = rendered.community_to_node[top_proxy_community]
+            .expect("the highest-ranked proxy remains on screen");
+        assert_eq!(
+            rendered.nodes[top_proxy_node].communities,
+            [top_proxy_community],
+            "the highest-ranked proxy stays a standalone graph node"
+        );
+        assert_eq!(
+            visible_bridge_count,
+            analysis.hierarchy_bridges[hierarchy_level].len(),
+            "every detected quotient bridge remains visible in the rendered graph"
+        );
     }
 
     #[test]
