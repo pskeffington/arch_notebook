@@ -1622,6 +1622,22 @@ struct ChartEntityPositionWorkerResult {
     dense_overview: Option<(Option<Uuid>, Option<HashSet<Uuid>>, DenseEntityOverview)>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ChartEntityIndexWorkerKey {
+    chart_id: Uuid,
+    graph_revision: u64,
+}
+
+struct ChartEntityIndexWorkerResult {
+    key: ChartEntityIndexWorkerKey,
+    indices: HashMap<Uuid, usize>,
+}
+
+struct ChartEntityIndexWorker {
+    key: ChartEntityIndexWorkerKey,
+    receiver: Receiver<ChartEntityIndexWorkerResult>,
+}
+
 struct ChartEntityPositionWorker {
     key: ChartEntityPositionWorkerKey,
     cancel: Arc<AtomicBool>,
@@ -4060,6 +4076,7 @@ struct App {
     network_groups: Option<std::sync::Arc<Vec<Vec<Uuid>>>>,
     community_analysis: Option<std::sync::Arc<CommunityAnalysis>>,
     topology_graph_overview_cache: Option<DenseCommunityGraphOverviewCache>,
+    topology_graph_overview_worker: Option<Receiver<DenseCommunityGraphOverviewWorkerResult>>,
     topology_navigator_graph_overview_cache: Option<DenseCommunityGraphOverviewCache>,
     topology_navigator_overview_deferred: bool,
     community_graph_edge_offset: usize,
@@ -4129,6 +4146,7 @@ struct App {
     page: WorkspacePage,
     entity_sort: EntitySort,
     chart_entity_index_cache: Option<(Uuid, u64, Arc<HashMap<Uuid, usize>>)>,
+    chart_entity_index_worker: Option<ChartEntityIndexWorker>,
     chart_entity_order_cache: Option<(Uuid, EntitySort, u64, Arc<Vec<usize>>)>,
     chart_entity_order_snapshot: Option<ChartEntityOrderSnapshot>,
     chart_entity_order_worker: Option<ChartEntityOrderWorker>,
@@ -4844,6 +4862,7 @@ impl Default for App {
             network_groups: None,
             community_analysis: None,
             topology_graph_overview_cache: None,
+            topology_graph_overview_worker: None,
             topology_navigator_graph_overview_cache: None,
             topology_navigator_overview_deferred: false,
             community_graph_edge_offset: 0,
@@ -4921,6 +4940,7 @@ impl Default for App {
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
             chart_entity_index_cache: None,
+            chart_entity_index_worker: None,
             chart_entity_order_cache: None,
             chart_entity_order_snapshot: None,
             chart_entity_order_worker: None,
@@ -6389,7 +6409,10 @@ impl App {
         indices
     }
 
-    fn chart_entity_indices_for_analysis(&mut self) -> (Arc<HashMap<Uuid, usize>>, bool) {
+    fn chart_entity_indices_for_analysis(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> (Arc<HashMap<Uuid, usize>>, bool) {
         let key = (
             self.case.active_chart_id,
             self.most_connected_graph_revision,
@@ -6397,6 +6420,7 @@ impl App {
         if let Some((chart_id, revision, indices)) = &self.chart_entity_index_cache
             && (*chart_id, *revision) == key
         {
+            self.chart_entity_index_worker = None;
             return (Arc::clone(indices), false);
         }
 
@@ -6409,10 +6433,75 @@ impl App {
         if self.case.entities.len() > DENSE_CHART_ENTITY_LIMIT && current_dense_position_worker {
             // The dense position worker already builds this index. Let it finish rather than
             // rebuilding the same 100k-entry map on the UI thread for the analysis pane.
+            ctx.request_repaint_after(Duration::from_millis(16));
             return (Arc::new(HashMap::new()), true);
         }
 
-        (self.cached_chart_entity_indices(), false)
+        let worker_key = ChartEntityIndexWorkerKey {
+            chart_id: key.0,
+            graph_revision: key.1,
+        };
+        if let Some(worker) = self.chart_entity_index_worker.as_ref()
+            && worker.key == worker_key
+        {
+            match worker.receiver.try_recv() {
+                Ok(result) => {
+                    self.chart_entity_index_worker = None;
+                    if result.key == worker_key {
+                        let indices = Arc::new(result.indices);
+                        self.chart_entity_index_cache = Some((
+                            worker_key.chart_id,
+                            worker_key.graph_revision,
+                            Arc::clone(&indices),
+                        ));
+                        return (indices, false);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                    return (Arc::new(HashMap::new()), true);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.chart_entity_index_worker = None;
+                }
+            }
+        } else if self.chart_entity_index_worker.is_some() {
+            self.chart_entity_index_worker = None;
+        }
+
+        let entity_ids = self
+            .case
+            .entities
+            .iter()
+            .map(|entity| entity.id)
+            .collect::<Vec<_>>();
+        let (sender, receiver) = mpsc::channel();
+        let result_key = worker_key.clone();
+        let worker_started = std::thread::Builder::new()
+            .name("chart-entity-index".into())
+            .spawn(move || {
+                let mut indices = HashMap::with_capacity(entity_ids.len());
+                for (index, entity_id) in entity_ids.into_iter().enumerate() {
+                    if index > 0 && index % 4_096 == 0 {
+                        thread::yield_now();
+                    }
+                    indices.insert(entity_id, index);
+                }
+                let _ = sender.send(ChartEntityIndexWorkerResult {
+                    key: result_key,
+                    indices,
+                });
+            });
+        if worker_started.is_ok() {
+            self.chart_entity_index_worker = Some(ChartEntityIndexWorker {
+                key: worker_key,
+                receiver,
+            });
+            ctx.request_repaint_after(Duration::from_millis(16));
+            (Arc::new(HashMap::new()), true)
+        } else {
+            (self.cached_chart_entity_indices(), false)
+        }
     }
 
     fn chart_analysis_entity_fallback(index_pending: bool) -> &'static str {
@@ -10510,6 +10599,7 @@ impl App {
             network_groups: None,
             community_analysis: None,
             topology_graph_overview_cache: None,
+            topology_graph_overview_worker: None,
             topology_navigator_graph_overview_cache: None,
             topology_navigator_overview_deferred: false,
             community_graph_edge_offset: 0,
@@ -10578,6 +10668,7 @@ impl App {
             page: WorkspacePage::Chart,
             entity_sort: EntitySort::Name,
             chart_entity_index_cache: None,
+            chart_entity_index_worker: None,
             chart_entity_order_cache: None,
             chart_entity_order_snapshot: None,
             chart_entity_order_worker: None,
@@ -33822,75 +33913,113 @@ impl eframe::App for App {
                                 egui::Color32::from_rgb(183, 137, 63),
                             );
                         }
-                        let community_graph_overview = self
-                            .community_analysis
-                            .clone()
-                            .filter(|_| topology_quotient_mode)
-                            .map(|analysis| {
-                                let hierarchy_level = dense_topology_hierarchy_level(
-                                    analysis.hierarchy_levels.len(),
-                                    self.chart_zoom,
-                                )
-                                .min(self.topology_focus_min_level.unwrap_or(usize::MAX));
-                                if self.chart_topology_focus.is_none()
-                                    && self.topology_focus_render_data.is_none()
-                                {
-                                    cached_dense_community_graph_overview(
-                                        &mut self.topology_graph_overview_cache,
-                                        &analysis,
-                                        rect,
+                        let mut topology_overview_pending = false;
+                        let community_graph_overview = if topology_quotient_mode {
+                            self.community_analysis
+                                .clone()
+                                .map(|analysis| {
+                                    let hierarchy_level = dense_topology_hierarchy_level(
+                                        analysis.hierarchy_levels.len(),
                                         self.chart_zoom,
-                                        self.chart_pan,
-                                        self.community_graph_edge_offset,
-                                        hierarchy_level,
                                     )
-                                } else {
-                                    std::sync::Arc::new(
-                                        dense_community_graph_overview_with_focus_render_data(
+                                    .min(self.topology_focus_min_level.unwrap_or(usize::MAX));
+                                    let hierarchy_vertex_count = analysis
+                                        .hierarchy_levels
+                                        .get(hierarchy_level)
+                                        .map_or(analysis.groups.len(), Vec::len);
+                                    if self.chart_topology_focus.is_none()
+                                        && self.topology_focus_render_data.is_none()
+                                        && hierarchy_vertex_count > 600
+                                    {
+                                        deferred_async_dense_community_graph_overview(
+                                            &mut self.topology_graph_overview_cache,
+                                            &mut self.topology_graph_overview_worker,
+                                            ctx,
                                             &analysis,
                                             rect,
                                             self.chart_zoom,
                                             self.chart_pan,
                                             self.community_graph_edge_offset,
                                             hierarchy_level,
-                                            self.chart_topology_focus.as_ref(),
-                                            self.topology_focus_render_data.as_deref(),
-                                        ),
-                                    )
-                                }
-                            })
-                            .unwrap_or_else(|| {
-                                std::sync::Arc::new(DenseCommunityGraphOverview::default())
-                            });
+                                        )
+                                        .unwrap_or_else(|| {
+                                            topology_overview_pending = true;
+                                            std::sync::Arc::new(
+                                                DenseCommunityGraphOverview::default(),
+                                            )
+                                        })
+                                    } else if self.chart_topology_focus.is_none()
+                                        && self.topology_focus_render_data.is_none()
+                                    {
+                                        cached_dense_community_graph_overview(
+                                            &mut self.topology_graph_overview_cache,
+                                            &analysis,
+                                            rect,
+                                            self.chart_zoom,
+                                            self.chart_pan,
+                                            self.community_graph_edge_offset,
+                                            hierarchy_level,
+                                        )
+                                    } else {
+                                        std::sync::Arc::new(
+                                            dense_community_graph_overview_with_focus_render_data(
+                                                &analysis,
+                                                rect,
+                                                self.chart_zoom,
+                                                self.chart_pan,
+                                                self.community_graph_edge_offset,
+                                                hierarchy_level,
+                                                self.chart_topology_focus.as_ref(),
+                                                self.topology_focus_render_data.as_deref(),
+                                            ),
+                                        )
+                                    }
+                                })
+                                .unwrap_or_else(|| {
+                                    std::sync::Arc::new(DenseCommunityGraphOverview::default())
+                                })
+                        } else {
+                            std::sync::Arc::new(DenseCommunityGraphOverview::default())
+                        };
                         if topology_quotient_mode {
-                            let internal_tie_count: usize = community_graph_overview
-                                .nodes
-                                .iter()
-                                .map(|node| node.internal_interaction_count)
-                                .sum();
-                            let aggregate_edge_status = if community_graph_overview
-                                .aggregate_edges_complete
-                            {
-                                "VISIBLE EDGES COMPLETE"
+                            if topology_overview_pending {
+                                p.text(
+                                    rect.left_top() + egui::vec2(16.0, 46.0),
+                                    egui::Align2::LEFT_TOP,
+                                    "PREPARING TOPOLOGY QUOTIENT · rendering remains responsive",
+                                    egui::FontId::proportional(8.0),
+                                    egui::Color32::from_rgb(145, 178, 190),
+                                );
                             } else {
-                                "240 EDGE BUDGET · DETAIL PAGE"
-                            };
-                            p.text(
-                                rect.left_top() + egui::vec2(16.0, 46.0),
-                                egui::Align2::LEFT_TOP,
-                                format!(
-                                    "GRAPH LOD · level {}/{} · {} topology groups → {} on-screen nodes · {} external aggregate edges · {} internal ties · {}",
-                                    community_graph_overview.hierarchy_level + 1,
-                                    community_graph_overview.hierarchy_level_count,
-                                    community_graph_overview.topology_community_count,
-                                    community_graph_overview.nodes.len(),
-                                    community_graph_overview.edges.len(),
-                                    internal_tie_count,
-                                    aggregate_edge_status,
-                                ),
-                                egui::FontId::proportional(8.0),
-                                egui::Color32::from_rgb(145, 178, 190),
-                            );
+                                let internal_tie_count: usize = community_graph_overview
+                                    .nodes
+                                    .iter()
+                                    .map(|node| node.internal_interaction_count)
+                                    .sum();
+                                let aggregate_edge_status = if community_graph_overview
+                                    .aggregate_edges_complete
+                                {
+                                    "VISIBLE EDGES COMPLETE"
+                                } else {
+                                    "240 EDGE BUDGET · DETAIL PAGE"
+                                };
+                                p.text(
+                                    rect.left_top() + egui::vec2(16.0, 46.0),
+                                    egui::Align2::LEFT_TOP,
+                                    format!(
+                                        "GRAPH LOD · level {}/{} · {} topology groups → {} on-screen nodes · {} external aggregate edges · {} internal ties · {}",
+                                        community_graph_overview.hierarchy_level + 1,
+                                        community_graph_overview.hierarchy_level_count,
+                                        community_graph_overview.topology_community_count,
+                                        community_graph_overview.nodes.len(),
+                                        community_graph_overview.edges.len(),
+                                        internal_tie_count,
+                                        aggregate_edge_status,
+                                    ),
+                                    egui::FontId::proportional(8.0),
+                                    egui::Color32::from_rgb(145, 178, 190),
+                                );
+                            }
                             if self.chart_topology_focus.is_some() {
                                 p.text(
                                     rect.left_top() + egui::vec2(16.0, 58.0),
@@ -35989,7 +36118,7 @@ impl eframe::App for App {
                     ui.allocate_ui_with_layout(egui::vec2(right,avail.y),egui::Layout::top_down(egui::Align::Min),|ui|{
                     // Reuse the chart index across topology labels; dense builds stay off the UI thread.
                     let (analysis_entity_indices, analysis_entity_index_pending) =
-                        self.chart_entity_indices_for_analysis();
+                        self.chart_entity_indices_for_analysis(ui.ctx());
                     let unresolved_analysis_entity_label =
                         Self::chart_analysis_entity_fallback(analysis_entity_index_pending);
                     egui::ScrollArea::vertical()
@@ -41313,6 +41442,7 @@ struct DenseCommunityGraphOverview {
     boundary_distinct_endpoint_pair_count: usize,
 }
 
+#[derive(Clone)]
 struct DenseCommunityGraphOverviewCacheKey {
     analysis: std::sync::Weak<CommunityAnalysis>,
     rect_bits: [u32; 4],
@@ -41361,6 +41491,11 @@ struct DenseCommunityGraphOverviewCache {
     overview: std::sync::Arc<DenseCommunityGraphOverview>,
 }
 
+struct DenseCommunityGraphOverviewWorkerResult {
+    key: DenseCommunityGraphOverviewCacheKey,
+    overview: std::sync::Arc<DenseCommunityGraphOverview>,
+}
+
 fn cached_dense_community_graph_overview(
     cache: &mut Option<DenseCommunityGraphOverviewCache>,
     analysis: &std::sync::Arc<CommunityAnalysis>,
@@ -41397,6 +41532,73 @@ fn cached_dense_community_graph_overview(
         overview: std::sync::Arc::clone(&overview),
     });
     overview
+}
+
+fn deferred_async_dense_community_graph_overview(
+    cache: &mut Option<DenseCommunityGraphOverviewCache>,
+    worker: &mut Option<Receiver<DenseCommunityGraphOverviewWorkerResult>>,
+    ctx: &egui::Context,
+    analysis: &std::sync::Arc<CommunityAnalysis>,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    edge_offset: usize,
+    hierarchy_level: usize,
+) -> Option<std::sync::Arc<DenseCommunityGraphOverview>> {
+    let key = DenseCommunityGraphOverviewCacheKey::new(
+        analysis,
+        rect,
+        zoom,
+        pan,
+        edge_offset,
+        hierarchy_level,
+    );
+    if let Some(entry) = cache.as_ref()
+        && entry.key.matches(&key)
+    {
+        return Some(std::sync::Arc::clone(&entry.overview));
+    }
+
+    if let Some(receiver) = worker.as_ref() {
+        match receiver.try_recv() {
+            Ok(result) => {
+                *worker = None;
+                if result.key.matches(&key) {
+                    *cache = Some(DenseCommunityGraphOverviewCache {
+                        key: result.key,
+                        overview: std::sync::Arc::clone(&result.overview),
+                    });
+                    return Some(result.overview);
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(16));
+                return None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => *worker = None,
+        }
+    }
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let worker_key = key.clone();
+    let worker_analysis = std::sync::Arc::clone(analysis);
+    std::thread::spawn(move || {
+        let overview = std::sync::Arc::new(dense_community_graph_overview(
+            &worker_analysis,
+            rect,
+            zoom,
+            pan,
+            edge_offset,
+            hierarchy_level,
+        ));
+        let _ = sender.send(DenseCommunityGraphOverviewWorkerResult {
+            key: worker_key,
+            overview,
+        });
+    });
+    *worker = Some(receiver);
+    ctx.request_repaint_after(Duration::from_millis(16));
+    None
 }
 
 fn deferred_dense_community_graph_overview(
@@ -41910,8 +42112,9 @@ fn quotient_screen_component_roots(
 
 /// Contract screen-cell quotient vertices using directed, record-weighted
 /// modularity. Bridge and low-strength edges stay incompatible; candidates are
-/// rechecked against current merged in/out strengths before acceptance. The
-/// cross weight is maintained as the exact sum of arcs between live components.
+/// rechecked against current merged in/out strengths and accepted only when
+/// conductance does not worsen for either component. The cross weight is
+/// maintained as the exact sum of arcs between live components.
 #[derive(Debug, Default)]
 struct DirectedScreenCompression {
     roots: Vec<usize>,
@@ -41931,6 +42134,33 @@ fn directed_screen_component_conductance(
     let internal = compression.internal_volume.get(root).copied()?;
     let denominator = volume.min(compression.total_volume.saturating_sub(volume));
     (denominator > 0).then_some(volume.saturating_sub(internal) as f64 / denominator as f64)
+}
+
+fn directed_screen_merge_preserves_conductance(
+    first_volume: usize,
+    first_internal: usize,
+    second_volume: usize,
+    second_internal: usize,
+    cross_weight: usize,
+    total_volume: usize,
+) -> bool {
+    let first_denominator = first_volume.min(total_volume.saturating_sub(first_volume));
+    let second_denominator = second_volume.min(total_volume.saturating_sub(second_volume));
+    let merged_volume = first_volume.saturating_add(second_volume);
+    let merged_denominator = merged_volume.min(total_volume.saturating_sub(merged_volume));
+    if first_denominator == 0 || second_denominator == 0 || merged_denominator == 0 {
+        return false;
+    }
+    let first_conductance =
+        first_volume.saturating_sub(first_internal) as f64 / first_denominator as f64;
+    let second_conductance =
+        second_volume.saturating_sub(second_internal) as f64 / second_denominator as f64;
+    let merged_internal = first_internal
+        .saturating_add(second_internal)
+        .saturating_add(cross_weight.saturating_mul(2));
+    let merged_conductance =
+        merged_volume.saturating_sub(merged_internal) as f64 / merged_denominator as f64;
+    merged_conductance <= first_conductance && merged_conductance <= second_conductance
 }
 
 fn directed_quotient_screen_component_roots(
@@ -42074,6 +42304,18 @@ fn directed_quotient_screen_component_roots(
             total_arc_weight,
         );
         if current_gain <= 0.0 {
+            continue;
+        }
+        let first_volume = out_volume[first].saturating_add(in_volume[first]);
+        let second_volume = out_volume[second].saturating_add(in_volume[second]);
+        if !directed_screen_merge_preserves_conductance(
+            first_volume,
+            internal_volume[first],
+            second_volume,
+            internal_volume[second],
+            source_cross_weight,
+            total_volume,
+        ) {
             continue;
         }
         let (root, child) = if first < second {
@@ -59882,11 +60124,11 @@ mod tests {
         );
 
         let reciprocal = super::directed_quotient_screen_component_roots(
-            2,
-            &cells,
-            &unprotected,
-            &zero_volume,
-            &zero_volume,
+            3,
+            &[Some((0, 0)); 3],
+            &[false; 3],
+            &[0, 0, 10],
+            &[0, 0, 10],
             &[(0, 1, 1, 1, false)],
         );
         assert_eq!(
@@ -59898,11 +60140,11 @@ mod tests {
     #[test]
     fn directed_screen_compression_keeps_protected_quotient_bridges_separate() {
         let roots = super::directed_quotient_screen_component_roots(
-            3,
-            &[Some((0, 0)); 3],
-            &[false; 3],
-            &[0; 3],
-            &[0; 3],
+            4,
+            &[Some((0, 0)); 4],
+            &[false; 4],
+            &[0, 0, 0, 200],
+            &[0, 0, 0, 200],
             &[(0, 1, 5, 5, false), (1, 2, 1, 1, true)],
         );
         assert_eq!(
@@ -59933,10 +60175,20 @@ mod tests {
             ],
         );
         assert_eq!(roots.roots[0], roots.roots[1]);
-        assert_eq!(
+        assert_ne!(
             roots.roots[1], roots.roots[2],
-            "parallel ties combine in the live quotient"
+            "conductance monotonicity keeps the combined cluster visible when its boundary ratio worsens"
         );
+    }
+
+    #[test]
+    fn directed_screen_conductance_blocks_boundary_worsening_merge() {
+        assert!(!super::directed_screen_merge_preserves_conductance(
+            40, 32, 40, 32, 1, 100
+        ));
+        assert!(super::directed_screen_merge_preserves_conductance(
+            10, 0, 10, 0, 8, 100
+        ));
     }
 
     #[test]
@@ -59959,7 +60211,7 @@ mod tests {
     }
 
     #[test]
-    fn directed_screen_conductance_is_unavailable_without_complement_volume() {
+    fn directed_screen_compression_keeps_a_visible_complement() {
         let compression = super::directed_quotient_screen_component_roots(
             2,
             &[Some((0, 0)); 2],
@@ -59968,9 +60220,10 @@ mod tests {
             &[0; 2],
             &[(0, 1, 1, 1, false)],
         );
-        assert!(
-            super::directed_screen_component_conductance(&compression, compression.roots[0],)
-                .is_none()
+        assert_ne!(compression.roots[0], compression.roots[1]);
+        assert_eq!(
+            super::directed_screen_component_conductance(&compression, compression.roots[0]),
+            Some(1.0)
         );
     }
 
@@ -60104,6 +60357,83 @@ mod tests {
         )
         .expect("the navigator reuses its prepared graph");
         assert!(std::sync::Arc::ptr_eq(&prepared, &cached));
+    }
+
+    #[test]
+    fn async_topology_overview_discards_stale_view_and_caches_latest_result() {
+        let analysis = std::sync::Arc::new(super::CommunityAnalysis::default());
+        let first_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let latest_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+        let context = egui::Context::default();
+        let mut cache = None;
+        let mut worker = None;
+        assert!(
+            super::deferred_async_dense_community_graph_overview(
+                &mut cache,
+                &mut worker,
+                &context,
+                &analysis,
+                first_rect,
+                1.0,
+                egui::Vec2::ZERO,
+                0,
+                0,
+            )
+            .is_none()
+        );
+        assert!(
+            super::deferred_async_dense_community_graph_overview(
+                &mut cache,
+                &mut worker,
+                &context,
+                &analysis,
+                latest_rect,
+                1.0,
+                egui::Vec2::ZERO,
+                0,
+                0,
+            )
+            .is_none()
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let prepared = loop {
+            if let Some(overview) = super::deferred_async_dense_community_graph_overview(
+                &mut cache,
+                &mut worker,
+                &context,
+                &analysis,
+                latest_rect,
+                1.0,
+                egui::Vec2::ZERO,
+                0,
+                0,
+            ) {
+                break overview;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the latest asynchronous topology overview completes within five seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        let expected_key = super::DenseCommunityGraphOverviewCacheKey::new(
+            &analysis,
+            latest_rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+        );
+        assert!(
+            cache
+                .as_ref()
+                .is_some_and(|entry| entry.key.matches(&expected_key))
+        );
+        assert!(std::sync::Arc::ptr_eq(
+            &prepared,
+            &cache.as_ref().unwrap().overview
+        ));
     }
 
     struct TemporaryCaseDirectory(std::path::PathBuf);
@@ -65023,6 +65353,7 @@ mod tests {
             })
             .collect();
         let mut app = App::automation_context(case, "/tmp/dense-chart-analysis-index.case.json");
+        let context = egui::Context::default();
         let (sender, receiver) = mpsc::channel();
         drop(sender);
         app.chart_entity_position_worker = Some(super::ChartEntityPositionWorker {
@@ -65039,7 +65370,7 @@ mod tests {
             receiver,
         });
 
-        let (pending_indices, pending) = app.chart_entity_indices_for_analysis();
+        let (pending_indices, pending) = app.chart_entity_indices_for_analysis(&context);
         assert!(pending);
         assert!(pending_indices.is_empty());
         assert_eq!(
@@ -65050,7 +65381,21 @@ mod tests {
         assert!(app.chart_entity_index_cache.is_none());
 
         app.chart_entity_position_worker = None;
-        let (ready_indices, pending) = app.chart_entity_indices_for_analysis();
+        let (pending_indices, pending) = app.chart_entity_indices_for_analysis(&context);
+        assert!(pending);
+        assert!(pending_indices.is_empty());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (ready_indices, pending) = loop {
+            let ready = app.chart_entity_indices_for_analysis(&context);
+            if !ready.1 {
+                break ready;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the standalone dense entity index worker finishes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
         assert!(!pending);
         assert_eq!(
             App::chart_analysis_entity_fallback(pending),
@@ -66710,7 +67055,7 @@ mod tests {
                 render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
             let overview_ready = collect_headless_texts(&shapes)
                 .iter()
-                .any(|text| text.starts_with("TOPOLOGY GRAPH ·"));
+                .any(|text| text.starts_with("GRAPH LOD ·"));
             if overview_ready {
                 break shapes;
             }
@@ -67171,7 +67516,7 @@ mod tests {
             }
             let overview_ready = collect_headless_texts(&shapes)
                 .iter()
-                .any(|text| text.starts_with("TOPOLOGY GRAPH ·"));
+                .any(|text| text.starts_with("GRAPH LOD ·"));
             if overview_ready {
                 break shapes;
             }
@@ -69645,15 +69990,15 @@ mod tests {
         assert_eq!(focused.focus_community_count, 2);
         assert_eq!(focused.boundary_interaction_count, 2);
         assert_eq!(focused.boundary_record_count, 7);
-        assert_eq!(focused.edges.len(), 0);
+        assert_eq!(focused.edges.len(), 1);
         assert_eq!(
             focused
                 .nodes
                 .iter()
                 .map(|node| node.internal_interaction_count)
                 .sum::<usize>(),
-            1,
-            "the local parent detail retains the internal tie"
+            0,
+            "a two-vertex focused graph remains explicitly connected"
         );
 
         let parent_level = super::dense_community_graph_overview_with_focus(
@@ -71237,9 +71582,24 @@ mod tests {
         let overview =
             super::dense_community_graph_overview(&analysis, rect, 0.5, egui::Vec2::ZERO, 0, 1);
 
-        assert_eq!(overview.nodes.len(), 1);
-        assert_eq!(overview.nodes[0].entity_count, 4);
-        assert_eq!(overview.nodes[0].internal_distinct_endpoint_pair_count, 3);
+        assert_eq!(overview.nodes.len(), 2);
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.entity_count)
+                .sum::<usize>(),
+            4
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.internal_distinct_endpoint_pair_count)
+                .sum::<usize>(),
+            0
+        );
+        assert_eq!(overview.edges.len(), 1);
     }
 
     #[test]
@@ -78080,7 +78440,7 @@ mod tests {
             receiver: worker_receiver,
         });
         assert!(
-            app.chart_entity_indices_for_analysis().1,
+            app.chart_entity_indices_for_analysis(&context).1,
             "matching stalled position worker makes the analysis index pending"
         );
         time += 1.0 / 60.0;
