@@ -4060,6 +4060,8 @@ struct App {
     network_groups: Option<std::sync::Arc<Vec<Vec<Uuid>>>>,
     community_analysis: Option<std::sync::Arc<CommunityAnalysis>>,
     topology_graph_overview_cache: Option<DenseCommunityGraphOverviewCache>,
+    topology_navigator_graph_overview_cache: Option<DenseCommunityGraphOverviewCache>,
+    topology_navigator_overview_deferred: bool,
     community_graph_edge_offset: usize,
     chart_topology_focus: Option<HashSet<usize>>,
     topology_focus_min_level: Option<usize>,
@@ -4842,6 +4844,8 @@ impl Default for App {
             network_groups: None,
             community_analysis: None,
             topology_graph_overview_cache: None,
+            topology_navigator_graph_overview_cache: None,
+            topology_navigator_overview_deferred: false,
             community_graph_edge_offset: 0,
             chart_topology_focus: None,
             topology_focus_min_level: None,
@@ -10506,6 +10510,8 @@ impl App {
             network_groups: None,
             community_analysis: None,
             topology_graph_overview_cache: None,
+            topology_navigator_graph_overview_cache: None,
+            topology_navigator_overview_deferred: false,
             community_graph_edge_offset: 0,
             chart_topology_focus: None,
             topology_focus_min_level: None,
@@ -34931,25 +34937,46 @@ impl eframe::App for App {
                             navigator_rect.max - egui::vec2(8.0, 8.0),
                         );
                         let navigator_graph_overview = if topology_quotient_mode {
-                            self.community_analysis.as_deref().map(|analysis| {
-                                dense_community_graph_overview_with_focus_render_data(
-                                    analysis,
-                                    navigator_map,
-                                    1.0,
-                                    egui::Vec2::ZERO,
-                                    self.community_graph_edge_offset,
-                                    dense_topology_hierarchy_level(
-                                        analysis.hierarchy_levels.len(),
-                                        self.chart_zoom,
-                                    )
-                                    .min(self.topology_focus_min_level.unwrap_or(usize::MAX)),
-                                    self.chart_topology_focus.as_ref(),
-                                    self.topology_focus_render_data.as_deref(),
+                            self.community_analysis.clone().and_then(|analysis| {
+                                let hierarchy_level = dense_topology_hierarchy_level(
+                                    analysis.hierarchy_levels.len(),
+                                    self.chart_zoom,
                                 )
+                                .min(self.topology_focus_min_level.unwrap_or(usize::MAX));
+                                if self.chart_topology_focus.is_some()
+                                    || self.topology_focus_render_data.is_some()
+                                {
+                                    Some(std::sync::Arc::new(
+                                        dense_community_graph_overview_with_focus_render_data(
+                                            &analysis,
+                                            navigator_map,
+                                            1.0,
+                                            egui::Vec2::ZERO,
+                                            self.community_graph_edge_offset,
+                                            hierarchy_level,
+                                            self.chart_topology_focus.as_ref(),
+                                            self.topology_focus_render_data.as_deref(),
+                                        ),
+                                    ))
+                                } else {
+                                    deferred_dense_community_graph_overview(
+                                        &mut self.topology_navigator_graph_overview_cache,
+                                        &mut self.topology_navigator_overview_deferred,
+                                        &analysis,
+                                        navigator_map,
+                                        1.0,
+                                        egui::Vec2::ZERO,
+                                        self.community_graph_edge_offset,
+                                        hierarchy_level,
+                                    )
+                                }
                             })
                         } else {
                             None
                         };
+                        if topology_quotient_mode && navigator_graph_overview.is_none() {
+                            ctx.request_repaint_after(Duration::from_millis(16));
+                        }
                         let navigator_sample_started = Instant::now();
                         let navigator_entity_indices = if topology_quotient_mode {
                             Vec::new()
@@ -34986,7 +35013,11 @@ impl eframe::App for App {
                             navigator_rect.left_top() + egui::vec2(9.0, 8.0),
                             egui::Align2::LEFT_TOP,
                             if topology_quotient_mode {
-                                "NAVIGATOR · QUOTIENT GRAPH · CLICK OR DRAG"
+                                if navigator_graph_overview.is_some() {
+                                    "NAVIGATOR · QUOTIENT GRAPH · CLICK OR DRAG"
+                                } else {
+                                    "NAVIGATOR · PREPARING QUOTIENT…"
+                                }
                             } else if navigator_is_sampled {
                                 "NAVIGATOR · SAMPLED · CLICK OR DRAG"
                             } else {
@@ -37691,11 +37722,11 @@ impl eframe::App for App {
                             ui.label(egui::RichText::new(if group.len() > 3 { format!("{names} · +{}", group.len() - 3) } else { names }).small().color(muted));
                         }
                         ui.add_space(16.0);
-                        ui.label(egui::RichText::new("DETECTED COMMUNITIES").size(9.0).strong().color(cyan));
-                        ui.label(egui::RichText::new(
-                            "All entities and records in the active chart · display selections and timeline filters do not change this exploratory partition. It does not identify real-world groups.",
-                        ).small().color(muted));
                         if community_analysis.is_none() {
+                            ui.label(egui::RichText::new("DETECTED COMMUNITIES").size(9.0).strong().color(cyan));
+                            ui.label(egui::RichText::new(
+                                "All entities and records in the active chart · display selections and timeline filters do not change this exploratory partition. It does not identify real-world groups.",
+                            ).small().color(muted));
                             if self.community_analysis_worker.is_some() {
                                 ui.add_enabled(false, egui::Button::new("Detecting communities…"));
                                 ui.label(egui::RichText::new(
@@ -37710,6 +37741,18 @@ impl eframe::App for App {
                             }
                         }
                         if let Some(analysis) = community_analysis.as_deref() {
+                            let community_details_title = format!(
+                                "DETECTED COMMUNITIES · {} groups · {} cross-community ties",
+                                analysis.groups.len(),
+                                analysis.interactions.len(),
+                            );
+                            egui::CollapsingHeader::new(community_details_title)
+                                .id_salt(("detected_community_details", self.case.active_chart_id))
+                                .default_open(self.case.entities.len() <= DENSE_CHART_ENTITY_LIMIT)
+                                .show(ui, |ui| {
+                            ui.label(egui::RichText::new(
+                                "All entities and records in the active chart · display selections and timeline filters do not change this exploratory partition. It does not identify real-world groups.",
+                            ).small().color(muted));
                             let isolate_count = analysis.groups.iter().filter(|group| group.len() == 1).count();
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(format!(
@@ -37907,6 +37950,7 @@ impl eframe::App for App {
                             ui.label(egui::RichText::new(
                                 "Method: deterministic directed greedy modularity local moves · resolution 1 · maximum 50 sweeps · UUID-ordered traversal. Directed records contribute one arc; undirected records contribute reciprocal arcs; repeated records increase weight. Dates, relationship type, and confidence are ignored; self-links and missing endpoints are excluded. Results are exploratory structure, not verified social groups.",
                             ).small().color(muted));
+                            });
                         }
                         ui.add_space(16.0);
                         ui.label(egui::RichText::new("NETWORK BRIDGES").size(9.0).strong().color(cyan));
@@ -41075,6 +41119,12 @@ struct DenseCommunityGraphNode {
     entity_count: usize,
     /// Distinct adjacent on-screen quotient nodes, independent of edge paging.
     distinct_neighbor_node_count: usize,
+    /// Directed records on complete quotient edges entering this screen node.
+    external_in_record_count: usize,
+    /// Directed records on complete quotient edges leaving this screen node.
+    external_out_record_count: usize,
+    /// Undirected records on complete quotient edges incident to this screen node.
+    external_undirected_record_count: usize,
     proxy_count: usize,
     articulation_count: usize,
     quotient_articulation_count: usize,
@@ -41250,6 +41300,46 @@ fn cached_dense_community_graph_overview(
         overview: std::sync::Arc::clone(&overview),
     });
     overview
+}
+
+fn deferred_dense_community_graph_overview(
+    cache: &mut Option<DenseCommunityGraphOverviewCache>,
+    deferred: &mut bool,
+    analysis: &std::sync::Arc<CommunityAnalysis>,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    edge_offset: usize,
+    hierarchy_level: usize,
+) -> Option<std::sync::Arc<DenseCommunityGraphOverview>> {
+    let key = DenseCommunityGraphOverviewCacheKey::new(
+        analysis,
+        rect,
+        zoom,
+        pan,
+        edge_offset,
+        hierarchy_level,
+    );
+    if let Some(entry) = cache.as_ref()
+        && entry.key.matches(&key)
+    {
+        *deferred = false;
+        return Some(std::sync::Arc::clone(&entry.overview));
+    }
+    if !*deferred {
+        *deferred = true;
+        return None;
+    }
+    *deferred = false;
+    Some(cached_dense_community_graph_overview(
+        cache,
+        analysis,
+        rect,
+        zoom,
+        pan,
+        edge_offset,
+        hierarchy_level,
+    ))
 }
 
 fn dense_community_graph_add_edge_summary(
@@ -41855,10 +41945,13 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
         },
     );
     format!(
-        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} proxy entities · {} entity articulation points · {} quotient articulation communities · {} · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} external records in / {} out / {} undirected · {} proxy entities · {} entity articulation points · {} quotient articulation communities · {} · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
         node.communities.len(),
         node.entity_count,
         node.distinct_neighbor_node_count,
+        node.external_in_record_count,
+        node.external_out_record_count,
+        node.external_undirected_record_count,
         node.proxy_count,
         node.articulation_count,
         node.quotient_articulation_count,
@@ -42575,6 +42668,65 @@ fn dense_community_graph_overview_with_focus_render_data(
             );
         }
     }
+    // Summarize complete directed boundary volume per visible screen node.
+    // Use worker-built hierarchy summaries when available, independent of the
+    // rendered edge budget. Compatibility previews aggregate their full input.
+    if let Some(summaries) = analysis.hierarchy_interactions.get(hierarchy_level) {
+        for summary in summaries {
+            let (Some(Some(first_node)), Some(Some(second_node))) = (
+                hierarchy_vertex_to_node.get(summary.first_community),
+                hierarchy_vertex_to_node.get(summary.second_community),
+            ) else {
+                continue;
+            };
+            if first_node == second_node {
+                continue;
+            }
+            overview.nodes[*first_node].external_out_record_count +=
+                summary.first_to_second_record_count;
+            overview.nodes[*first_node].external_in_record_count +=
+                summary.second_to_first_record_count;
+            overview.nodes[*first_node].external_undirected_record_count +=
+                summary.undirected_record_count;
+            overview.nodes[*second_node].external_out_record_count +=
+                summary.second_to_first_record_count;
+            overview.nodes[*second_node].external_in_record_count +=
+                summary.first_to_second_record_count;
+            overview.nodes[*second_node].external_undirected_record_count +=
+                summary.undirected_record_count;
+        }
+    } else {
+        for interaction in &analysis.interactions {
+            let (Some(Some(first)), Some(Some(second))) = (
+                base_to_hierarchy.get(interaction.first_community),
+                base_to_hierarchy.get(interaction.second_community),
+            ) else {
+                continue;
+            };
+            let (Some(Some(first_node)), Some(Some(second_node))) = (
+                hierarchy_vertex_to_node.get(*first),
+                hierarchy_vertex_to_node.get(*second),
+            ) else {
+                continue;
+            };
+            if first_node == second_node {
+                continue;
+            }
+            overview.nodes[*first_node].external_out_record_count +=
+                interaction.first_to_second_record_count;
+            overview.nodes[*first_node].external_in_record_count +=
+                interaction.second_to_first_record_count;
+            overview.nodes[*first_node].external_undirected_record_count +=
+                interaction.undirected_record_count;
+            overview.nodes[*second_node].external_out_record_count +=
+                interaction.second_to_first_record_count;
+            overview.nodes[*second_node].external_in_record_count +=
+                interaction.first_to_second_record_count;
+            overview.nodes[*second_node].external_undirected_record_count +=
+                interaction.undirected_record_count;
+        }
+    }
+
     overview.edges = edges.into_values().collect();
     overview.aggregate_edges_complete = aggregate_edges_complete;
     overview.hierarchy_level = hierarchy_level;
@@ -59606,6 +59758,45 @@ mod tests {
             0,
         );
         assert!(!std::sync::Arc::ptr_eq(&changed_zoom, &replaced));
+
+        let mut deferred_cache = None;
+        let mut deferred = false;
+        assert!(
+            super::deferred_dense_community_graph_overview(
+                &mut deferred_cache,
+                &mut deferred,
+                &analysis,
+                rect,
+                1.0,
+                egui::Vec2::ZERO,
+                0,
+                0,
+            )
+            .is_none()
+        );
+        let prepared = super::deferred_dense_community_graph_overview(
+            &mut deferred_cache,
+            &mut deferred,
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+        )
+        .expect("the navigator graph is prepared on the following frame");
+        let cached = super::deferred_dense_community_graph_overview(
+            &mut deferred_cache,
+            &mut deferred,
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+        )
+        .expect("the navigator reuses its prepared graph");
+        assert!(std::sync::Arc::ptr_eq(&prepared, &cached));
     }
 
     struct TemporaryCaseDirectory(std::path::PathBuf);
@@ -66262,8 +66453,17 @@ mod tests {
         assert!(
             texts
                 .iter()
+                .any(|text| text == "NAVIGATOR · PREPARING QUOTIENT…"),
+            "the initial graph frame should defer the duplicate navigator layout: {texts:?}"
+        );
+        time += 1.0 / 60.0;
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let navigator_texts = collect_headless_texts(&shapes);
+        assert!(
+            navigator_texts
+                .iter()
                 .any(|text| text == "NAVIGATOR · QUOTIENT GRAPH · CLICK OR DRAG"),
-            "the navigator should show the compressed topology rather than sampled source entities: {texts:?}"
+            "the navigator should show the compressed topology on the next frame: {navigator_texts:?}"
         );
         fn navigator_background_rect(shape: &egui::Shape) -> Option<egui::Rect> {
             match shape {
@@ -66661,6 +66861,21 @@ mod tests {
                 .iter()
                 .any(|text| text.starts_with("TOPOLOGY GRAPH ·"))
         );
+        assert!(
+            initial_texts
+                .iter()
+                .any(|text| { text.starts_with("DETECTED COMMUNITIES · 10000 groups ·") })
+        );
+        assert!(
+            !initial_texts
+                .iter()
+                .any(|text| text.contains("Communities · scroll to browse all"))
+        );
+        assert!(
+            initial_texts
+                .iter()
+                .any(|text| text == "NAVIGATOR · PREPARING QUOTIENT…")
+        );
         let graph_lod = initial_texts
             .iter()
             .find(|text| text.starts_with("GRAPH LOD ·"))
@@ -66705,6 +66920,7 @@ mod tests {
         let mut max_warmed_frame_ns = 0u128;
         let mut max_warmed_dense_overview_ns = 0u128;
         let mut max_warmed_phases = super::AppUpdatePhaseSample::default();
+        let mut final_warmed_texts = Vec::new();
         let mut quotient_edge_shapes = 0usize;
         let expected_edge_color =
             super::dense_community_graph_edge_stroke(&super::DenseCommunityGraphEdge {
@@ -66735,6 +66951,7 @@ mod tests {
                 Vec::new(),
                 viewport,
             );
+            final_warmed_texts = collect_headless_texts(&shapes);
             let _ = context.tessellate(shapes.clone(), context.pixels_per_point());
             let elapsed_ns = started.elapsed().as_nanos();
             let phases = super::take_app_update_phase_sample().unwrap_or_default();
@@ -66769,6 +66986,11 @@ mod tests {
             super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
             "the overview paints the complete configured edge budget"
         );
+        assert!(
+            final_warmed_texts
+                .iter()
+                .any(|text| text == "NAVIGATOR · QUOTIENT GRAPH · CLICK OR DRAG")
+        );
         eprintln!(
             "DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms={:.3} dense_overview_ms={:.3} chart_prepare_ms={:.3} scene_setup_ms={:.3} canvas_render_ms={:.3} canvas_panel_ms={:.3} total_update_ms={:.3}",
             max_prepare_frame_ns as f64 / 1_000_000.0,
@@ -66782,7 +67004,7 @@ mod tests {
         if !cfg!(debug_assertions) {
             assert!(
                 max_prepare_frame_ns < 16_700_000,
-                "quotient overview preparation frame took {max_prepare_frame_ns} ns"
+                "quotient overview preparation frame took {max_prepare_frame_ns} ns; visible_nodes={rendered_node_count}; graph_lod={graph_lod}; phases={max_prepare_phases:?}"
             );
             assert!(
                 max_warmed_frame_ns < 16_700_000,
@@ -69048,6 +69270,32 @@ mod tests {
         assert_eq!(overview.edges[0].distinct_endpoint_pair_count, 7);
         assert_eq!(overview.edges[0].first_to_second_record_count, 3);
         assert_eq!(overview.edges[0].second_to_first_record_count, 4);
+        let compressed_first = overview.community_to_node[0].unwrap();
+        assert_eq!(
+            overview.nodes[compressed_first].external_in_record_count, 4,
+            "the compressed node accounts for incoming records on every external quotient edge"
+        );
+        assert_eq!(
+            overview.nodes[compressed_first].external_out_record_count, 3,
+            "the compressed node accounts for outgoing records on every external quotient edge"
+        );
+        assert_eq!(
+            overview.nodes[compressed_first].external_undirected_record_count,
+            0
+        );
+        let compressed_second = overview.community_to_node[2].unwrap();
+        assert_eq!(
+            overview.nodes[compressed_second].external_in_record_count,
+            3
+        );
+        assert_eq!(
+            overview.nodes[compressed_second].external_out_record_count,
+            4
+        );
+        assert!(
+            super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
+                .contains("4 external records in / 3 out / 0 undirected")
+        );
 
         let focus = HashSet::from([0, 1]);
         let focused = super::dense_community_graph_overview_with_focus(

@@ -3,7 +3,7 @@
 **Task / owner:** large-scale topology graphing / Codex orchestrator  
 **Branch:** `codex/ui-00-chart-nested-conditions`  
 **Baseline:** `8517ce1867965cd00b6ca522f08368bcd2e9fb0f`
-**Source SHA-256:** `src/community.rs` = `265134d846041191dd14f43f9a500ad9a4dcb868f775fd604698ddf774025f25`; `src/main.rs` = `4fee32c4fa313c91c75aee09a81b7b8a81a84921f4750c8c5935fc6b6a49b84c`
+**Source SHA-256:** `src/community.rs` = `265134d846041191dd14f43f9a500ad9a4dcb868f775fd604698ddf774025f25`; `src/main.rs` = `0fe19917663c1b4f49942b057ec205d96d1ae8522b0266eecaead6d0c1418b2e`
 
 ## Change
 
@@ -13,6 +13,10 @@ Parent quotient arcs sum record weights and retain self-loops for internal volum
 
 The implementation is a dependency-free local-move heuristic, not Louvain or Leiden and not a globally optimal partition. It uses resolution γ = 1.0, UUID-ordered traversal, at most 50 sweeps, and deterministic tie resolution. Entity-level proxy betweenness, articulation vertices, k-core, bridge detection, quotient edge width, and edge-pair counts remain undirected / distinct-pair measures. Consequently, repeated-record volume changes modularity grouping and screen contraction but does not inflate those separate structural statistics or the edge-width encoding.
 
+Screen-compressed node hover summaries now also report complete external directed record volume entering and leaving the visible node, plus incident undirected records. These totals come from the full hierarchy quotient summaries (or all source interactions for compatibility previews), independent of the 240-edge paint/detail-page budget. Internal ties remain separately counted. This makes sender/receiver imbalance inspectable after screen coarsening while retaining the distinction between record volume and distinct-pair topology.
+
+The 10k-community UI stress exposed two avoidable costs in the first graph frame: the navigator rebuilt a second compressed graph synchronously, and the right pane expanded every community detail section. The navigator now presents a brief preparation state, builds its independently scaled view on the next frame, and caches it. On charts over 1,000 entities, the community list and tie details start collapsed with group and tie counts in the header; analysts can expand the exact same virtualized lists on demand.
+
 ## Verification
 
 | Check | Result |
@@ -20,14 +24,21 @@ The implementation is a dependency-free local-move heuristic, not Louvain or Lei
 | `cargo fmt --all -- --check && git diff --check` | **PASS**, exit 0 |
 | Directed modularity tests | **PASS** — one-way star differs from undirected partition; transpose is stable; weighted bridge changes the grouping; duplicate record and insertion-order cases are deterministic |
 | Directed screen tests | **PASS**, 3 tests — in/out null-model gain, zero-gain one-way tie stays separate, reciprocal positive-gain tie contracts, protected quotient bridge remains separate |
+| Compressed-node directed boundary summary | **PASS** — `dense_quotient_graph_coarsens_nodes_and_aggregates_intercommunity_edges` verifies inbound/outbound/undirected totals against full quotient aggregates on a coarsened node, independently of edge rendering |
 | Existing screen compression tests | **PASS**, 12 passed, 0 failed — disconnected components, cuts, weak ties, proxies, articulations, cores, edge-page conservation, and live-gain recheck |
-| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` | **PASS**, 268 passed, 0 failed, 21 ignored; 96.29 s on the final algorithm and analysis-packet / chart method wording. After the final legend copy change, `dense_quotient_graph_coarsens_nodes_and_aggregates_intercommunity_edges` also passed. |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` | **PASS**, 268 passed, 0 failed, 21 ignored; 94.17 s on this turn's compressed-node directed boundary summary. |
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline` | **PASS**, exit 0; four existing dead-code warnings. |
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo build --locked --offline` | **PASS**, exit 0; four existing dead-code warnings. |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` after UI refinements | **PASS**, 268 passed, 0 failed, 21 ignored; 94.52 s. |
+| Headless navigator behavior: `tests::dense_chart_paints_community_quotient_edges_instead_of_sampled_routes` | **PASS** — main topology appears immediately, navigator reports preparation for one frame, then displays the compressed quotient graph. |
+| Cache behavior: `tests::topology_graph_overview_cache_reuses_only_matching_view_inputs` | **PASS** — deferred view is prepared once and reused for matching inputs. |
+| Release 10k-community quotient paint stress: `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` | **PASS**, exact current source; 100k entities / 1m links / 10k injected communities; 57 visible quotient nodes and the full 240-edge page; maximum preparation frame 15.264 ms; maximum warmed frame 8.329 ms. Dense overview measured 5.292 ms and total update 13.415 ms. This is one run; earlier same-case runs reached 18.971–21.534 ms before the navigator and sidebar changes, and 17.516 ms after only the navigator change. |
 | Release hierarchy stress: `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --exact --nocapture --test-threads=1` | **PASS** on a run: 100k entities / 1m directed relationship records; levels `[50,000, 8]`; 8 quotient nodes / 19 edges; all 100k entities and proxies accounted for; cold frame 16.119 ms, warm 3.917 ms; analysis-to-focus elapsed 11.477 s; peak RSS 1,212,156 KiB. |
 | Same release stress, repeat | **INTERMITTENT** — two subsequent cold-frame samples missed the 16.7 ms gate at 18.349 ms and 17.676 ms. Dense overview phases were 3.02–4.10 ms; the test remains sensitive to whole-frame load. Do not report the cold-frame gate as stable. |
 
-The named Clinton corpus and native GPU/compositor path were not available in this worktree/environment and are not validated by this synthetic stress run.
+The latest source refinement is covered by the full offline suite and the release quotient-paint stress passed at 15.264 ms. Earlier identical-case runs missed the 16.7 ms limit, so this single pass does not establish a stable cold-frame budget.
+
+An earlier production hierarchy rerun on this branch recorded a 12.888 ms cold quotient frame and a 3.039 ms warmed frame for 100k/1m data, including parent drill-down. The named Clinton corpus and native GPU/compositor path were not available in this worktree/environment and are not validated by these synthetic stress runs.
 
 **Changed paths:** `src/community.rs`, `src/main.rs`, `README.md`, `RELEASING.md`, this evidence note.  
-**Next action:** improve repeatable cold-frame margin, then run the real Clinton corpus through the directed hierarchy and inspect the rendered topology, proxy ranking, and cut behavior.
+**Next action:** repeat the 10k-community cold-frame stress across several release runs, then run the real Clinton corpus through the directed hierarchy and inspect the rendered topology, proxy ranking, and cut behavior.
