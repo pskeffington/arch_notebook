@@ -224,3 +224,14 @@ The optimized renderer stress was rebuilt with the proxy-anchor UI integration p
 | `src/main.rs` SHA-256 | `2e4e8db88382622d68a0497c6d2cfc0786299324432f4c1a2c43da78a3d769ea` |
 
 The successful runs cover current-source CPU/headless rendering only. They do not validate native GPU/compositor presentation or the actual Clinton corpus. The full serial suite passed; 21 opt-in tests, including the separate renderer and production hierarchy stresses, are excluded from that suite.
+
+### Repeated production hierarchy and hub-skew stress (2026-12-14)
+
+To check the production hierarchy frame gate separately from the injected quotient-paint fixture, the ignored 100k/1m worker stress was run three consecutive times against the pushed proxy-anchor source. A second stress uses 900k duplicate records over 100k unique endpoint pairs to verify that record multiplicity does not overwhelm distinct-neighbor topology.
+
+| Verification | Result |
+|---|---|
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --exact --nocapture --test-threads=1` | **PASS**, three consecutive runs; 100k entities / 1m links; 50,000 base groups → 8 parent communities; 100k proxy counts conserved; 8 nodes / 19 quotient edges; clicked parent exposes 36,394 boundary ties / 43,460 distinct endpoint pairs / 43,460 records. Cold/warm quotient frames: 12.125/4.485 ms, 6.328/3.090 ms, and 7.480/2.748 ms. Each cold sample is below 16.7 ms. Analysis-to-focus elapsed 10.894–10.985 s; peak RSS 1,211,988–1,212,196 KiB. |
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::hub_skew_and_parallel_records_preserve_structural_topology_at_scale -- --ignored --exact --nocapture --test-threads=1` | **PASS**, 100k entities / 1m records; 100k unique pairs, 900k duplicates, 100 hubs with 1,001 unique neighbors each; all 100 hubs are articulation entities and remain as 100 quotient nodes; all 100 unique quotient pairs retained. Cold/warm graph frame 9.349/4.088 ms; analysis elapsed 1.301 s; peak RSS 765,096 KiB. |
+
+These synthetic release tests exercise CPU/headless layout and topology summaries. Their pass results do not validate the actual Clinton mailbox, native visual readability, or GPU/compositor behavior.
