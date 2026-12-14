@@ -133,3 +133,14 @@ An earlier production hierarchy rerun on this branch recorded a 12.888 ms cold q
 
 **Changed paths:** `src/community.rs`, `src/main.rs`, `README.md`, `RELEASING.md`, this evidence note, `docs/evidence/vector-ui/artifacts/TOPOLOGY-100K-1M-RELEASE-STRESS-20261213.log`, and `docs/evidence/vector-ui/artifacts/TOPOLOGY-100K-1M-NAV600-RELEASE-STRESS-20261213.log`.
 **Next action:** stabilize the production 100k/1m completion-frame budget, then run the real Clinton corpus through the directed hierarchy and inspect the rendered topology, proxy ranking, and cut behavior.
+
+### Real-corpus follow-up — 2026-12-13
+
+The retained Clinton case is unavailable in this workspace at the path used by prior corpus QA. A fresh check found no NFS, NFS4, or CIFS mount, and the expected case file is absent. The local Clinton QA JSON contains aggregate metadata only; it is not a graph fixture. Earlier Clinton results therefore do not validate this conductance change.
+
+| Check | Result |
+|---|---|
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::compressed_silo_topology_preserves_proxies_and_structural_summary -- --exact --nocapture` | **PASS**, 1 passed on the synthetic Clinton-scale silo fixture (2,813 entities / 6,173 records); all entities and proxy counts remain conserved at the coarsest hierarchy view. This fixture is synthetic and does not validate the new constraint against mailbox data. |
+| Current-head retained Clinton topology/UI tests | **BLOCKED**, source case file unavailable; no fresh corpus claim is made. |
+
+Next validation: remount or restore the retained Clinton case, then run the retained-corpus topology and production-UI tests on the current branch and compare pre/post compression node counts, conductance values, proxy visibility, and boundary-edge conservation.
