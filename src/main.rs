@@ -41428,6 +41428,10 @@ const DENSE_COMMUNITY_LOW_STRENGTH_COLOR: egui::Color32 = egui::Color32::from_rg
 #[derive(Debug, Default)]
 struct DenseCommunityGraphNode {
     communities: Vec<usize>,
+    /// Quotient vertices represented after screen-space compression. Kept
+    /// separate from `communities`, which counts base communities at the
+    /// selected hierarchy level.
+    quotient_vertex_count: usize,
     center: egui::Pos2,
     entity_count: usize,
     /// Distinct adjacent on-screen quotient nodes, independent of edge paging.
@@ -42530,8 +42534,16 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
     let proxy_anchor = proxy_anchor_name
         .map(|name| format!(" · top-ranked proxy anchor {name}"))
         .unwrap_or_default();
+    let compression_summary = if node.quotient_vertex_count > 1 {
+        format!(
+            "screen-compressed from {} connected quotient vertices; merges require positive directed modularity gain and non-worsening conductance",
+            node.quotient_vertex_count
+        )
+    } else {
+        "one quotient vertex at this screen resolution".to_owned()
+    };
     format!(
-        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} external records in / {} out / {} undirected · {} proxy entities{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} external records in / {} out / {} undirected · {} proxy entities{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
         node.communities.len(),
         node.entity_count,
         node.distinct_neighbor_node_count,
@@ -42544,6 +42556,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         node.quotient_articulation_count,
         core_summary,
         conductance,
+        compression_summary,
         node.internal_interaction_count,
         node.internal_distinct_endpoint_pair_count,
         node.internal_record_count,
@@ -43078,6 +43091,7 @@ fn dense_community_graph_overview_with_focus_render_data(
         let mut component_root = None;
         let member_count = members.len() as f32;
         for (hierarchy_community, position) in members {
+            node.quotient_vertex_count += 1;
             if let Some((proxy_rank, representative)) = cell_proxy_representative
                 && representative == hierarchy_community
             {
@@ -70532,6 +70546,10 @@ mod tests {
         assert!(
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
                 .contains("symmetrized conductance")
+        );
+        assert!(
+            super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
+                .contains("screen-compressed from 2 connected quotient vertices")
         );
 
         let focus = HashSet::from([0, 1]);

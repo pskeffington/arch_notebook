@@ -1,0 +1,18 @@
+# Topology compression rationale in node details
+
+- **Task / owner:** Large-scale graph Q/A and topology UX / Codex implementation session
+- **Baseline:** `cd8e447caadfe507d0ace5101e1ff5dfff0697fd` on `codex/ui-00-chart-nested-conditions`
+- **Changed scope:** Rust topology-node hover summary and focused regression; README evidence ledger.
+
+Compressed topology nodes now report how many quotient vertices they represent, separately from the number of detected base communities represented at the chosen hierarchy level. For a screen-compressed node, the hover states the compression criteria: the vertices are connected in the quotient graph, the directed modularity merge gain is positive, and conductance does not worsen. A single quotient vertex is identified as such. This makes the existing graph-theoretic compression rule visible to analysts instead of leaving it implicit in the renderer.
+
+## Verification
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | **PASS**, exit 0 |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline dense_quotient_graph_coarsens_nodes_and_aggregates_intercommunity_edges -- --nocapture --test-threads=1` | **PASS**, exit 0; 1 passed, 0 failed |
+| First test invocation with `--exact` and no module prefix | **Not a verification**; 0 tests matched. Corrected by rerunning the focused test without `--exact`. |
+| Optimized release focused test | **BLOCKED**; two invocations stopped producing output after `Compiling arch-notebook`; no Cargo/Rust process was visible, so they were interrupted (exit 130). |
+
+The debug regression confirms the compressed node displays the quotient-vertex count and rule alongside existing conductance and record summaries. This is headless UI-model evidence; optimized release verification, native visual legibility, and Clinton-corpus validation remain open.
