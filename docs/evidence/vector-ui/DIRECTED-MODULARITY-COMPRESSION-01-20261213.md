@@ -15,6 +15,21 @@ This corrects cross-edge aggregation and live gain evaluation. It remains a dete
 
 The tests verify the synthetic aggregate-arc condition and preserve existing directed gain and protected-bridge behavior. They do not establish production-scale coarsening timing or Clinton-corpus topology quality.
 
+## Experiment: dynamically refreshed maximum-gain queue (2026-12-13; not retained)
+
+An experimental version replaced the deterministic fixed candidate ordering with a max-heap keyed by current directed modularity gain. It refreshed only adjacent candidates and invalidated stale heap entries by generation. Small-graph checks passed, including a four-node weighted counterexample where the result differed from the fixed-order pass as intended.
+
+However, the release 100k-entity / 1m-link quotient paint gate repeatedly failed. The first exact-source sample took 24.748 ms in dense overview preparation and 34.404 ms for the frame; a repeat took 23.877 ms / 34.346 ms. Removing a per-merge neighbor-vector allocation measured 24.212 ms; partitioning queues by screen cell measured 22.409 ms, still over the 16.7 ms budget. The experiment was removed from production source. Exact aggregate cross-edge accounting and live modularity gain rechecks remain in the fixed-order implementation.
+
+| Check | Result |
+|---|---|
+| Dynamic candidate implementation: five focused compression tests | **PASS**, 5 passed, 0 failed |
+| Dynamic candidate implementation: full offline suite | **PASS**, 271 passed, 0 failed, 21 ignored; 91.60 s |
+| Dynamic release gate | **FAIL**, repeated 22.409–24.748 ms overview preparation vs 16.7 ms target |
+| Production source after reverting the experiment | Restored to commit `b7ea72f`; clean source SHA-256 `24dc8469e7e428c461cb65f0a9bfb5fda8b4b8b2cf68799685b19e26802d3b44` |
+
+The failure is a real performance regression in the experimental scheduler, not a failure of the retained implementation. The identical release gate has not yet completed on the retained exact-aggregate source; its large-scale timing remains **unverified**. The next engineering step is to move coarsening off the synchronous render path or develop a lower-overhead candidate structure while preserving aggregate directional weights, cut protections, deterministic output, and frame budget.
+
 **Task / owner:** large-scale topology graphing / Codex orchestrator  
 **Branch:** `codex/ui-00-chart-nested-conditions`  
 **Baseline:** `8517ce1867965cd00b6ca522f08368bcd2e9fb0f`
@@ -25,6 +40,14 @@ The tests verify the synthetic aggregate-arc condition and preserve existing dir
 The active chart community hierarchy now uses deterministic directed modularity with separate in-strength and out-strength terms. Each relationship record contributes one unit to its directed arc. An undirected record contributes a reciprocal pair of arcs. Repeated records therefore strengthen a sender/recipient tie; dates, confidence, and relationship type remain outside the partition model. Self-links and missing endpoints are excluded, isolates remain singleton communities, and disconnected fragments are split by weak connectivity after local moves.
 
 Parent quotient arcs sum record weights and retain self-loops for internal volume. The chart's screen-cell compression uses the same directed modularity null model and record-weighted directional aggregates. A contraction still requires adjacency and same-cell placement, positive gain, and no protected cut. Quotient bridges and low-relative-strength ties remain incompatible; proxy, articulation, and maximum-core protections remain active.
+
+### What a compressed node means
+
+The graph first groups entities into detected communities, then builds coarser quotient levels. At the current zoom, each quotient vertex is placed in a 40 px screen cell. Only adjacent vertices in the same visible cell are candidates for a visual contraction. The merge score compares observed arcs between two components with the directed configuration-model expectation: `m_AB + m_BA - γ(kout_A·kin_B + kin_A·kout_B)/m`, with γ = 1 and total directed record weight `m`. The common modularity normalization is omitted because it does not change the score's sign. Only positive-score candidates merge. Parallel directional arcs are summed exactly as contractions proceed, while a fixed deterministic ordering keeps frame cost bounded.
+
+The quotient retains internal and external record totals, direction, distinct entity-pair counts, and hierarchy membership. Structural constraints add complementary graph invariants: quotient bridges and low-relative-strength ties block contraction; quotient/entity articulation and proxy vertices remain explicit; maximum non-trivial k-core vertices remain explicit. Node size also reflects represented community count and distinct neighboring on-screen groups. Hover exposes complete incoming/outgoing record counts, undirected records, proxy/articulation counts, k-core range, and internal ties, independent of rendered edge paging. The graph legend now states the actual merge rule (positive directed modularity gain); record volume is an input weight, not itself the gain.
+
+These mechanisms integrate modularity with connectivity and core structure, but they do not make the screen quotient a formal cut sparsifier. Modularity can favor different partitions at different resolutions; bridge and articulation protection applies to the analyzed quotient level, not every source-graph cut. Low-relative-strength is a local screening heuristic, not conductance or min-cut. The next graph-theory step should add a separately labeled conductance / normalized-cut signal on selected quotient levels, with synthetic validation and an explicit compute budget, before allowing it to influence contractions.
 
 The implementation is a dependency-free local-move heuristic, not Louvain or Leiden and not a globally optimal partition. It uses resolution γ = 1.0, UUID-ordered traversal, at most 50 sweeps, and deterministic tie resolution. Entity-level proxy betweenness, articulation vertices, k-core, bridge detection, quotient edge width, and edge-pair counts remain undirected / distinct-pair measures. Consequently, repeated-record volume changes modularity grouping and screen contraction but does not inflate those separate structural statistics or the edge-width encoding.
 

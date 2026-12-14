@@ -33789,7 +33789,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · compression gain = directed record volume · amber bridge = edge removal disconnects this level · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · gold ring = proxy".to_owned()
+                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain · amber bridge = edge removal disconnects this level · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · gold ring = proxy".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -34938,7 +34938,21 @@ impl eframe::App for App {
                             navigator_rect.min + egui::vec2(8.0, 26.0),
                             navigator_rect.max - egui::vec2(8.0, 8.0),
                         );
-                        let navigator_graph_overview = if topology_quotient_mode {
+                        let navigator_uses_topology_sample = topology_quotient_mode
+                            && self.community_analysis.as_deref().is_some_and(|analysis| {
+                                let level = dense_topology_hierarchy_level(
+                                    analysis.hierarchy_levels.len(),
+                                    self.chart_zoom,
+                                )
+                                .min(self.topology_focus_min_level.unwrap_or(usize::MAX));
+                                analysis
+                                    .hierarchy_levels
+                                    .get(level)
+                                    .is_some_and(|groups| groups.len() > 600)
+                            });
+                        let navigator_graph_overview = if topology_quotient_mode
+                            && !navigator_uses_topology_sample
+                        {
                             self.community_analysis.clone().and_then(|analysis| {
                                 let hierarchy_level = dense_topology_hierarchy_level(
                                     analysis.hierarchy_levels.len(),
@@ -34976,7 +34990,10 @@ impl eframe::App for App {
                         } else {
                             None
                         };
-                        if topology_quotient_mode && navigator_graph_overview.is_none() {
+                        if topology_quotient_mode
+                            && !navigator_uses_topology_sample
+                            && navigator_graph_overview.is_none()
+                        {
                             ctx.request_repaint_after(Duration::from_millis(16));
                         }
                         let navigator_sample_started = Instant::now();
@@ -35014,7 +35031,9 @@ impl eframe::App for App {
                         p.text(
                             navigator_rect.left_top() + egui::vec2(9.0, 8.0),
                             egui::Align2::LEFT_TOP,
-                            if topology_quotient_mode {
+                            if navigator_uses_topology_sample {
+                                "NAVIGATOR · SAMPLED QUOTIENT · CLICK OR DRAG"
+                            } else if topology_quotient_mode {
                                 if navigator_graph_overview.is_some() {
                                     "NAVIGATOR · QUOTIENT GRAPH · CLICK OR DRAG"
                                 } else {
@@ -35099,6 +35118,79 @@ impl eframe::App for App {
                                             egui::Color32::from_rgb(190, 145, 235),
                                         ),
                                     );
+                                }
+                            }
+                        } else if navigator_uses_topology_sample {
+                            if let Some(analysis) = self.community_analysis.as_deref() {
+                                let hierarchy_level = dense_topology_hierarchy_level(
+                                    analysis.hierarchy_levels.len(),
+                                    self.chart_zoom,
+                                )
+                                .min(self.topology_focus_min_level.unwrap_or(usize::MAX));
+                                let map_position = |position: (u16, u16)| {
+                                    egui::pos2(
+                                        navigator_map.left()
+                                            + position.0 as f32 / u16::MAX as f32
+                                                * navigator_map.width(),
+                                        navigator_map.top()
+                                            + position.1 as f32 / u16::MAX as f32
+                                                * navigator_map.height(),
+                                    )
+                                };
+                                if let Some(edges) = analysis
+                                    .hierarchy_interactions
+                                    .get(hierarchy_level)
+                                {
+                                    let stride = edges
+                                        .len()
+                                        .div_ceil(DENSE_CHART_COMMUNITY_EDGE_LIMIT)
+                                        .max(1);
+                                    for edge in edges.iter().step_by(stride).take(
+                                        DENSE_CHART_COMMUNITY_EDGE_LIMIT,
+                                    ) {
+                                        let Some((Some(&from), Some(&to))) = analysis
+                                            .hierarchy_positions
+                                            .get(hierarchy_level)
+                                            .map(|positions| {
+                                                (
+                                                    positions.get(edge.first_community),
+                                                    positions.get(edge.second_community),
+                                                )
+                                            })
+                                        else {
+                                            continue;
+                                        };
+                                        p.line_segment(
+                                            [map_position(from), map_position(to)],
+                                            egui::Stroke::new(
+                                                0.65_f32,
+                                                egui::Color32::from_rgba_unmultiplied(
+                                                    111, 184, 211, 150,
+                                                ),
+                                            ),
+                                        );
+                                    }
+                                }
+                                let positions = analysis
+                                    .hierarchy_positions
+                                    .get(hierarchy_level)
+                                    .filter(|positions| !positions.is_empty())
+                                    .or_else(|| {
+                                        (hierarchy_level == 0
+                                            && analysis.hierarchy_positions.is_empty())
+                                            .then_some(&analysis.quotient_positions)
+                                    });
+                                if let Some(positions) = positions {
+                                    let stride = positions.len().div_ceil(600).max(1);
+                                    for (community, position) in
+                                        positions.iter().enumerate().step_by(stride).take(600)
+                                    {
+                                        p.circle_filled(
+                                            map_position(*position),
+                                            2.0,
+                                            dense_community_marker_color(community),
+                                        );
+                                    }
                                 }
                             }
                         } else {
@@ -35894,12 +35986,12 @@ impl eframe::App for App {
                             chart_canvas_panel_started.elapsed().as_nanos();
                     }
                     let chart_analysis_panel_started = Instant::now();
+                    ui.allocate_ui_with_layout(egui::vec2(right,avail.y),egui::Layout::top_down(egui::Align::Min),|ui|{
                     // Reuse the chart index across topology labels; dense builds stay off the UI thread.
                     let (analysis_entity_indices, analysis_entity_index_pending) =
                         self.chart_entity_indices_for_analysis();
                     let unresolved_analysis_entity_label =
                         Self::chart_analysis_entity_fallback(analysis_entity_index_pending);
-                    ui.allocate_ui_with_layout(egui::vec2(right,avail.y),egui::Layout::top_down(egui::Align::Min),|ui|{
                     egui::ScrollArea::vertical()
                         .id_salt("chart_analysis_content")
                         .max_height(avail.y)
@@ -41848,21 +41940,6 @@ fn directed_quotient_screen_component_roots(
         in_volume[second] = in_volume[second].saturating_add(forward);
         out_volume[second] = out_volume[second].saturating_add(reverse);
         in_volume[first] = in_volume[first].saturating_add(reverse);
-        let pair = if first < second {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        let entry = cross_weights.entry(pair).or_default();
-        cross_neighbors[first].insert(second);
-        cross_neighbors[second].insert(first);
-        if first == pair.0 {
-            entry.0 = entry.0.saturating_add(forward);
-            entry.1 = entry.1.saturating_add(reverse);
-        } else {
-            entry.0 = entry.0.saturating_add(reverse);
-            entry.1 = entry.1.saturating_add(forward);
-        }
         if forward.saturating_add(reverse) == 0 {
             continue;
         }
@@ -41878,6 +41955,21 @@ fn directed_quotient_screen_component_roots(
             incompatible[first].insert(second);
             incompatible[second].insert(first);
             continue;
+        }
+        let pair = if first < second {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let entry = cross_weights.entry(pair).or_default();
+        cross_neighbors[first].insert(second);
+        cross_neighbors[second].insert(first);
+        if first == pair.0 {
+            entry.0 = entry.0.saturating_add(forward);
+            entry.1 = entry.1.saturating_add(reverse);
+        } else {
+            entry.0 = entry.0.saturating_add(reverse);
+            entry.1 = entry.1.saturating_add(forward);
         }
         merge_edges.push((first, second, forward.saturating_add(reverse)));
     }
@@ -66539,7 +66631,7 @@ mod tests {
             texts
                 .iter()
                 .any(|text| text.contains("edge width = distinct entity pairs")
-                    && text.contains("compression gain = directed record volume")),
+                    && text.contains("merge = positive directed modularity gain")),
             "the dense topology legend distinguishes visual pair width from directed compression weight"
         );
         assert!(
@@ -66995,7 +67087,7 @@ mod tests {
         assert!(
             initial_texts
                 .iter()
-                .any(|text| text == "NAVIGATOR · PREPARING QUOTIENT…")
+                .any(|text| text == "NAVIGATOR · SAMPLED QUOTIENT · CLICK OR DRAG")
         );
         let graph_lod = initial_texts
             .iter()
@@ -67110,7 +67202,7 @@ mod tests {
         assert!(
             final_warmed_texts
                 .iter()
-                .any(|text| text == "NAVIGATOR · QUOTIENT GRAPH · CLICK OR DRAG")
+                .any(|text| text == "NAVIGATOR · SAMPLED QUOTIENT · CLICK OR DRAG")
         );
         eprintln!(
             "DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms={:.3} dense_overview_ms={:.3} chart_prepare_ms={:.3} scene_setup_ms={:.3} canvas_render_ms={:.3} canvas_panel_ms={:.3} total_update_ms={:.3}",
@@ -67129,7 +67221,7 @@ mod tests {
             );
             assert!(
                 max_warmed_frame_ns < 16_700_000,
-                "quotient graph warmed frame took {max_warmed_frame_ns} ns"
+                "quotient graph warmed frame took {max_warmed_frame_ns} ns; dense_overview_ns={max_warmed_dense_overview_ns}; phases={max_warmed_phases:?}"
             );
         }
         eprintln!(
