@@ -12,7 +12,8 @@ Compressed topology nodes now report how many quotient vertices they represent, 
 |---|---|
 | `cargo fmt --all -- --check` | **PASS**, exit 0 |
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline dense_quotient_graph_coarsens_nodes_and_aggregates_intercommunity_edges -- --nocapture --test-threads=1` | **PASS**, exit 0; 1 passed, 0 failed |
-| First test invocation with `--exact` and no module prefix | **Not a verification**; 0 tests matched. Corrected by rerunning the focused test without `--exact`. |
-| Optimized release focused test | **BLOCKED**; two invocations stopped producing output after `Compiling arch-notebook`; no Cargo/Rust process was visible, so they were interrupted (exit 130). |
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline dense_quotient_graph_coarsens_nodes_and_aggregates_intercommunity_edges -- --nocapture --test-threads=1` | **PASS**, exit 0; 1 passed, 0 failed |
+| Initial `--exact` filter without the `tests::` module prefix | **Not a verification**; 0 tests matched. Corrected by rerunning with Cargo's substring filter. |
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` | **PASS**, exit 0; 1 passed, 0 failed. 100k entities / 1m links / 10k configured communities; 57 visible nodes, 240 edges; 8.004 ms max preparation frame, 2.725 ms max warmed frame. |
 
-The debug regression confirms the compressed node displays the quotient-vertex count and rule alongside existing conductance and record summaries. This is headless UI-model evidence; optimized release verification, native visual legibility, and Clinton-corpus validation remain open.
+The focused regression confirms the compressed node displays the quotient-vertex count and rule alongside existing conductance and record summaries. The production quotient paint stress stayed under the 16.7 ms frame target in this optimized headless run. Native visual legibility and Clinton-corpus validation remain open.
