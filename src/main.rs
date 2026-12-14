@@ -1018,6 +1018,10 @@ struct CommunityAnalysis {
     /// maximum non-trivial k-core is kept explicit during screen compression
     /// so the dense structural backbone is not collapsed into one mark.
     hierarchy_core_numbers: Vec<Vec<usize>>,
+    /// Rank of the strongest proxy descendant for each hierarchy vertex.
+    /// Prepared with the hierarchy so frame-time screen compression does not
+    /// scan every entity-level proxy or perform per-proxy UUID lookups.
+    hierarchy_proxy_representative_ranks: Vec<Vec<Option<usize>>>,
     /// Quotient bridge edges by hierarchy level. These graph cuts remain
     /// visible when screen-space coarsening merges other connected vertices.
     hierarchy_bridges: Vec<HashSet<(usize, usize)>>,
@@ -22332,6 +22336,37 @@ fn detected_community_analysis_snapshot(
                 .count()
         })
         .collect();
+    let mut proxy_rank_by_base_community = vec![None; groups.len()];
+    for (rank, proxy) in proxies.iter().enumerate() {
+        let Some(&community) = community_by_entity.get(&proxy.entity_id) else {
+            continue;
+        };
+        let Some(slot) = proxy_rank_by_base_community.get_mut(community) else {
+            continue;
+        };
+        if slot.is_none() {
+            *slot = Some(rank);
+        }
+    }
+    let hierarchy_proxy_representative_ranks = hierarchy_levels
+        .iter()
+        .map(|level| {
+            level
+                .iter()
+                .map(|base_communities| {
+                    base_communities
+                        .iter()
+                        .filter_map(|&community| {
+                            proxy_rank_by_base_community
+                                .get(community)
+                                .copied()
+                                .flatten()
+                        })
+                        .min()
+                })
+                .collect()
+        })
+        .collect();
     let articulation_points: HashMap<Uuid, usize> = network_articulation_points_for_graph(
         entities.iter().map(|(entity_id, _)| *entity_id),
         links.iter().map(|(from, to, _)| (*from, *to)),
@@ -22468,6 +22503,7 @@ fn detected_community_analysis_snapshot(
         hierarchy_internal_out_volumes,
         hierarchy_internal_in_volumes,
         hierarchy_core_numbers,
+        hierarchy_proxy_representative_ranks,
         hierarchy_bridges,
         hierarchy_articulation_vertices,
         community_by_entity,
@@ -42605,34 +42641,72 @@ fn dense_community_graph_overview_with_focus_render_data(
     // cross-community spread, and degree. Keep the strongest visible proxy
     // in each screen cell explicit; other proxy counts remain exact in the
     // compressed node summary and may coarsen with their connected peers.
-    let mut base_community_to_hierarchy = vec![None; analysis.groups.len()];
-    if let Some(level_groups) = level_groups {
-        for (hierarchy_vertex, base_communities) in level_groups.iter().enumerate() {
-            for &base_community in base_communities {
-                if let Some(slot) = base_community_to_hierarchy.get_mut(base_community) {
-                    *slot = Some(hierarchy_vertex);
-                }
-            }
+    let mut proxy_representative_by_cell = HashMap::<(i32, i32), (usize, usize)>::new();
+    let ranked_proxies = analysis
+        .hierarchy_proxy_representative_ranks
+        .get(hierarchy_level)
+        .filter(|ranks| ranks.len() == topology_community_count);
+    if let Some(ranks) = ranked_proxies {
+        let proxy_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
+            Some(vertices) => Box::new(vertices.iter().copied()),
+            None => Box::new(0..topology_community_count),
+        };
+        for hierarchy_vertex in proxy_vertices {
+            let Some(rank) = ranks.get(hierarchy_vertex).copied().flatten() else {
+                continue;
+            };
+            let Some(cell) = visible_cells.get(hierarchy_vertex).copied().flatten() else {
+                continue;
+            };
+            proxy_representative_by_cell
+                .entry(cell)
+                .and_modify(|(best_rank, best_vertex)| {
+                    if rank < *best_rank {
+                        *best_rank = rank;
+                        *best_vertex = hierarchy_vertex;
+                    }
+                })
+                .or_insert((rank, hierarchy_vertex));
         }
     } else {
-        for (community, slot) in base_community_to_hierarchy.iter_mut().enumerate() {
-            *slot = Some(community);
+        // Legacy hand-built analysis fixtures do not carry worker-prepared
+        // proxy ranks. Keep their behavior while production snapshots use the
+        // bounded per-hierarchy candidate list above.
+        let mut base_community_to_hierarchy = vec![None; analysis.groups.len()];
+        if let Some(level_groups) = level_groups {
+            for (hierarchy_vertex, base_communities) in level_groups.iter().enumerate() {
+                for &base_community in base_communities {
+                    if let Some(slot) = base_community_to_hierarchy.get_mut(base_community) {
+                        *slot = Some(hierarchy_vertex);
+                    }
+                }
+            }
+        } else {
+            for (community, slot) in base_community_to_hierarchy.iter_mut().enumerate() {
+                *slot = Some(community);
+            }
         }
-    }
-    let mut proxy_representative_by_cell = HashMap::<(i32, i32), usize>::new();
-    for proxy in &analysis.proxies {
-        let Some(&base_community) = analysis.community_by_entity.get(&proxy.entity_id) else {
-            continue;
-        };
-        let Some(Some(hierarchy_vertex)) = base_community_to_hierarchy.get(base_community) else {
-            continue;
-        };
-        let Some(cell) = visible_cells.get(*hierarchy_vertex).copied().flatten() else {
-            continue;
-        };
-        proxy_representative_by_cell
-            .entry(cell)
-            .or_insert(*hierarchy_vertex);
+        for (rank, proxy) in analysis.proxies.iter().enumerate() {
+            let Some(&base_community) = analysis.community_by_entity.get(&proxy.entity_id) else {
+                continue;
+            };
+            let Some(Some(hierarchy_vertex)) = base_community_to_hierarchy.get(base_community)
+            else {
+                continue;
+            };
+            let Some(cell) = visible_cells.get(*hierarchy_vertex).copied().flatten() else {
+                continue;
+            };
+            proxy_representative_by_cell
+                .entry(cell)
+                .and_modify(|(best_rank, best_vertex)| {
+                    if rank < *best_rank {
+                        *best_rank = rank;
+                        *best_vertex = *hierarchy_vertex;
+                    }
+                })
+                .or_insert((rank, *hierarchy_vertex));
+        }
     }
 
     // Screen proximity alone is not enough to collapse graph vertices: that
@@ -42660,7 +42734,9 @@ fn dense_community_graph_overview_with_focus_render_data(
             core_representative_by_cell.get(&cell) == Some(&hierarchy_community)
         });
         let is_proxy_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
-            proxy_representative_by_cell.get(&cell) == Some(&hierarchy_community)
+            proxy_representative_by_cell
+                .get(&cell)
+                .is_some_and(|(_, representative)| *representative == hierarchy_community)
         });
         let is_quotient_articulation = quotient_articulation_vertices
             .is_some_and(|vertices| vertices.contains(&hierarchy_community));

@@ -178,3 +178,20 @@ The overview now protects the highest-ranked proxy in each occupied screen cell 
 | Same 100k worker test, isolated with `--test-threads=1` | **PASS**, 1 passed in 30.66 s. This supports a load-sensitive timeout; it does not convert the full-suite result to PASS. |
 
 The test forces hierarchy positions into one screen cell to exercise worst-case visual overlap. It validates partition, brokerage-anchor selection, cut preservation, entity/proxy conservation, and the production aggregation path, but not the mailbox's semantic topology or GPU/native visual quality. The retained Clinton case remains unavailable in this workspace.
+
+### 100k/1m frame-budget regression and worker-prepared proxy ranks (2026-12-13)
+
+Running the actual production hierarchy stress after introducing proxy anchors uncovered a regression that the isolated synthetic overview did not show. The release test measured 31.127 ms for the cold complete chart frame, including 24.090 ms in dense overview preparation, over the 16.7 ms target. The new overview was mapping every ranked proxy UUID back to its base community during the frame.
+
+Proxy rank aggregation now runs while the analysis worker builds the hierarchy. Each hierarchy vertex stores the rank of its strongest proxy descendant. Frame preparation checks only the visible quotient vertices and selects the best rank per screen cell; it performs no per-proxy UUID lookup. Legacy hand-built analysis fixtures retain a fallback path.
+
+| Verification | Result |
+|---|---|
+| Production 100k/1m hierarchy release gate before rank precomputation | **FAIL**, cold frame 31.127 ms; dense overview preparation 24.090 ms, exceeding 16.7 ms. |
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --exact tests::community_hierarchy_worker_handles_100k_entities_and_1m_links --nocapture --test-threads=1` | **PASS**, 1 passed; 100k entities / 1m links; 50,000 → 8 hierarchy vertices, 100,000 proxy candidates conserved, 8 quotient nodes, 19 edges; 8.066 ms cold frame, 2.484 ms warm frame; 10.868 s analysis elapsed; peak RSS 1,237,380 KiB. |
+| `cargo check --locked --offline` | **PASS**, exit 0; four existing dead-code warnings. |
+| Focused synthetic production compression test and legacy proxy/articulation test | **PASS**, each 1 passed; see preceding table. |
+| `cargo test --locked --offline` | **PASS**, 275 passed, 0 failed, 21 ignored; 97.97 s. |
+| Optimized Clinton-scale synthetic production compression test on rank-precomputation source | **PASS**, 1 passed; 1,253 → 33 rendered nodes, 2,092 proxies and four bridges conserved. |
+
+The cold frame result is one optimized run; repeatability still needs confirmation. The 100k/1m fixture is synthetic, and this timing does not establish native GPU/compositor performance.
