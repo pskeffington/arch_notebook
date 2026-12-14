@@ -34330,7 +34330,19 @@ impl eframe::App for App {
                                     || in_source
                                     || in_group
                                 {
-                                    link_label_geometry.push((link_index, mid, label_rect));
+                                    let priority = if self.selected_link == Some(link_index) {
+                                        0
+                                    } else if in_path || in_source || in_group {
+                                        1
+                                    } else {
+                                        2
+                                    };
+                                    link_label_geometry.push((
+                                        priority,
+                                        link_index,
+                                        mid,
+                                        label_rect,
+                                    ));
                                 }
                             }
                         }
@@ -34400,6 +34412,19 @@ impl eframe::App for App {
                                 }
                             }
                         }
+                        let link_label_geometry = if dense_chart_mode
+                            && !dense_chart_detail_mode
+                            && !self.show_all_relationship_labels
+                        {
+                            chart_non_overlapping_relationship_labels(link_label_geometry)
+                        } else {
+                            link_label_geometry
+                                .into_iter()
+                                .map(|(_, link_index, mid, label_rect)| {
+                                    (link_index, mid, label_rect)
+                                })
+                                .collect()
+                        };
                         for (link_index, mid, label_rect) in link_label_geometry {
                             let link = &self.case.links[link_index];
                             let in_path = path_link_indices.contains(&link_index);
@@ -43711,6 +43736,23 @@ fn chart_simplifies_relationship_route(
 
 fn link_matches_source_focus(source_focus: Option<&str>, ingest_source: Option<&str>) -> bool {
     source_focus.is_some_and(|source| ingest_source == Some(source))
+}
+
+fn chart_non_overlapping_relationship_labels(
+    mut candidates: Vec<(u8, usize, egui::Pos2, egui::Rect)>,
+) -> Vec<(usize, egui::Pos2, egui::Rect)> {
+    candidates.sort_unstable_by_key(|(priority, link_index, _, _)| (*priority, *link_index));
+    let mut accepted = Vec::<(usize, egui::Pos2, egui::Rect)>::with_capacity(candidates.len());
+    for (_, link_index, center, bounds) in candidates {
+        if accepted
+            .iter()
+            .any(|(_, _, accepted_bounds)| accepted_bounds.expand(2.0).intersects(bounds))
+        {
+            continue;
+        }
+        accepted.push((link_index, center, bounds));
+    }
+    accepted
 }
 
 fn chart_relationship_label_is_visible(
@@ -72705,6 +72747,39 @@ mod tests {
             sparse_view_labels_reappeared,
             "Auto should show labels again when a pan/zoom leaves at most 36 visible routes"
         );
+    }
+
+    #[test]
+    fn dense_relationship_labels_avoid_collisions_and_keep_priority() {
+        let label = |priority, link_index, center| {
+            (
+                priority,
+                link_index,
+                center,
+                egui::Rect::from_center_size(center, egui::vec2(110.0, 18.0)),
+            )
+        };
+        let labels = super::chart_non_overlapping_relationship_labels(vec![
+            label(2, 1, egui::pos2(100.0, 100.0)),
+            label(1, 2, egui::pos2(100.0, 100.0)),
+            label(0, 3, egui::pos2(100.0, 100.0)),
+            label(2, 4, egui::pos2(260.0, 100.0)),
+        ]);
+        assert_eq!(
+            labels
+                .iter()
+                .map(|(link_index, _, _)| *link_index)
+                .collect::<Vec<_>>(),
+            [3, 4],
+            "the selected label wins a collision, and distant labels remain visible"
+        );
+        for (index, (_, _, first)) in labels.iter().enumerate() {
+            assert!(
+                labels[index + 1..]
+                    .iter()
+                    .all(|(_, _, second)| !first.expand(2.0).intersects(*second))
+            );
+        }
     }
 
     #[test]
