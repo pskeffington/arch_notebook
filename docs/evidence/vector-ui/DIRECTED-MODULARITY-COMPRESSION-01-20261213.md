@@ -76,9 +76,9 @@ The same frame trace showed the dense analysis pane falling back to a synchronou
 |---|---|
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline async_topology_overview_discards_stale_view_and_caches_latest_result -- --nocapture` | **PASS**, 1 passed, 0 failed — stale viewport result is discarded and latest result cached. |
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline dense_chart_analysis_reuses_position_worker_index_without_ui_rebuild -- --nocapture` | **PASS**, 1 passed, 0 failed — shared position-worker index is reused and fallback index completes asynchronously. |
-| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` | **PASS**, 273 passed, 0 failed, 21 ignored; 96.42 s after conductance became a contraction constraint. |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` | **PASS**, 274 passed, 0 failed, 21 ignored; 101.23 s, including the Clinton-scale synthetic compression regression. |
 | Conductance-aware contraction regressions (`directed_screen_conductance_blocks_boundary_worsening_merge`, `directed_screen_compression_keeps_a_visible_complement`, and existing directed compression cases) | **PASS** in the full suite; confirms worsening/undefined-complement merges are refused while positive-gain and protected-cut cases remain covered. |
-| Current `src/main.rs` SHA-256 after conductance integration and async chart workers | `8d6fdaf52ee37fc9922f928012aa7d44021ae3f48d6b50f262533e2c10c27a2c` |
+| `src/main.rs` SHA-256 after conductance integration and async chart workers (before the scale-matched test) | `8d6fdaf52ee37fc9922f928012aa7d44021ae3f48d6b50f262533e2c10c27a2c` |
 | Three consecutive release 100k / 1m / 10k-community quotient-paint gates after conductance integration | **PASS**, exit 0 each. Max preparation frames: 7.779, 8.890, 9.703 ms; dense overview phases: 0.272, 0.212, 0.292 ms; max warmed frames: 2.788, 3.119, 3.099 ms. All remain under 16.7 ms. Each drew 57 nodes and 240 edges. |
 
 Release command for each gate run: `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1`. This is a headless CPU test; native GPU/compositor timing is outside its scope. The current three-run headless gate **PASS** does not establish native rendering margin.
@@ -144,3 +144,17 @@ The retained Clinton case is unavailable in this workspace at the path used by p
 | Current-head retained Clinton topology/UI tests | **BLOCKED**, source case file unavailable; no fresh corpus claim is made. |
 
 Next validation: remount or restore the retained Clinton case, then run the retained-corpus topology and production-UI tests on the current branch and compare pre/post compression node counts, conductance values, proxy visibility, and boundary-edge conservation.
+
+
+### Clinton-scale synthetic screen compression fixture
+
+Because the retained mailbox case is absent, a generated graph now directly exercises the screen coarsener at the same entity/record counts. It has 2,813 vertices, 6,173 record-weighted ties, eight dense clusters, eight protected broker vertices, seven protected inter-cluster bridges, and 13 isolates. All vertices are forced into one screen cell so the test measures topology-aware compression rather than layout spreading.
+
+| Check | Result |
+|---|---|
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::clinton_scale_dense_quotient_compresses_clusters_and_preserves_boundaries -- --exact --nocapture` | **PASS**, 1 passed; 2,813 vertices / 6,173 records condense to 40 screen nodes (98.6% reduction), with all 8 protected proxies, all 7 boundary bridges, and all 13 isolates preserved. |
+| Same test in optimized release mode | **PASS**, 1 passed; same 40-node result; coarsener test completed in 0.02 s. |
+| `src/main.rs` SHA-256 including scale-matched fixture | `c4fe7984587427cc03d212c56ccef47fcd6445a935b52fdbbc12a50ea1be7389` |
+| Full offline suite on this source | **PASS**, 274 passed, 0 failed, 21 ignored; 101.23 s. |
+
+This fixture validates graph-structure behavior at Clinton scale, not the content or degree distribution of the actual Clinton mailbox. Real-corpus compression and visual validation remain open until the retained case is restored.

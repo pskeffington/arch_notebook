@@ -60182,6 +60182,109 @@ mod tests {
     }
 
     #[test]
+    fn clinton_scale_dense_quotient_compresses_clusters_and_preserves_boundaries() {
+        const ENTITY_COUNT: usize = 2_813;
+        const RECORD_COUNT: usize = 6_173;
+        const CLUSTER_COUNT: usize = 8;
+        const CLUSTER_SIZE: usize = 350;
+
+        let mut edges = Vec::with_capacity(RECORD_COUNT);
+        for cluster in 0..CLUSTER_COUNT {
+            let base = cluster * CLUSTER_SIZE;
+            for local in 0..CLUSTER_SIZE {
+                let next = (local + 1) % CLUSTER_SIZE;
+                edges.push((base + local, base + next, 1, 1, false));
+            }
+        }
+        // Add deterministic within-cluster parallel contacts to create a
+        // dense, record-weighted graph with realistic uneven local volume.
+        while edges.len() < RECORD_COUNT - (CLUSTER_COUNT - 1) {
+            let contact = edges.len() - CLUSTER_COUNT * CLUSTER_SIZE;
+            let cluster = contact % CLUSTER_COUNT;
+            let base = cluster * CLUSTER_SIZE;
+            let first = (contact * 37 + 3) % CLUSTER_SIZE;
+            let separation = 2 + (contact * 17) % (CLUSTER_SIZE - 2);
+            let second = (first + separation) % CLUSTER_SIZE;
+            edges.push((base + first, base + second, 1, 1, false));
+        }
+        // Chain the clusters through their protected proxy vertices. Each
+        // cross-cluster tie is a quotient bridge and must remain visible.
+        for cluster in 0..CLUSTER_COUNT - 1 {
+            edges.push((
+                cluster * CLUSTER_SIZE,
+                (cluster + 1) * CLUSTER_SIZE,
+                1,
+                1,
+                true,
+            ));
+        }
+        assert_eq!(edges.len(), RECORD_COUNT);
+
+        let mut protected = vec![false; ENTITY_COUNT];
+        let proxies: Vec<_> = (0..CLUSTER_COUNT)
+            .map(|cluster| {
+                let proxy = cluster * CLUSTER_SIZE;
+                protected[proxy] = true;
+                proxy
+            })
+            .collect();
+        let mut compression = super::directed_quotient_screen_component_roots(
+            ENTITY_COUNT,
+            &vec![Some((0, 0)); ENTITY_COUNT],
+            &protected,
+            &vec![0; ENTITY_COUNT],
+            &vec![0; ENTITY_COUNT],
+            &edges,
+        );
+        let compressed_roots: Vec<_> = (0..ENTITY_COUNT)
+            .map(|vertex| super::quotient_screen_component_root(&mut compression.roots, vertex))
+            .collect();
+        let roots: HashSet<_> = compressed_roots.iter().copied().collect();
+        println!(
+            "CLINTON_SCALE_SCREEN_COMPRESSION vertices={ENTITY_COUNT} records={RECORD_COUNT} compressed_nodes={} protected_proxies={} preserved_bridges={}",
+            roots.len(),
+            proxies.len(),
+            edges[RECORD_COUNT - (CLUSTER_COUNT - 1)..]
+                .iter()
+                .filter(|(first, second, _, _, _)| compressed_roots[*first]
+                    != compressed_roots[*second])
+                .count()
+        );
+
+        assert!(
+            roots.len() * 5 < ENTITY_COUNT,
+            "screen compression condenses at least 80% of dense eligible vertices"
+        );
+        assert!(
+            (ENTITY_COUNT - 13..ENTITY_COUNT).all(|isolate| compressed_roots[isolate] == isolate)
+        );
+        assert!(
+            proxies
+                .iter()
+                .all(|&proxy| compressed_roots[proxy] == proxy)
+        );
+        assert!(
+            edges[..RECORD_COUNT - (CLUSTER_COUNT - 1)]
+                .iter()
+                .any(|(first, second, _, _, _)| compressed_roots[*first]
+                    == compressed_roots[*second]),
+            "at least one within-cluster tie is represented by a merged node"
+        );
+        assert!(
+            edges[RECORD_COUNT - (CLUSTER_COUNT - 1)..]
+                .iter()
+                .all(|(first, second, _, _, _)| compressed_roots[*first]
+                    != compressed_roots[*second]),
+            "all seven cluster bridges remain between distinct screen nodes"
+        );
+        for &root in &roots {
+            if compression.component_volume[root] > 0 {
+                assert!(super::directed_screen_component_conductance(&compression, root).is_some());
+            }
+        }
+    }
+
+    #[test]
     fn directed_screen_conductance_blocks_boundary_worsening_merge() {
         assert!(!super::directed_screen_merge_preserves_conductance(
             40, 32, 40, 32, 1, 100
