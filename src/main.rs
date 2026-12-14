@@ -22595,6 +22595,113 @@ fn quotient_graph_core_numbers(neighbors: &[Vec<usize>]) -> Vec<usize> {
     degree
 }
 
+/// Build distinct directed quotient arcs and return directed in-core and
+/// out-core numbers. An undirected record contributes both arcs; repeated
+/// records on the same ordered pair do not inflate structural degree.
+fn quotient_directed_core_numbers(
+    node_count: usize,
+    interactions: &[HierarchyInteractionSummary],
+) -> (Vec<usize>, Vec<usize>) {
+    let mut outgoing = vec![Vec::<usize>::new(); node_count];
+    let mut incoming = vec![Vec::<usize>::new(); node_count];
+    for interaction in interactions {
+        let first = interaction.first_community;
+        let second = interaction.second_community;
+        if first >= node_count || second >= node_count || first == second {
+            continue;
+        }
+        let mut first_to_second =
+            interaction.first_to_second_record_count > 0 || interaction.undirected_record_count > 0;
+        let mut second_to_first =
+            interaction.second_to_first_record_count > 0 || interaction.undirected_record_count > 0;
+        if !first_to_second && !second_to_first && interaction.distinct_endpoint_pair_count > 0 {
+            // Older and hand-built snapshots may retain only unordered pair
+            // counts. Treat those ties as reciprocal rather than inventing an
+            // arbitrary direction.
+            first_to_second = true;
+            second_to_first = true;
+        }
+        if first_to_second {
+            outgoing[first].push(second);
+            incoming[second].push(first);
+        }
+        if second_to_first {
+            outgoing[second].push(first);
+            incoming[first].push(second);
+        }
+    }
+    // Hierarchy summaries have one row per unordered community pair, so each
+    // directed adjacency list receives at most one arc to a given neighbor.
+    let in_core = directed_core_numbers_for_side(&incoming, &outgoing);
+    let out_core = directed_core_numbers_for_side(&outgoing, &incoming);
+    (in_core, out_core)
+}
+
+/// Decompose a directed in-core or out-core. `degree_neighbors` defines the
+/// degree threshold; removing a vertex reduces the degree of its dependent
+/// neighbors. Bucket peeling keeps this O(V + E), including large quotients.
+fn directed_core_numbers_for_side(
+    degree_neighbors: &[Vec<usize>],
+    dependent_neighbors: &[Vec<usize>],
+) -> Vec<usize> {
+    let node_count = degree_neighbors.len();
+    let mut degree: Vec<usize> = degree_neighbors
+        .iter()
+        .map(|neighbors| {
+            neighbors
+                .iter()
+                .filter(|&&neighbor| neighbor < node_count)
+                .count()
+        })
+        .collect();
+    let maximum_degree = degree.iter().copied().max().unwrap_or(0);
+    let mut bins = vec![0usize; maximum_degree + 1];
+    for &value in &degree {
+        bins[value] += 1;
+    }
+    let mut start = 0usize;
+    for count in &mut bins {
+        let next = start + *count;
+        *count = start;
+        start = next;
+    }
+    let mut vertices = vec![0usize; node_count];
+    let mut position = vec![0usize; node_count];
+    for vertex in 0..node_count {
+        let slot = bins[degree[vertex]];
+        position[vertex] = slot;
+        vertices[slot] = vertex;
+        bins[degree[vertex]] += 1;
+    }
+    for degree_value in (1..=maximum_degree).rev() {
+        bins[degree_value] = bins[degree_value - 1];
+    }
+    bins[0] = 0;
+
+    for index in 0..node_count {
+        let vertex = vertices[index];
+        let vertex_degree = degree[vertex];
+        for &dependent in dependent_neighbors.get(vertex).into_iter().flatten() {
+            if dependent >= node_count || degree[dependent] <= vertex_degree {
+                continue;
+            }
+            let dependent_degree = degree[dependent];
+            let dependent_position = position[dependent];
+            let first_position = bins[dependent_degree];
+            let first_vertex = vertices[first_position];
+            if dependent != first_vertex {
+                vertices[dependent_position] = first_vertex;
+                vertices[first_position] = dependent;
+                position[dependent] = first_position;
+                position[first_vertex] = dependent_position;
+            }
+            bins[dependent_degree] += 1;
+            degree[dependent] -= 1;
+        }
+    }
+    degree
+}
+
 fn quotient_neighbors(
     node_count: usize,
     weighted_edges: HashMap<(usize, usize), usize>,
@@ -33936,7 +34043,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain · hover conductance = boundary / smaller-side volume · amber bridge = edge removal disconnects this level · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies".to_owned()
+                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain · hover conductance = boundary / smaller-side volume · hover also shows undirected k-core and directed in-core/out-core · amber bridge = edge removal disconnects this level · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -41453,6 +41560,9 @@ struct DenseCommunityGraphNode {
     quotient_articulation_count: usize,
     /// Minimum and maximum k-core values among represented hierarchy vertices.
     quotient_core_range: Option<(usize, usize)>,
+    /// Direction-aware in-core and out-core ranges on distinct quotient arcs.
+    quotient_in_core_range: Option<(usize, usize)>,
+    quotient_out_core_range: Option<(usize, usize)>,
     /// Conductance of this screen-compressed vertex in the full active
     /// directed-record quotient, symmetrized by in+out degree volume.
     conductance: Option<f64>,
@@ -41812,6 +41922,8 @@ struct DenseTopologyFocusRenderData {
     focus_hierarchy_bridges_by_level: Vec<HashSet<(usize, usize)>>,
     focus_hierarchy_articulation_vertices_by_level: Vec<HashSet<usize>>,
     focus_hierarchy_core_numbers_by_level: Vec<Vec<usize>>,
+    focus_hierarchy_in_core_numbers_by_level: Vec<Vec<usize>>,
+    focus_hierarchy_out_core_numbers_by_level: Vec<Vec<usize>>,
     focus_hierarchy_low_relative_strength_by_level: Vec<Vec<bool>>,
     internal_interaction_indices: Vec<usize>,
     boundary_interaction_count: usize,
@@ -41853,6 +41965,10 @@ fn dense_topology_focus_render_data(
         Vec::with_capacity(hierarchy_vertices_by_level.len());
     let mut focus_hierarchy_core_numbers_by_level =
         Vec::with_capacity(hierarchy_vertices_by_level.len());
+    let mut focus_hierarchy_in_core_numbers_by_level =
+        Vec::with_capacity(hierarchy_vertices_by_level.len());
+    let mut focus_hierarchy_out_core_numbers_by_level =
+        Vec::with_capacity(hierarchy_vertices_by_level.len());
     let mut focus_hierarchy_low_relative_strength_by_level =
         Vec::with_capacity(hierarchy_vertices_by_level.len());
     for (level, focus_vertices) in hierarchy_vertices_by_level.iter().enumerate() {
@@ -41878,6 +41994,17 @@ fn dense_topology_focus_render_data(
                     .cloned()
                     .unwrap_or_default(),
             );
+            let node_count = analysis
+                .hierarchy_levels
+                .get(level)
+                .map_or(analysis.groups.len(), Vec::len);
+            let (in_core, out_core) = analysis
+                .hierarchy_interactions
+                .get(level)
+                .map(|summaries| quotient_directed_core_numbers(node_count, summaries))
+                .unwrap_or_else(|| (vec![0; node_count], vec![0; node_count]));
+            focus_hierarchy_in_core_numbers_by_level.push(in_core);
+            focus_hierarchy_out_core_numbers_by_level.push(out_core);
             focus_hierarchy_low_relative_strength_by_level.push(
                 analysis
                     .hierarchy_interactions
@@ -41937,6 +42064,51 @@ fn dense_topology_focus_render_data(
                 *slot = core_number;
             }
         }
+        let mut focused_interactions = Vec::new();
+        if let Some(summaries) = analysis.hierarchy_interactions.get(level) {
+            for summary in summaries {
+                let (Some(first), Some(second)) = (
+                    local_index_by_global
+                        .get(summary.first_community)
+                        .copied()
+                        .filter(|&vertex| vertex != usize::MAX),
+                    local_index_by_global
+                        .get(summary.second_community)
+                        .copied()
+                        .filter(|&vertex| vertex != usize::MAX),
+                ) else {
+                    continue;
+                };
+                if first == second {
+                    continue;
+                }
+                let mut focused = *summary;
+                if first < second {
+                    focused.first_community = first;
+                    focused.second_community = second;
+                } else {
+                    focused.first_community = second;
+                    focused.second_community = first;
+                    std::mem::swap(
+                        &mut focused.first_to_second_record_count,
+                        &mut focused.second_to_first_record_count,
+                    );
+                }
+                focused_interactions.push(focused);
+            }
+        }
+        let (local_in_core, local_out_core) =
+            quotient_directed_core_numbers(focus_vertices.len(), &focused_interactions);
+        let mut focus_in_core = vec![0; neighbors.len()];
+        let mut focus_out_core = vec![0; neighbors.len()];
+        for (local_index, &global_index) in focus_vertices.iter().enumerate() {
+            if let Some(slot) = focus_in_core.get_mut(global_index) {
+                *slot = local_in_core[local_index];
+            }
+            if let Some(slot) = focus_out_core.get_mut(global_index) {
+                *slot = local_out_core[local_index];
+            }
+        }
         let mut focus_low_relative_strength = Vec::new();
         if let Some(summaries) = analysis.hierarchy_interactions.get(level) {
             let mut incident_strength = vec![0_u128; focus_vertices.len()];
@@ -41990,6 +42162,8 @@ fn dense_topology_focus_render_data(
         focus_hierarchy_bridges_by_level.push(focus_bridges);
         focus_hierarchy_articulation_vertices_by_level.push(focus_articulation_vertices);
         focus_hierarchy_core_numbers_by_level.push(focus_core_numbers);
+        focus_hierarchy_in_core_numbers_by_level.push(focus_in_core);
+        focus_hierarchy_out_core_numbers_by_level.push(focus_out_core);
         focus_hierarchy_low_relative_strength_by_level.push(focus_low_relative_strength);
     }
     let mut render_data = DenseTopologyFocusRenderData {
@@ -41998,6 +42172,8 @@ fn dense_topology_focus_render_data(
         focus_hierarchy_bridges_by_level,
         focus_hierarchy_articulation_vertices_by_level,
         focus_hierarchy_core_numbers_by_level,
+        focus_hierarchy_in_core_numbers_by_level,
+        focus_hierarchy_out_core_numbers_by_level,
         focus_hierarchy_low_relative_strength_by_level,
         ..Default::default()
     };
@@ -42530,6 +42706,26 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
             }
         },
     );
+    let in_core_summary = node.quotient_in_core_range.map_or_else(
+        || "directed in-core unavailable".to_owned(),
+        |(minimum, maximum)| {
+            if minimum == maximum {
+                format!("directed in-core {minimum}")
+            } else {
+                format!("directed in-core {minimum}-{maximum}")
+            }
+        },
+    );
+    let out_core_summary = node.quotient_out_core_range.map_or_else(
+        || "directed out-core unavailable".to_owned(),
+        |(minimum, maximum)| {
+            if minimum == maximum {
+                format!("directed out-core {minimum}")
+            } else {
+                format!("directed out-core {minimum}-{maximum}")
+            }
+        },
+    );
     let conductance = node.conductance.map_or_else(
         || "symmetrized conductance n/a".to_owned(),
         |value| format!("symmetrized conductance {value:.3}"),
@@ -42546,7 +42742,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         "one quotient vertex at this screen resolution".to_owned()
     };
     format!(
-        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} external records in / {} out / {} undirected · {} proxy entities{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} external records in / {} out / {} undirected · {} proxy entities{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} · {} · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
         node.communities.len(),
         node.entity_count,
         node.distinct_neighbor_node_count,
@@ -42558,6 +42754,8 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         node.articulation_count,
         node.quotient_articulation_count,
         core_summary,
+        in_core_summary,
+        out_core_summary,
         conductance,
         compression_summary,
         node.internal_interaction_count,
@@ -42702,6 +42900,35 @@ fn dense_community_graph_overview_with_focus_render_data(
         .or_else(|| analysis.hierarchy_core_numbers.get(hierarchy_level))
         .map(Vec::as_slice)
         .unwrap_or(&[]);
+    let computed_directed_core_numbers = analysis
+        .hierarchy_interactions
+        .get(hierarchy_level)
+        .filter(|_| focused_metrics.is_none())
+        .map(|summaries| quotient_directed_core_numbers(topology_community_count, summaries));
+    let in_core_numbers = focused_metrics
+        .and_then(|data| {
+            data.focus_hierarchy_in_core_numbers_by_level
+                .get(hierarchy_level)
+        })
+        .map(Vec::as_slice)
+        .or_else(|| {
+            computed_directed_core_numbers
+                .as_ref()
+                .map(|(in_core, _)| in_core.as_slice())
+        })
+        .unwrap_or(&[]);
+    let out_core_numbers = focused_metrics
+        .and_then(|data| {
+            data.focus_hierarchy_out_core_numbers_by_level
+                .get(hierarchy_level)
+        })
+        .map(Vec::as_slice)
+        .or_else(|| {
+            computed_directed_core_numbers
+                .as_ref()
+                .map(|(_, out_core)| out_core.as_slice())
+        })
+        .unwrap_or(&[]);
     let maximum_core_number = focus_vertices.map_or_else(
         || core_numbers.iter().copied().max().unwrap_or(0),
         |vertices| {
@@ -42726,6 +42953,78 @@ fn dense_community_graph_overview_with_focus_render_data(
                 continue;
             }
             core_representative_by_cell
+                .entry(cell)
+                .and_modify(|representative| *representative = (*representative).min(vertex))
+                .or_insert(vertex);
+        }
+    }
+    let mut vertices_per_cell = HashMap::<(i32, i32), usize>::new();
+    for cell in visible_cells.iter().copied().flatten() {
+        *vertices_per_cell.entry(cell).or_default() += 1;
+    }
+    let maximum_in_core_number = focus_vertices.map_or_else(
+        || in_core_numbers.iter().copied().max().unwrap_or(0),
+        |vertices| {
+            vertices
+                .iter()
+                .filter_map(|&vertex| in_core_numbers.get(vertex).copied())
+                .max()
+                .unwrap_or(0)
+        },
+    );
+    let mut in_core_representative_by_cell = HashMap::<(i32, i32), usize>::new();
+    if maximum_in_core_number > 0 {
+        let core_candidates: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
+            Some(vertices) => Box::new(vertices.iter().copied()),
+            None => Box::new(0..topology_community_count),
+        };
+        for vertex in core_candidates {
+            let Some(cell) = visible_cells.get(vertex).copied().flatten() else {
+                continue;
+            };
+            if vertices_per_cell.get(&cell).copied().unwrap_or(0) <= 2 {
+                // When a collision cell has only a pair, keep the quotient
+                // compact and disclose its core ranges on the aggregate mark.
+                // Preserve a separate directed-core anchor once there are
+                // enough vertices to compress around it.
+                continue;
+            }
+            if in_core_numbers.get(vertex).copied() != Some(maximum_in_core_number) {
+                continue;
+            }
+            in_core_representative_by_cell
+                .entry(cell)
+                .and_modify(|representative| *representative = (*representative).min(vertex))
+                .or_insert(vertex);
+        }
+    }
+    let maximum_out_core_number = focus_vertices.map_or_else(
+        || out_core_numbers.iter().copied().max().unwrap_or(0),
+        |vertices| {
+            vertices
+                .iter()
+                .filter_map(|&vertex| out_core_numbers.get(vertex).copied())
+                .max()
+                .unwrap_or(0)
+        },
+    );
+    let mut out_core_representative_by_cell = HashMap::<(i32, i32), usize>::new();
+    if maximum_out_core_number > 0 {
+        let core_candidates: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
+            Some(vertices) => Box::new(vertices.iter().copied()),
+            None => Box::new(0..topology_community_count),
+        };
+        for vertex in core_candidates {
+            let Some(cell) = visible_cells.get(vertex).copied().flatten() else {
+                continue;
+            };
+            if vertices_per_cell.get(&cell).copied().unwrap_or(0) <= 2 {
+                continue;
+            }
+            if out_core_numbers.get(vertex).copied() != Some(maximum_out_core_number) {
+                continue;
+            }
+            out_core_representative_by_cell
                 .entry(cell)
                 .and_modify(|representative| *representative = (*representative).min(vertex))
                 .or_insert(vertex);
@@ -42828,6 +43127,12 @@ fn dense_community_graph_overview_with_focus_render_data(
         let is_core_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
             core_representative_by_cell.get(&cell) == Some(&hierarchy_community)
         });
+        let is_in_core_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
+            in_core_representative_by_cell.get(&cell) == Some(&hierarchy_community)
+        });
+        let is_out_core_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
+            out_core_representative_by_cell.get(&cell) == Some(&hierarchy_community)
+        });
         let is_proxy_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
             proxy_representative_by_cell
                 .get(&cell)
@@ -42837,6 +43142,8 @@ fn dense_community_graph_overview_with_focus_render_data(
             .is_some_and(|vertices| vertices.contains(&hierarchy_community));
         protected_hierarchy_vertices[hierarchy_community] =
             is_core_representative
+                || is_in_core_representative
+                || is_out_core_representative
                 || is_proxy_representative
                 || is_quotient_articulation
                 || base_communities.iter().any(|&community_id| {
@@ -43111,6 +43418,22 @@ fn dense_community_graph_overview_with_focus_render_data(
             if let Some(core_number) = core_numbers.get(hierarchy_community).copied() {
                 node.quotient_core_range = Some(
                     node.quotient_core_range
+                        .map_or((core_number, core_number), |(minimum, maximum)| {
+                            (minimum.min(core_number), maximum.max(core_number))
+                        }),
+                );
+            }
+            if let Some(core_number) = in_core_numbers.get(hierarchy_community).copied() {
+                node.quotient_in_core_range = Some(
+                    node.quotient_in_core_range
+                        .map_or((core_number, core_number), |(minimum, maximum)| {
+                            (minimum.min(core_number), maximum.max(core_number))
+                        }),
+                );
+            }
+            if let Some(core_number) = out_core_numbers.get(hierarchy_community).copied() {
+                node.quotient_out_core_range = Some(
+                    node.quotient_out_core_range
                         .map_or((core_number, core_number), |(minimum, maximum)| {
                             (minimum.min(core_number), maximum.max(core_number))
                         }),
@@ -71752,6 +72075,161 @@ mod tests {
     }
 
     #[test]
+    fn directed_quotient_cores_match_in_and_out_peeling_oracles_through_four_vertices() {
+        fn directed_members(
+            outgoing: &[Vec<usize>],
+            incoming: &[Vec<usize>],
+            k: usize,
+            use_in_degree: bool,
+        ) -> Vec<bool> {
+            let degree_neighbors = if use_in_degree { incoming } else { outgoing };
+            let mut active = vec![true; outgoing.len()];
+            loop {
+                let removed: Vec<_> = (0..outgoing.len())
+                    .filter(|&vertex| {
+                        active[vertex]
+                            && degree_neighbors[vertex]
+                                .iter()
+                                .filter(|&&neighbor| active[neighbor])
+                                .count()
+                                < k
+                    })
+                    .collect();
+                if removed.is_empty() {
+                    return active;
+                }
+                for vertex in removed {
+                    active[vertex] = false;
+                }
+            }
+        }
+
+        for node_count in 0..=4 {
+            let ordered_edges: Vec<_> = (0..node_count)
+                .flat_map(|from| {
+                    (0..node_count)
+                        .filter(move |&to| from != to)
+                        .map(move |to| (from, to))
+                })
+                .collect();
+            for edge_mask in 0..(1usize << ordered_edges.len()) {
+                let mut outgoing = vec![Vec::new(); node_count];
+                let mut incoming = vec![Vec::new(); node_count];
+                let mut directed_pairs = HashSet::new();
+                for (edge_index, &(from, to)) in ordered_edges.iter().enumerate() {
+                    if edge_mask & (1 << edge_index) != 0 {
+                        outgoing[from].push(to);
+                        incoming[to].push(from);
+                        directed_pairs.insert((from, to));
+                    }
+                }
+                let mut summaries = Vec::new();
+                for first in 0..node_count {
+                    for second in (first + 1)..node_count {
+                        let forward = directed_pairs.contains(&(first, second));
+                        let reverse = directed_pairs.contains(&(second, first));
+                        if forward || reverse {
+                            summaries.push(super::HierarchyInteractionSummary {
+                                first_community: first,
+                                second_community: second,
+                                first_to_second_record_count: usize::from(forward),
+                                second_to_first_record_count: usize::from(reverse),
+                                distinct_endpoint_pair_count: 1,
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+                let (actual_in, actual_out) =
+                    super::quotient_directed_core_numbers(node_count, &summaries);
+                let mut expected_in = vec![0; node_count];
+                let mut expected_out = vec![0; node_count];
+                for k in 1..=node_count {
+                    for (vertex, member) in directed_members(&outgoing, &incoming, k, true)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if member {
+                            expected_in[vertex] = k;
+                        }
+                    }
+                    for (vertex, member) in directed_members(&outgoing, &incoming, k, false)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if member {
+                            expected_out[vertex] = k;
+                        }
+                    }
+                }
+                assert_eq!(
+                    actual_in, expected_in,
+                    "in-core mismatch for n={node_count}, mask={edge_mask:#x}"
+                );
+                assert_eq!(
+                    actual_out, expected_out,
+                    "out-core mismatch for n={node_count}, mask={edge_mask:#x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn focused_topology_recomputes_directed_cores_on_the_induced_quotient() {
+        let groups: Vec<_> = (0..3)
+            .map(|index| vec![Uuid::from_u128(index + 1)])
+            .collect();
+        let summaries: Vec<_> = [(0, 1), (0, 2), (1, 2)]
+            .into_iter()
+            .map(
+                |(first_community, second_community)| super::HierarchyInteractionSummary {
+                    first_community,
+                    second_community,
+                    first_to_second_record_count: 1,
+                    second_to_first_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                },
+            )
+            .collect();
+        let (hierarchy_interactions, hierarchy_neighbors) = super::build_hierarchy_interactions(
+            &summaries
+                .iter()
+                .map(|summary| super::CommunityInteraction {
+                    first_community: summary.first_community,
+                    second_community: summary.second_community,
+                    relationship_record_count: 2,
+                    first_to_second_record_count: 1,
+                    second_to_first_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>(),
+            &[vec![vec![0], vec![1], vec![2]]],
+            3,
+        );
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels: vec![vec![vec![0], vec![1], vec![2]]],
+            hierarchy_interactions,
+            hierarchy_neighbors,
+            ..Default::default()
+        };
+        let render_data = super::dense_topology_focus_render_data(&analysis, HashSet::from([0, 1]));
+
+        assert_eq!(
+            render_data.focus_hierarchy_in_core_numbers_by_level[0],
+            [1, 1, 0],
+            "the focused pair has in-core one, while the excluded third vertex is zero"
+        );
+        assert_eq!(
+            render_data.focus_hierarchy_out_core_numbers_by_level[0],
+            [1, 1, 0],
+            "the focused pair has out-core one, while the excluded third vertex is zero"
+        );
+    }
+
+    #[test]
     fn dense_screen_compression_preserves_quotient_bridge_cuts() {
         let groups: Vec<_> = (0..4)
             .map(|index| vec![Uuid::from_u128(index + 1)])
@@ -71768,6 +72246,39 @@ mod tests {
             hierarchy_neighbors: vec![neighbors],
             hierarchy_bridges: vec![bridges],
             hierarchy_core_numbers: vec![core_numbers],
+            hierarchy_interactions: vec![vec![
+                super::HierarchyInteractionSummary {
+                    first_community: 0,
+                    second_community: 1,
+                    first_to_second_record_count: 1,
+                    second_to_first_record_count: 1,
+                    distinct_endpoint_pair_count: 2,
+                    ..Default::default()
+                },
+                super::HierarchyInteractionSummary {
+                    first_community: 0,
+                    second_community: 2,
+                    first_to_second_record_count: 1,
+                    second_to_first_record_count: 1,
+                    distinct_endpoint_pair_count: 2,
+                    ..Default::default()
+                },
+                super::HierarchyInteractionSummary {
+                    first_community: 1,
+                    second_community: 2,
+                    first_to_second_record_count: 1,
+                    second_to_first_record_count: 1,
+                    distinct_endpoint_pair_count: 2,
+                    ..Default::default()
+                },
+                super::HierarchyInteractionSummary {
+                    first_community: 2,
+                    second_community: 3,
+                    first_to_second_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                },
+            ]],
             quotient_positions: vec![same_position; 4],
             interactions: vec![
                 super::CommunityInteraction {
@@ -71816,6 +72327,24 @@ mod tests {
             overview
                 .nodes
                 .iter()
+                .find(|node| node.communities == [0])
+                .and_then(|node| node.quotient_in_core_range),
+            Some((2, 2)),
+            "the visible core representative exposes its directed in-core"
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .find(|node| node.communities == [0])
+                .and_then(|node| node.quotient_out_core_range),
+            Some((2, 2)),
+            "the visible core representative exposes its directed out-core"
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
                 .find(|node| node.communities == [1, 2])
                 .and_then(|node| node.quotient_core_range),
             Some((2, 2)),
@@ -71839,6 +72368,9 @@ mod tests {
             super::dense_community_graph_node_hover_text(core_node).contains("quotient k-core 2"),
             "analysts can inspect the graph-theoretic core value from the node tooltip"
         );
+        let core_hover = super::dense_community_graph_node_hover_text(core_node);
+        assert!(core_hover.contains("directed in-core 2"));
+        assert!(core_hover.contains("directed out-core 2"));
         assert_eq!(
             overview
                 .nodes
