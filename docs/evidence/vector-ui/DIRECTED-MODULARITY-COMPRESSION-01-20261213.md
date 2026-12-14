@@ -3,7 +3,7 @@
 **Task / owner:** large-scale topology graphing / Codex orchestrator  
 **Branch:** `codex/ui-00-chart-nested-conditions`  
 **Baseline:** `8517ce1867965cd00b6ca522f08368bcd2e9fb0f`
-**Source SHA-256:** `src/community.rs` = `265134d846041191dd14f43f9a500ad9a4dcb868f775fd604698ddf774025f25`; `src/main.rs` = `0fe19917663c1b4f49942b057ec205d96d1ae8522b0266eecaead6d0c1418b2e`
+**Source SHA-256:** `src/community.rs` = `265134d846041191dd14f43f9a500ad9a4dcb868f775fd604698ddf774025f25`; `src/main.rs` = `c48a104b68f36e8a4b86eb6e73303b1b161171eddf8ec364273430a6fe1ed154`
 
 ## Change
 
@@ -25,6 +25,7 @@ The 10k-community UI stress exposed two avoidable costs in the first graph frame
 | Directed modularity tests | **PASS** — one-way star differs from undirected partition; transpose is stable; weighted bridge changes the grouping; duplicate record and insertion-order cases are deterministic |
 | Directed screen tests | **PASS**, 3 tests — in/out null-model gain, zero-gain one-way tie stays separate, reciprocal positive-gain tie contracts, protected quotient bridge remains separate |
 | Compressed-node directed boundary summary | **PASS** — `dense_quotient_graph_coarsens_nodes_and_aggregates_intercommunity_edges` verifies inbound/outbound/undirected totals against full quotient aggregates on a coarsened node, independently of edge rendering |
+| Dense edge-budget boundary conservation | **PASS** — `dense_compressed_graph_bounds_edge_map_and_discloses_detail_slice` verifies each node's in/out totals over the complete 300-edge K25 quotient while the renderer emits only the 240-edge page |
 | Existing screen compression tests | **PASS**, 12 passed, 0 failed — disconnected components, cuts, weak ties, proxies, articulations, cores, edge-page conservation, and live-gain recheck |
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` | **PASS**, 268 passed, 0 failed, 21 ignored; 94.17 s on this turn's compressed-node directed boundary summary. |
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline` | **PASS**, exit 0; four existing dead-code warnings. |
@@ -36,9 +37,23 @@ The 10k-community UI stress exposed two avoidable costs in the first graph frame
 | Release hierarchy stress: `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --exact --nocapture --test-threads=1` | **PASS** on a run: 100k entities / 1m directed relationship records; levels `[50,000, 8]`; 8 quotient nodes / 19 edges; all 100k entities and proxies accounted for; cold frame 16.119 ms, warm 3.917 ms; analysis-to-focus elapsed 11.477 s; peak RSS 1,212,156 KiB. |
 | Same release stress, repeat | **INTERMITTENT** — two subsequent cold-frame samples missed the 16.7 ms gate at 18.349 ms and 17.676 ms. Dense overview phases were 3.02–4.10 ms; the test remains sensitive to whole-frame load. Do not report the cold-frame gate as stable. |
 
-The latest source refinement is covered by the full offline suite. Four consecutive release quotient-paint stress runs on this source remained below 16.7 ms (14.448–15.264 ms). Earlier identical-case runs on prior revisions missed the limit; continue monitoring margin under native display load.
+### Production topology analysis / graph UI stress
+
+The separate opt-in `tests::million_link_topology_analysis_runs_in_worker_and_renders_bounded_map` exercises the production proximity analysis worker and chart UI with 100k entities and 1m links. It completes functionally with all 100k entities reachable, 88,959 within-hop contact groups, 866,169 cross-group interactions, 100k proxy candidates, and a disclosed 48-group / 48-interaction map sample. This is the proximity-analysis graph view, not the detected-community quotient paint fixture above.
+
+| Release frame-budget invocation (`ARCH_NOTEBOOK_TOPOLOGY_100K_1M_FRAME_BUDGET=1`, locked/offline, optimized, one test thread) | Result |
+|---|---|
+| Exact command: `ARCH_NOTEBOOK_TOPOLOGY_100K_1M_FRAME_BUDGET=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline million_link_topology_analysis_runs_in_worker_and_renders_bounded_map -- --ignored --exact tests::million_link_topology_analysis_runs_in_worker_and_renders_bounded_map --nocapture --test-threads=1` | Applied to each listed release sample |
+| First observed run | **FAIL**, completion frame 18.711 ms |
+| Second observed run | **FAIL**, completion frame 17.807 ms. Slow-frame breakdown: chart canvas render 8.384 ms, navigator 4.393 ms, analysis pane 3.068 ms, left pane 1.609 ms, tab toolbar 0.474 ms; update 14.594 ms plus tessellation and surrounding frame work |
+| Subsequent runs | **PASS** at 6.453 ms, 7.314 ms, and 6.925 ms maximum complete frame |
+| Debug functional runs | **PASS**; maximum complete frames varied from 20.571 to 31.232 ms, as expected for an unoptimized build |
+
+Latest passing release output is preserved in [`TOPOLOGY-100K-1M-RELEASE-STRESS-20261213.log`](artifacts/TOPOLOGY-100K-1M-RELEASE-STRESS-20261213.log). The production frame gate is **INTERMITTENT**, not a stable pass: the failure breakdown shows canvas, navigator, and sidebar are the largest chart UI contributors on a slow sample. More controlled load runs and native rendering validation are required before asserting a consistent 60 fps result.
+
+The latest directed-summary refinement is covered by the full offline suite, and its added edge-budget conservation assertion passed on the 300-edge K25 fixture. Four consecutive release quotient-paint stress runs on that source remained below 16.7 ms (14.448–15.264 ms). Earlier identical-case runs on prior revisions missed the limit; continue monitoring margin under native display load. A fresh Clinton topology rerun remains unavailable because this checkout has the aggregate QA summary but not the retained case/database files.
 
 An earlier production hierarchy rerun on this branch recorded a 12.888 ms cold quotient frame and a 3.039 ms warmed frame for 100k/1m data, including parent drill-down. The named Clinton corpus and native GPU/compositor path were not available in this worktree/environment and are not validated by these synthetic stress runs.
 
-**Changed paths:** `src/community.rs`, `src/main.rs`, `README.md`, `RELEASING.md`, this evidence note.  
-**Next action:** repeat the 10k-community cold-frame stress across several release runs, then run the real Clinton corpus through the directed hierarchy and inspect the rendered topology, proxy ranking, and cut behavior.
+**Changed paths:** `src/community.rs`, `src/main.rs`, `README.md`, `RELEASING.md`, this evidence note, and `docs/evidence/vector-ui/artifacts/TOPOLOGY-100K-1M-RELEASE-STRESS-20261213.log`.
+**Next action:** stabilize the production 100k/1m completion-frame budget, then run the real Clinton corpus through the directed hierarchy and inspect the rendered topology, proxy ranking, and cut behavior.

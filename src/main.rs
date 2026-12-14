@@ -63702,7 +63702,17 @@ mod tests {
             );
             assert!(
                 largest_pending_frame_ns < 16_700_000,
-                "million-link topology completion frame took {largest_pending_frame_ns} ns"
+                "million-link topology completion frame took {largest_pending_frame_ns} ns; slow frame stages: {:?}",
+                largest_frame_stages_ns
+                    .iter()
+                    .take(5)
+                    .map(|(frame, update, tessellation, phases)| (
+                        *frame,
+                        *update,
+                        *tessellation,
+                        phases,
+                    ))
+                    .collect::<Vec<_>>()
             );
         }
         println!(
@@ -63723,6 +63733,15 @@ mod tests {
                     "background_worker_poll_ms": phases.background_worker_poll_ns as f64 / 1_000_000.0,
                     "state_prepare_ms": phases.state_prepare_ns as f64 / 1_000_000.0,
                     "chart_state_snapshot_ms": phases.chart_state_snapshot_ns as f64 / 1_000_000.0,
+                    "chart_analysis_panel_ms": phases.chart_analysis_panel_ns as f64 / 1_000_000.0,
+                    "chart_prepare_ms": phases.chart_prepare_ns as f64 / 1_000_000.0,
+                    "chart_scene_setup_ms": phases.chart_scene_setup_ns as f64 / 1_000_000.0,
+                    "chart_dense_overview_ms": phases.chart_dense_overview_ns as f64 / 1_000_000.0,
+                    "chart_canvas_render_ms": phases.chart_canvas_render_ns as f64 / 1_000_000.0,
+                    "chart_canvas_panel_ms": phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
+                    "chart_navigator_ms": phases.chart_navigator_ns as f64 / 1_000_000.0,
+                    "chart_relationship_paint_ms": phases.chart_relationship_paint_ns as f64 / 1_000_000.0,
+                    "chart_entity_paint_ms": phases.chart_entity_paint_ns as f64 / 1_000_000.0,
                     "central_panel_ms": phases.central_panel_ns as f64 / 1_000_000.0,
                     "topology_poll_ms": phases.topology_poll_ns as f64 / 1_000_000.0,
                 }))
@@ -70126,6 +70145,18 @@ mod tests {
                 .iter()
                 .all(|node| node.distinct_neighbor_node_count == COMMUNITY_COUNT - 1)
         );
+        for (community, node_id) in overview.community_to_node.iter().enumerate() {
+            let node = &overview.nodes[node_id.expect("every visible community has a node")];
+            assert_eq!(
+                node.external_out_record_count,
+                COMMUNITY_COUNT - community - 1,
+                "outgoing totals include ties beyond the rendered 240-edge page"
+            );
+            assert_eq!(
+                node.external_in_record_count, community,
+                "incoming totals include ties beyond the rendered 240-edge page"
+            );
+        }
     }
 
     #[test]
