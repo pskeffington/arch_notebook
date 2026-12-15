@@ -12,6 +12,10 @@ The topology hierarchy and screen-cell contractions use deterministic directed, 
 
 Hierarchy quotient nodes now carry distinct-arc directed in-core and out-core scores in addition to the existing undirected k-core. The screen view keeps the top in-core and out-core representatives in crowded cells and reports score ranges on aggregate-node hover; focused views recompute those scores on the induced quotient. The full offline suite passes (280/0/22 ignored), and three optimized 100k-entity/1m-link quotient-render runs pass with 8.030–9.811 ms maximum preparation frames and 1.713–3.302 ms warmed frames. The production 100k/1m worker builds 50,000 base groups → 8 parents; focused parent render is 7.118/2.309 ms cold/warm. A native XWayland window was created, but the notebook remained behind another app; direct visual capture/input did not work and `/dev/dri` is absent from the sandbox. These generated-data results do not establish native GPU performance, Clinton mailbox topology, analyst visual acceptance, or cut-preserving sparsification. See [directed-core compression evidence](docs/evidence/vector-ui/DIRECTED-CORE-COMPRESSION-01-20261214.md).
 
+## Directional proxy inventory — 2026-12-15
+
+Cross-community proxy ranking now combines undirected normalized betweenness with distinct incoming/outgoing community reach, participation, neighboring communities/entities, and repeated-record count. The analyst panel and exported evidence report expose OUT and IN community/entity counts. This distinguishes broadcast, collection, and bidirectional broker shapes while retaining undirected betweenness and participation as complementary measures. Focused synthetic directed tests verify arrow reversal flips a proxy's OUT/IN role, and the exported report records the meaning of each column. Large-scale production worker timing and memory checks are recorded in [directional proxy inventory evidence](docs/evidence/vector-ui/DIRECTIONAL-PROXY-INVENTORY-01-20261215.md). This remains an exploratory topology summary, not causal influence or ground-truth proxy classification.
+
 ## Release readiness — 2026-11-25
 
 - Current Cargo version: 0.1.0.
