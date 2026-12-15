@@ -16,6 +16,10 @@ Hierarchy quotient nodes now carry distinct-arc directed in-core and out-core sc
 
 Cross-community proxy ranking now combines undirected normalized betweenness with distinct incoming/outgoing community reach, participation, neighboring communities/entities, and repeated-record count. The analyst panel and exported evidence report expose OUT and IN community/entity counts. This distinguishes broadcast, collection, and bidirectional broker shapes while retaining undirected betweenness and participation as complementary measures. Focused synthetic directed tests verify arrow reversal flips a proxy's OUT/IN role, and the exported report records the meaning of each column. Large-scale production worker timing and memory checks are recorded in [directional proxy inventory evidence](docs/evidence/vector-ui/DIRECTIONAL-PROXY-INVENTORY-01-20261215.md). This remains an exploratory topology summary, not causal influence or ground-truth proxy classification.
 
+## Directed brokerage centrality — 2026-12-15
+
+The proxy score now includes normalized directed Brandes betweenness on distinct directed arcs, with the existing undirected betweenness retained as a second score and tie-break. The panel labels them B→ and B↔ and explains their path semantics; the packet report includes both. A one-way chain broker outranks an outward hub by directed betweenness even though their undirected scores match. The full suite passes (282/0/22 ignored). The production 100k/1m hierarchy worker and focus pass in 14.663 s with a 9.524 ms cold / 3.371 ms warm quotient frame and peak RSS of about 1.30 GiB. A separate 100-hub / 900k-duplicate-record stress passes in 1.484 s with 8.389/2.619 ms cold/warm frames. See [directed brokerage centrality evidence](docs/evidence/vector-ui/DIRECTED-BROKERAGE-CENTRALITY-01-20261215.md). This is sampled deterministic Brandes above 64 entities, remains structural rather than causal, and does not establish Clinton-corpus or native GPU behavior.
+
 ## Release readiness — 2026-11-25
 
 - Current Cargo version: 0.1.0.
