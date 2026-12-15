@@ -47,4 +47,18 @@ All three runs **PASS** on a generated 100,000-entity / 1,000,000-link graph wit
 
 All measured frames are below the 16.7 ms headless CPU target. The fixture injects its 10,000-community partition to stress quotient painting; it does not show that the detector derives that partition from the million links. This does not establish native GPU/compositor timing, visual analyst legibility, or Clinton mailbox-corpus behavior.
 
+## Production hierarchy and focused parent
+
+Command:
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --exact --nocapture --test-threads=1
+```
+
+**PASS**, exit 0. The production worker processed generated 100,000-entity / 1,000,000-link input and produced 50,000 base groups → 8 parent groups, with all entities retained and all 100,000 proxy counts represented. Parent focus selected 4,938 communities / 9,876 entities and preserved 36,394 boundary ties / 43,460 endpoint pairs. The observed cold/warm quotient frames were 7.118 / 2.309 ms; analysis, focus, and fixture workflow elapsed 12.677 s. This uses the actual production hierarchy builder; the source records themselves remain synthetic.
+
+## Native window presence check
+
+`wayland-info` connected to the desktop compositor and reported a 2560×1440, 143.967 Hz output. Launching the optimized binary with `--open-case fixtures/chart/correctness.case.json` kept the process running through a 15-second timeout (exit 124); `xwininfo -root -tree` showed an `Arch Notebook · Link Analysis` 1440×900 window. This establishes window creation only. The window was behind another application, screenshot capture did not yield the notebook view, xdotool input failed to connect, and `/dev/dri` is absent inside this sandbox. Native graph interaction, visual legibility, and hardware GPU rendering therefore remain **unverified**.
+
 **Status:** Headless graph-theory integration and scale gate **PASS**. Native quotient review, real Clinton-corpus validation, and GPU timing remain **unverified**.
