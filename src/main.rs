@@ -74859,6 +74859,10 @@ mod tests {
         assert!(copied.contains("active timeline range is applied"));
         assert!(copied.contains("records with a missing endpoint are ignored"));
         assert!(
+            copied.contains("each distinct ordered endpoint pair contributes one structural arc")
+        );
+        assert!(copied.contains("repeated records do not change grouping"));
+        assert!(
             copied.contains("2 recognized by the chart timeline parser; 1 blank; 2 not recognized")
         );
         for private_value in [
@@ -76820,6 +76824,8 @@ mod tests {
         assert!(default.contains("exact all-source Brandes (12/12 entity sources)"));
         assert!(default.contains("| 1 | Entity 003 | "));
         assert!(default.contains("greedy directed modularity local-move heuristic"));
+        assert!(default.contains("distinct ordered endpoint pair one arc"));
+        assert!(default.contains("Repeated records remain activity counts"));
         assert!(default.contains("not asserted real-world groups or affiliations"));
         assert!(!default.contains("PRIVATE ACTOR"));
         assert!(!default.contains("PRIVATE|ACTOR"));

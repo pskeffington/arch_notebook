@@ -1,69 +1,69 @@
 
 running 306 tests
-test community::tests::directed_weighted_modularity_uses_relationship_strength_against_a_bridge ... ok
+test community::tests::cycles_and_equal_score_ties_are_deterministic_and_connected ... ok
 test community::tests::community_hierarchy_does_not_merge_dense_communities_on_one_bridge ... ok
 test community::tests::disconnected_components_and_isolates_remain_separate ... ok
-test community::tests::directed_modularity_keeps_one_way_star_arcs_distinct_and_transpose_stable ... ok
-test community::tests::directed_hierarchy_uses_distinct_arcs_not_record_frequency ... ok
-test community::tests::directed_hierarchy_is_deterministic_and_preserves_reciprocity ... ok
-test community::tests::simple_graph_input_ignores_duplicate_reversed_self_and_unknown_edges ... ok
 test community::tests::community_hierarchy_finds_a_reproducible_parent_partition ... ok
-test community::tests::cycles_and_equal_score_ties_are_deterministic_and_connected ... ok
+test community::tests::directed_hierarchy_uses_distinct_arcs_not_record_frequency ... ok
+test community::tests::simple_graph_input_ignores_duplicate_reversed_self_and_unknown_edges ... ok
+test community::tests::directed_hierarchy_is_deterministic_and_preserves_reciprocity ... ok
+test community::tests::directed_modularity_keeps_one_way_star_arcs_distinct_and_transpose_stable ... ok
+test community::tests::directed_weighted_modularity_uses_relationship_strength_against_a_bridge ... ok
 test community::tests::weighted_quotient_partition_uses_distinct_pair_weights_deterministically ... ok
-test community::tests::two_cliques_with_bridge_form_separate_connected_communities ... ok
 test layout::tests::connectivity_layout_orders_by_degree_and_preserves_pins ... ok
-test layout::tests::force_layout_keeps_empty_and_singleton_inputs_well_formed ... ok
+test community::tests::two_cliques_with_bridge_form_separate_connected_communities ... ok
 test proximity::tests::clinton_case_topology_sampling_stays_bounded_and_covers_hops ... ignored, requires the locally retained Clinton case; see PROXIMITY-MAP-CLINTON-01
 test community::tests::duplicate_heavy_edge_permutations_keep_partition_stable ... ok
+test layout::tests::force_layout_keeps_empty_and_singleton_inputs_well_formed ... ok
 test layout::tests::force_layout_is_repeatable_bounded_and_preserves_pins ... ok
 test proximity::tests::group_map_sampling_is_bounded_deterministic_and_covers_sampled_hops ... ok
 test case_fingerprint_matches_compact_json_without_buffering_the_document ... ok
 test proximity::tests::missing_origin_produces_no_groups_or_proxies ... ok
 test proximity::tests::origin_layers_condense_same_layer_contacts_and_rank_cross_group_proxies ... ok
-test layout::tests::force_layout_keeps_a_single_community_spread_across_the_canvas ... ok
 test proximity::tests::sampled_group_rows_follow_contacts_to_reduce_crossings_deterministically ... ok
 test tests::alphabetical_grid_tracks_the_chart_canvas_aspect ... ok
 test tests::analysis_filter_label_truncation_is_unicode_safe_and_stable ... ok
 test tests::analysis_method_card_counts_records_pairs_isolates_and_date_quality ... ok
+test layout::tests::force_layout_keeps_a_single_community_spread_across_the_canvas ... ok
 test tests::analysis_packet_redacts_default_output_and_escapes_opt_in_text ... ok
 test community::tests::high_degree_hub_releases_oversized_scratch_before_leaf_nodes ... ok
-test tests::analysis_packet_reports_detected_communities_and_cross_group_records ... ok
 test tests::analysis_packet_routes_reversed_and_high_multiplicity_records_distinctly ... ok
 test tests::anomalous_chart_coordinates_map_consistently_for_fit_selection_routes_and_packet ... ok
 test tests::anomalous_entity_drag_keeps_graph_geometry_on_the_frozen_coordinate_map ... ok
 test tests::anonymous_duplicate_selection_tracks_shifts_and_clears_when_ambiguous ... ok
 test tests::anx_duplicate_connection_ids_receive_stable_record_scopes ... ok
 test tests::anx_import_worker_reports_parse_errors_with_its_target_chart ... ok
+test tests::analysis_packet_redacts_by_default_and_exports_selected_chart_without_overwrite ... ok
 test tests::articulation_points_flow_into_compressed_community_counts ... ok
 test tests::async_topology_overview_discards_stale_view_and_caches_latest_result ... ok
-test tests::analysis_packet_redacts_by_default_and_exports_selected_chart_without_overwrite ... ok
+test tests::analysis_packet_reports_detected_communities_and_cross_group_records ... ok
 test tests::benchmark_dense_link_creation_menu_opening_latency ... ignored, opt-in dense Link creation menu latency benchmark; set ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE
 test tests::benchmark_dense_relationship_filter_opening_latency ... ignored, opt-in 400k-link relationship filter opening latency stress; set ARCH_NOTEBOOK_RELATIONSHIP_FILTER_STRESS_CASE
 test tests::benchmark_headless_chart_ui_and_tessellation_cpu ... ignored, opt-in headless UI/tessellation CPU benchmark; see SNG-DELIVERY-002 G4 evidence
 test tests::anx_import_worker_returns_a_validated_chart_payload ... ok
+test tests::automation_workspace_hides_duplicate_navigation_and_file_exchange_fields ... ok
 test proximity::tests::hop_group_summary_handles_deep_large_topologies_in_linear_space ... ok
 test tests::cancel_case_load_keeps_active_case_and_restores_active_path ... ok
-test tests::automation_workspace_hides_duplicate_navigation_and_file_exchange_fields ... ok
 test tests::case_loading_progress_overlay_blocks_input_and_shows_file_name ... ok
 test tests::case_picker_discards_stale_folder_results_without_leaving_spinner_active ... ok
 test tests::case_picker_folder_change_cancels_the_stale_scan ... ok
 test tests::case_picker_scans_beyond_entry_cap_without_blocking_ui ... ignored, opt-in 20k-entry case-picker scan and UI responsiveness stress
-test proximity::tests::clinton_scale_silo_mesh_condenses_communities_and_surfaces_brokers ... ok
-test tests::case_picker_scans_large_folders_off_the_ui_thread_and_bounds_results ... ok
+test proximity::tests::clinton_scale_synthetic_hubs_and_parallel_records_condense_into_bounded_map ... ok
+test proximity::tests::clinton_scale_starburst_samples_hub_contacts_without_losing_record_detail ... ok
 test tests::chart_coordinate_map_cache_reuses_and_invalidates_with_positions ... ok
 test tests::chart_creation_options_cache_reuses_and_invalidates_after_graph_edits ... ok
-test proximity::tests::clinton_scale_starburst_samples_hub_contacts_without_losing_record_detail ... ok
+test proximity::tests::clinton_scale_silo_mesh_condenses_communities_and_surfaces_brokers ... ok
 test tests::chart_entity_hit_uses_visible_card_bounds_and_topmost_paint_order ... ok
 test tests::chart_entity_index_cache_reuses_and_invalidates_on_graph_edits ... ok
-test proximity::tests::clinton_scale_synthetic_hubs_and_parallel_records_condense_into_bounded_map ... ok
+test tests::case_picker_scans_large_folders_off_the_ui_thread_and_bounds_results ... ok
 test tests::chart_entity_order_cache_rebuilds_for_name_and_kind_edits ... ok
 test tests::chart_entity_position_cache_reuses_and_tracks_transform_and_graph_edits ... ok
 test tests::chart_fit_ignores_missing_ids_and_contains_selected_entity_cards ... ok
 test tests::chart_link_route_culling_preserves_crossings_and_nearby_decorations ... ok
+test tests::chart_template_conditional_rule_limit_is_visible_and_bounded ... ok
 test tests::cancel_open_case_confirmation_preserves_unsaved_edits ... ok
 test tests::chart_templates_save_apply_and_replace_conditional_attribute_rules ... ok
 test tests::chart_topology_frame_follows_switch_duplicate_and_new_chart_lifecycle ... ok
-test tests::chart_template_conditional_rule_limit_is_visible_and_bounded ... ok
 test tests::chart_transform_round_trips_and_keeps_the_zoom_anchor_stationary ... ok
 test tests::clearing_or_staling_path_search_requests_worker_cancellation ... ok
 test tests::clinton_case_topology_map_renders_at_real_corpus_scale ... ignored, requires the locally retained Clinton case; see PROXIMITY-MAP-CLINTON-UI-01
@@ -101,25 +101,25 @@ test tests::dense_chart_auto_relationship_labels_preserve_routes_and_picking ...
 test tests::compact_file_open_confirmation_keeps_large_unsaved_case_reachable ... ok
 test tests::dense_chart_entity_sidebar_order_is_built_on_a_cancellable_worker ... ok
 test tests::clinton_scale_dense_quotient_compresses_clusters_and_preserves_boundaries ... ok
-test tests::dense_chart_selection_normalization_defers_index_build_until_chart_geometry_is_ready ... ok
+test tests::dense_chart_paints_community_quotient_edges_instead_of_sampled_routes ... ok
 test tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links ... ignored, opt-in quotient graph paint stress for 100k entities / 1m links and 10k communities
-test tests::dense_compressed_graph_bounds_edge_map_and_discloses_detail_slice ... ok
+test tests::dense_chart_selection_normalization_defers_index_build_until_chart_geometry_is_ready ... ok
 test tests::dense_entity_community_markers_cap_mixed_groups_per_screen_cell ... ok
-test tests::dense_entity_markers_condense_visible_cells_and_keep_individual_entities ... ok
+test tests::dense_compressed_graph_bounds_edge_map_and_discloses_detail_slice ... ok
 test tests::dense_entity_markers_preserve_detected_communities_and_proxy_entities ... ok
 test tests::dense_entity_markers_preserve_focused_group_counts ... ok
 test tests::dense_entity_overview_threshold_tracks_visible_nodes ... ok
-test tests::dense_chart_geometry_worker_publishes_only_the_current_transform ... ok
-test tests::dense_chart_paints_community_quotient_edges_instead_of_sampled_routes ... ok
-test tests::dense_overview_limits_small_count_labels_and_keeps_exact_hover_counts ... ok
+test tests::dense_entity_markers_condense_visible_cells_and_keep_individual_entities ... ok
 test tests::dense_navigator_discloses_sampling_in_production_chart_ui ... ok
+test tests::dense_overview_limits_small_count_labels_and_keeps_exact_hover_counts ... ok
+test tests::compressed_silo_topology_preserves_proxies_and_structural_summary ... ok
 test tests::dense_quotient_edge_hover_uses_distance_to_the_rendered_segment ... ok
 test tests::dense_quotient_edge_visual_strength_uses_distinct_pairs_not_record_volume ... ok
 test tests::dense_quotient_edges_keep_direction_and_bound_visible_interactions ... ok
 test tests::dense_quotient_graph_coarsens_nodes_and_aggregates_intercommunity_edges ... ok
-test tests::compressed_silo_topology_preserves_proxies_and_structural_summary ... ok
-test tests::dense_quotient_ui_discloses_edge_budget_fallback ... ok
+test tests::dense_chart_geometry_worker_publishes_only_the_current_transform ... ok
 test tests::dense_relationship_labels_avoid_collisions_and_keep_priority ... ok
+test tests::dense_quotient_ui_discloses_edge_budget_fallback ... ok
 test tests::dense_route_picking_is_limited_to_rendered_sample_and_keeps_selected_link ... ok
 test tests::dense_screen_compression_conserves_aggregate_counts_across_edge_pages ... ok
 test tests::dense_screen_compression_keeps_negative_modularity_communities_separate ... ok
@@ -148,37 +148,37 @@ test tests::directed_screen_compression_uses_aggregated_cross_arcs_after_merge .
 test tests::directed_screen_conductance_blocks_boundary_worsening_merge ... ok
 test tests::directed_screen_conductance_uses_full_cut_and_degree_volumes ... ok
 test tests::directed_screen_merge_gain_uses_in_and_out_strengths ... ok
-test tests::directed_quotient_cores_match_in_and_out_peeling_oracles_through_four_vertices ... ok
-test tests::entity_type_layout_centers_a_partial_cluster_row ... ok
 test tests::entity_type_layout_adapts_cluster_grid_to_canvas_aspect ... ok
-test tests::existing_chart_import_snapshots_50k_entities_and_500k_links_in_bounded_steps ... ignored, opt-in existing-chart snapshot and merge scale acceptance
+test tests::entity_type_layout_centers_a_partial_cluster_row ... ok
 test tests::entity_type_layout_clusters_sorted_names_and_preserves_pins ... ok
-test tests::existing_chart_snapshot_cancel_and_graph_change_keep_the_case_unchanged ... ok
-test tests::external_case_update_is_detected_and_offered_without_replacing_memory ... ok
-test tests::failed_open_case_keeps_the_active_case_and_reports_the_bad_path ... ok
-test tests::file_menu_cancels_100k_entity_1m_link_case_load ... ignored, opt-in cancellation stress for a generated 100k / 1m case load
+test tests::existing_chart_import_snapshots_50k_entities_and_500k_links_in_bounded_steps ... ignored, opt-in existing-chart snapshot and merge scale acceptance
 test tests::dense_entity_overview_worker_discards_stale_selection_and_focus ... ok
+test tests::existing_chart_snapshot_cancel_and_graph_change_keep_the_case_unchanged ... ok
+test tests::directed_quotient_cores_match_in_and_out_peeling_oracles_through_four_vertices ... ok
+test tests::external_case_update_is_detected_and_offered_without_replacing_memory ... ok
+test tests::file_menu_cancels_100k_entity_1m_link_case_load ... ignored, opt-in cancellation stress for a generated 100k / 1m case load
+test tests::failed_open_case_keeps_the_active_case_and_reports_the_bad_path ... ok
 test tests::dense_relationship_type_collection_deduplicates_without_casefold_allocations ... ok
-test tests::file_menu_opens_and_renders_100k_entity_1m_link_case ... ignored, opt-in File-menu load and first complete frame of a generated 100k / 1m case
 test tests::file_menu_is_visible_and_open_case_preserves_unsaved_changes ... ok
-test tests::focused_parent_recomputes_cut_metrics_on_its_induced_graph ... ok
+test tests::existing_chart_import_snapshots_over_multiple_frames_before_worker_start ... ok
+test tests::file_menu_opens_and_renders_100k_entity_1m_link_case ... ignored, opt-in File-menu load and first complete frame of a generated 100k / 1m case
 test tests::focused_parent_recomputes_relative_strength_in_its_induced_graph ... ok
 test tests::focused_topology_recomputes_directed_cores_on_the_induced_quotient ... ok
 test tests::focused_route_cache_reuses_and_tracks_focus_and_graph_changes ... ok
+test tests::focused_parent_recomputes_cut_metrics_on_its_induced_graph ... ok
 test tests::focusing_large_group_clears_oversized_individual_selection ... ok
-test tests::existing_chart_import_snapshots_over_multiple_frames_before_worker_start ... ok
 test tests::geodesic_layers_are_undirected_and_ignore_parallel_and_disconnected_links ... ok
-test tests::file_menu_open_case_remains_accessible_in_compact_window ... ok
 test tests::graphml_and_kml_import_workers_return_validated_payloads_and_errors ... ok
 test tests::graphml_import_applies_100k_items_without_blocking_the_ui ... ignored, opt-in end-to-end GraphML import UI acceptance at 100k items
 test tests::graphml_import_worker_processes_100k_items_without_ui_thread_work ... ignored, opt-in 100k-item GraphML worker scale acceptance
 test tests::graphml_menu_import_shows_loading_and_discards_result_after_chart_switch ... ok
+test tests::file_menu_open_case_remains_accessible_in_compact_window ... ok
 test tests::grouped_chart_legend_conditions_enforce_depth_and_leaf_limits ... ok
 test tests::grouped_chart_legend_conditions_match_mixed_boolean_expression ... ok
 test tests::grouped_chart_legend_conditions_preserve_legacy_saved_cases ... ok
 test tests::headless_analysis_filter_controls_stack_and_fit_default_pane ... ok
-test tests::focused_topology_worker_recomputes_cuts_for_a_25k_vertex_induced_path ... ok
 test tests::headless_chart_paint_culls_offscreen_relationships_and_entities ... ok
+test tests::focused_topology_worker_recomputes_cuts_for_a_25k_vertex_induced_path ... ok
 test tests::headless_saved_path_package_controls_fit_narrow_analysis_pane ... ok
 test tests::headless_proximity_hop_summary_virtualizes_large_row_sets_and_reaches_tail ... ok
 test tests::headless_ui_cancels_desktop_sql_automation_and_keeps_prior_checkpoint ... ok
@@ -198,11 +198,11 @@ test tests::large_dense_quotient_compression_preserves_non_bridge_multi_edge_cut
 test tests::bridge_record_row_layout_emits_visible_headless_items ... ok
 test tests::large_malformed_case_load_keeps_active_case_and_ui_responsive ... ignored, opt-in 64 MiB late-parse failure and case-loader responsiveness stress
 test tests::bridge_record_index_handles_hundred_thousand_hub_links_and_invalidates ... ok
-test tests::large_chart_tab_strip_keeps_last_chart_reachable_at_minimum_window ... ok
+test tests::large_entity_only_chart_condenses_overview_and_reveals_selected_entity ... ok
 test tests::legacy_automation_runs_derive_schema_adaptation_from_message ... ok
 test tests::legacy_snapshot_key_matches_the_new_natural_identity ... ok
 test tests::link_endpoint_search_is_case_insensitive_and_caps_large_result_sets ... ok
-test tests::large_entity_only_chart_condenses_overview_and_reveals_selected_entity ... ok
+test tests::large_chart_tab_strip_keeps_last_chart_reachable_at_minimum_window ... ok
 test tests::million_link_topology_analysis_runs_in_worker_and_renders_bounded_map ... ignored, opt-in production topology worker and panel stress for 100k entities / 1m links
 test tests::most_connected_analysis_cache_invalidates_after_entity_merge ... ok
 test tests::most_connected_analysis_cache_reuses_and_invalidates_on_graph_edits ... ok
@@ -297,17 +297,17 @@ test tests::topology_graph_overview_cache_reuses_only_matching_view_inputs ... o
 test tests::topology_parent_focus_index_is_prepared_on_worker_and_reused_for_rendering ... ok
 test tests::topology_snapshot_preparation_discards_after_selection_changes ... ok
 test tests::undirected_connection_identity_is_endpoint_order_independent ... ok
-test tests::deep_topology_analysis_runs_off_the_chart_update_path ... ok
-test tests::xml_xslt_import_worker_reports_source_validation_errors_with_target_chart ... ok
 test tests::large_shortest_path_search_runs_off_the_chart_update_path ... ok
+test tests::xml_xslt_import_worker_reports_source_validation_errors_with_target_chart ... ok
+test tests::deep_topology_analysis_runs_off_the_chart_update_path ... ok
 test tests::very_dense_chart_sidebar_snapshot_is_batched_across_frames ... ok
 test tests::switching_charts_cancels_pending_dense_chart_workers ... ok
 test tests::selected_hub_panel_handles_hundred_thousand_records_and_pages_all_neighbors ... ok
 test tests::large_community_analysis_runs_in_worker_for_100k_entities_and_100k_records ... ok
 test tests::connections_overview_virtualizes_pairs_and_opens_pair_records has been running for over 60 seconds
 test tests::open_case_loads_and_renders_50k_entity_500k_relationship_case has been running for over 60 seconds
-test tests::open_case_loads_and_renders_50k_entity_500k_relationship_case ... ok
 test tests::connections_overview_virtualizes_pairs_and_opens_pair_records ... ok
+test tests::open_case_loads_and_renders_50k_entity_500k_relationship_case ... ok
 
-test result: ok. 284 passed; 0 failed; 22 ignored; 0 measured; 0 filtered out; finished in 88.98s
+test result: ok. 284 passed; 0 failed; 22 ignored; 0 measured; 0 filtered out; finished in 87.39s
 

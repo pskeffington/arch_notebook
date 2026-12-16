@@ -24,9 +24,10 @@ This does not replace the deterministic local-move heuristic with Louvain or Lei
 |---|---|
 | Directed hierarchy: two dense modules with one bridge repeated 100 times | **PASS**, same partition at every hierarchy level |
 | Production analysis: duplicate bridge records preserve groups and layout while cross-community record totals increase | **PASS** |
+| Analyst method card and exported report disclose distinct-arc grouping and separate record activity | **PASS**, 2 focused regressions |
 | Directed community tests | **PASS**, 13 passed, 0 failed |
 | Directed screen-compression tests | **PASS**, 4 passed, 0 failed |
-| Full locked/offline debug suite | **PASS**, 284 passed, 0 failed, 22 ignored; 88.98 s |
+| Full locked/offline debug suite | **PASS**, 284 passed, 0 failed, 22 ignored; 87.39 s |
 | Release production hierarchy, 100k entities / 1m links | **PASS**, levels `[50,000, 8]`; all entities represented; cold/warm quotient frames 8.164 / 2.784 ms; 43,460 distinct boundary pairs and records |
 | Release duplicate-heavy hub graph, 100k entities / 1m records | **PASS**, 100k unique endpoint pairs plus 900k repeated records; 100 structural communities and 100 visible quotient nodes/edges; all 100 hubs and articulation roles retained; cold/warm frames 14.162 / 3.603 ms; peak RSS 801,600 KiB |
 | Release quotient rendering, 100k entities / 1m links / 10k injected groups | **PASS**, 113 visible nodes / 240 edges; maximum preparation frame 7.855 ms and maximum warmed frame 2.114 ms. This is a renderer stress with injected groups, not a detector result. |
@@ -47,7 +48,7 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUIL
 
 Run logs: [full suite](artifacts/DISTINCT-ARC-FULL-SUITE-20261215.log), [hierarchy scale](artifacts/DISTINCT-ARC-HIERARCHY-100K-1M-20261215.log), [quotient renderer](artifacts/DISTINCT-ARC-QUOTIENT-100K-1M-20261215.log), and [duplicate-heavy hub scale](artifacts/DISTINCT-ARC-HUB-100K-1M-20261215.log).
 
-SHA-256: full suite `2ef2334b58d10901a566ddc06111758facafc27f8f2b19c55549d14ef9c3473d`; hierarchy `c61f1242b8c75ca8b02f921a1c71ae4b4ffc361e0345ad3465aa1b312de12579`; quotient `f2123295cadf547f9b503db9c4e69b8a3b3e5ea23f5f9c70b673eb52a0d9f981`; hub `1f1fb5b3d0db18ce35c37bf885f53c865f0ce4afe216af4a4e8636a3bb45342d`.
+SHA-256: full suite `41afccb4e731042c04c3e84ff1ec5dd327dc691a0b87ecac18749464f7a32d3a`; hierarchy `c61f1242b8c75ca8b02f921a1c71ae4b4ffc361e0345ad3465aa1b312de12579`; quotient `f2123295cadf547f9b503db9c4e69b8a3b3e5ea23f5f9c70b673eb52a0d9f981`; hub `1f1fb5b3d0db18ce35c37bf885f53c865f0ce4afe216af4a4e8636a3bb45342d`.
 
 ## Acceptance and remaining work
 
