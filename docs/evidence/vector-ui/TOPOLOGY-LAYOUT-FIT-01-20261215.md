@@ -19,6 +19,14 @@ This is a presentation/layout refinement. It does not alter the detected partiti
 
 All measurements are synthetic, release-profile CPU/headless tests. They do not establish GPU rendering performance or visual legibility in the native window. The corpus-specific Clinton tests were not run because the original corpus was unavailable locally; no alternate document was treated as a substitute. Native visual validation remains open because this session could not access the desktop display.
 
+### Current-source quotient-render recheck
+
+On source commit `1139e9577448c4e5f2d774f6e54e94ebf8844d14`, the optimized production quotient-render stress also passed:
+
+`ARCH_NOTEBOOK_QUOTIENT_100K_1M_FRAME_BUDGET=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline --bin arch-notebook tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1`
+
+Exit 0; 1 passed. The generated 100k-entity / 1m-link case contained 10,000 injected communities and rendered 113 nodes / 240 edges. Maximum preparation frame was 7.348 ms; maximum warmed frame was 1.833 ms. The embedded 10k-vertex cycle screen-fold check represented 99,970 of 100,000 distinct pairs and 49,989,999 of 50,005,000 weighted records as internal to three compressed nodes; 30 pairs and 15,001 records remained on three visible ties. The first attempted exact filter omitted the Rust test module prefix and selected zero tests; the corrected command above ran the intended test.
+
 ## Changed paths
 
 - `src/main.rs`
