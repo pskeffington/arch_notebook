@@ -43061,14 +43061,24 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
     };
     let compression_summary = if node.quotient_vertex_count > 1 {
         format!(
-            "screen-compressed from {} connected quotient vertices; merges require positive directed modularity gain and non-worsening conductance",
-            node.quotient_vertex_count
+            "compression: {} connected quotient vertices represented; internal screen ties={} distinct endpoint pairs / {} records; hierarchy-internal ties={} endpoint pairs / {} records; merge rule=positive directed modularity gain with non-worsening conductance",
+            node.quotient_vertex_count,
+            node.internal_distinct_endpoint_pair_count,
+            node.internal_record_count,
+            node.within_hierarchy_distinct_pair_count,
+            node.within_hierarchy_directed_record_count
+                + node.within_hierarchy_undirected_record_count,
         )
     } else {
-        "one quotient vertex at this screen resolution".to_owned()
+        format!(
+            "compression: one quotient vertex at this screen resolution; hierarchy-internal ties={} endpoint pairs / {} records",
+            node.within_hierarchy_distinct_pair_count,
+            node.within_hierarchy_directed_record_count
+                + node.within_hierarchy_undirected_record_count,
+        )
     };
     format!(
-        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} external records in / {} out / {} undirected · {} proxy entities{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} · {} · {} ties folded by screen compression / {} endpoint pairs / {} records ({} directed, {} undirected) · {} ties already within hierarchy groups / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · boundary activity: {} directed records in / {} out / {} undirected · {} proxy entities{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} · {} · {} screen-folded interaction groups / {} distinct endpoint pairs / {} records ({} directed, {} undirected) · {} hierarchy-internal interaction groups / {} distinct endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
         node.communities.len(),
         node.entity_count,
         node.distinct_neighbor_node_count,
@@ -71457,7 +71467,7 @@ mod tests {
         );
         assert!(
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
-                .contains("4 external records in / 3 out / 0 undirected")
+                .contains("boundary activity: 4 directed records in / 3 out / 0 undirected")
         );
         assert!(
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
@@ -71465,7 +71475,20 @@ mod tests {
         );
         assert!(
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
-                .contains("screen-compressed from 2 connected quotient vertices")
+                .contains("compression: 2 connected quotient vertices represented")
+        );
+        let compression_hover =
+            super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first]);
+        assert!(
+            compression_hover.contains(
+                "1 screen-folded interaction groups / 5 distinct endpoint pairs / 5 records"
+            ),
+            "{compression_hover}"
+        );
+        assert!(compression_hover.contains("hierarchy-internal ties=0 endpoint pairs / 0 records"));
+        assert!(
+            compression_hover
+                .contains("positive directed modularity gain with non-worsening conductance")
         );
 
         let focus = HashSet::from([0, 1]);
