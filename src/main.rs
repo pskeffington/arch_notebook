@@ -44065,7 +44065,7 @@ fn dense_community_graph_overview_with_focus_render_data(
             {
                 continue;
             }
-            let (pair, forward, reverse) = if first < second {
+            let (pair, mut forward, mut reverse) = if first < second {
                 (
                     (*first, *second),
                     interaction.distinct_first_to_second_arc_count,
@@ -44078,6 +44078,14 @@ fn dense_community_graph_overview_with_focus_render_data(
                     interaction.distinct_first_to_second_arc_count,
                 )
             };
+            if forward.saturating_add(reverse) == 0 {
+                // Legacy and hand-built snapshots may preserve unordered
+                // pair totals without directional arc totals. Match the
+                // conservative reciprocal fallback used by directed core
+                // analysis instead of dropping these quotient ties.
+                forward = interaction.distinct_endpoint_pair_count;
+                reverse = interaction.distinct_endpoint_pair_count;
+            }
             let weights = aggregate.entry(pair).or_default();
             weights.0 = weights.0.saturating_add(forward);
             weights.1 = weights.1.saturating_add(reverse);
@@ -74903,6 +74911,11 @@ mod tests {
             0
         );
         assert_eq!(overview.edges.len(), 1);
+        assert!(overview.nodes.iter().all(|node| {
+            node.quotient_strong_component_count == 1
+                && super::dense_community_graph_node_hover_text(node)
+                    .contains("one directed SCC at this level represented")
+        }));
     }
 
     #[test]
