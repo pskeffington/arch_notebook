@@ -73134,12 +73134,12 @@ mod tests {
                 interactions.push(super::CommunityInteraction {
                     first_community,
                     second_community,
-                    relationship_record_count: 2,
+                    relationship_record_count: 1,
                     first_to_second_record_count: 1,
-                    second_to_first_record_count: 1,
+                    second_to_first_record_count: 0,
                     distinct_endpoint_pair_count: 1,
                     distinct_first_to_second_arc_count: 1,
-                    distinct_second_to_first_arc_count: 1,
+                    distinct_second_to_first_arc_count: 0,
                     ..Default::default()
                 });
             }
@@ -73208,16 +73208,18 @@ mod tests {
             .overview;
         assert_eq!(overview.edges.len(), 45);
         assert!(overview.aggregate_edges_complete);
-        let backbone_edges = super::dense_community_graph_overview_edge_indices(
-            overview.nodes.len(),
-            &overview.edges,
-        );
+        let (backbone_edges, uses_dag_reduction) =
+            super::dense_community_graph_overview_edge_selection(
+                overview.nodes.len(),
+                &overview.edges,
+            );
         let full_edge_count = overview.edges.len();
-        assert_eq!(backbone_edges.len(), 9, "K10 backbone is a spanning tree");
+        assert!(uses_dag_reduction);
+        assert_eq!(backbone_edges.len(), 9, "complete DAG reduces to a chain");
         let texts = collect_headless_texts(&shapes);
         assert!(texts.iter().any(|text| text == "Show all ties"));
         assert!(texts.iter().any(|text| {
-            text.starts_with("UNDIRECTED MAXIMUM SPANNING FOREST")
+            text.starts_with("DIRECTED DAG TRANSITIVE REDUCTION")
                 && text.contains("9 / 45 aggregate ties shown")
         }));
         fn count_lines(shape: &egui::epaint::Shape, color: egui::Color32) -> usize {
