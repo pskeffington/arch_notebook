@@ -1,0 +1,29 @@
+# Current-source 100k/1m quotient paint recheck — 2026-12-16
+
+**Task / owner:** Verify large quotient compression and paint evidence after the graph-theory updates / Codex
+**Baseline:** `108ba33ca0a8dddda1d597c01f78de9807b94950`
+**Scope:** Correct the opt-in 100k-entity / 1m-link quotient stress harness so its warm-frame edge checks use the current graph after it swaps to the 10k-community ring fixture.
+
+## Finding and correction
+
+The prior stress test replaced the interaction list and cleared the topology overview cache, then sampled only a fixed 20 frames. The replacement graph is prepared asynchronously. The test could therefore inspect an empty cache while its diagnostic still printed the original graph's `GRAPH LOD` label; a permissive assertion passed through a nonzero displayed-interaction count. The zero endpoint match did not mean the renderer omitted all edges.
+
+The test now waits for the replacement graph's 10k-community overview cache and completed `GRAPH LOD` frame before warm sampling. It derives selected edges and expected endpoints from that current cache. It requires a nonempty selected edge set, at least one rendered line shape per selected edge, and reports exact center-matched edge segments separately. The independent first-frame check still verifies all 111 selected backbone edges and all 183 detail ties are painted.
+
+## Verification
+
+| Command / check | Result |
+|---|---|
+| `cargo fmt --all` | **PASS**, exit 0 |
+| `git diff --check` | **PASS**, exit 0 |
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` | **PASS**, exit 0; 1 test passed, 0 failed, 323 filtered |
+
+The run used generated data: 100,000 entities, 1,000,000 source links, and 10,000 injected quotient communities. Its initial production canvas compressed to 112 screen nodes, selected 111 of 183 aggregate ties for the backbone, painted all 111 selected ties, and painted all 183 on the all-ties view. After replacing the graph with a 10k-community cycle, screen folding conserved all **100,000 distinct endpoint pairs** and **50,005,000 records**: 99,970 pairs / 49,989,999 records were folded into screen nodes and 30 pairs / 15,001 records remained on visible edges. All 10,000 certified cut-member indicators remained accounted for (9,997 folded, 3 visible).
+
+The current warmed stress frame reported **113 selected quotient edges**, **113 center-matched edge segments**, and **208 total line segments**. Maximum preparation frame was **5.749 ms**; maximum warmed update plus tessellation was **1.264 ms**, below the 16.667 ms optimized target. These are generated headless CPU measurements; they do not validate native GPU presentation or the Clinton corpus.
+
+## Status
+
+**PASS** for current-cache synchronization, compressed edge selection, frame line-shape count, center-matched topology edges, aggregate/detail painting, conservation of folded pair/record/cut counts, and the optimized frame budget. **OPEN** for native visual inspection, imported Clinton corpus QA, and GPU presentation.
+
+**Changed paths:** `src/main.rs`, `README.md`, this report.

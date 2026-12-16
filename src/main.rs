@@ -70274,16 +70274,6 @@ mod tests {
             .parse()
             .expect("rendered node count is numeric");
         assert!(rendered_node_count < COMMUNITY_COUNT);
-        let displayed_interaction_count: usize = ["external aggregate edges", "internal ties"]
-            .into_iter()
-            .filter_map(|label| {
-                graph_lod
-                    .split(label)
-                    .next()
-                    .and_then(|prefix| prefix.rsplit(" · ").next())
-                    .and_then(|value| value.trim().parse::<usize>().ok())
-            })
-            .sum();
         let (
             dense_page_edge_count,
             dense_backbone_edge_count,
@@ -70360,6 +70350,13 @@ mod tests {
                     .iter()
                     .map(|shape| count_quotient_edges(shape, expected_segments))
                     .sum(),
+                _ => 0,
+            }
+        }
+        fn count_line_segments(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::LineSegment { .. } => 1,
+                egui::Shape::Vec(shapes) => shapes.iter().map(count_line_segments).sum(),
                 _ => 0,
             }
         }
@@ -70493,11 +70490,48 @@ mod tests {
             compressed.edges.len(),
         );
 
+        let topology_ready_deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let mut final_warmed_texts;
+        loop {
+            time += 1.0 / 60.0;
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            let texts = collect_headless_texts(&shapes);
+            let current_overview_ready =
+                app.topology_graph_overview_cache
+                    .as_ref()
+                    .is_some_and(|cache| {
+                        cache.overview.topology_community_count == COMMUNITY_COUNT
+                            && !cache.overview.edges.is_empty()
+                    });
+            if current_overview_ready
+                && texts.iter().any(|text| text.starts_with("GRAPH LOD ·"))
+                && !texts
+                    .iter()
+                    .any(|text| text.contains("PREPARING TOPOLOGY QUOTIENT"))
+            {
+                final_warmed_texts = texts;
+                break;
+            }
+            assert!(
+                Instant::now() < topology_ready_deadline,
+                "updated 10k-community quotient overview completes before warmed-frame sampling"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
         let mut max_warmed_frame_ns = 0u128;
         let mut max_warmed_dense_overview_ns = 0u128;
         let mut max_warmed_phases = super::AppUpdatePhaseSample::default();
-        let mut final_warmed_texts = Vec::new();
         let mut quotient_edge_shapes = 0usize;
+        let mut rendered_line_segments = 0usize;
+        let mut selected_quotient_edge_count = 0usize;
         for _ in 0..20 {
             time += 1.0 / 60.0;
             super::clear_app_update_phase_sample();
@@ -70540,6 +70574,11 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+            selected_quotient_edge_count = visible_segments.len();
+            rendered_line_segments = shapes
+                .iter()
+                .map(|clipped| count_line_segments(&clipped.shape))
+                .sum();
             quotient_edge_shapes = shapes
                 .iter()
                 .map(|clipped| count_quotient_edges(&clipped.shape, &visible_segments))
@@ -70554,12 +70593,16 @@ mod tests {
         )
         .count();
         assert!(
-            quotient_edge_shapes > 0 || displayed_interaction_count > 0,
-            "quotient ties remain represented after graph coarsening: {graph_lod}; configured communities={COMMUNITY_COUNT}, visible source ties={visible_source_ties}, painted post-ring edge segments={quotient_edge_shapes}",
+            selected_quotient_edge_count > 0,
+            "the compressed graph retains selected topology edges: {graph_lod}; configured communities={COMMUNITY_COUNT}, visible source ties={visible_source_ties}",
+        );
+        assert!(
+            rendered_line_segments >= selected_quotient_edge_count,
+            "the rendered frame contains at least one line per selected quotient edge: selected={selected_quotient_edge_count}, rendered_line_segments={rendered_line_segments}, graph_lod={graph_lod}",
         );
         assert!(
             quotient_edge_shapes <= super::DENSE_CHART_COMMUNITY_EDGE_LIMIT * 3,
-            "edge/arrow shapes remain bounded, observed {quotient_edge_shapes}"
+            "center-matched quotient edge shapes remain bounded, observed {quotient_edge_shapes}"
         );
         assert_eq!(
             visible_source_ties,
@@ -70592,7 +70635,7 @@ mod tests {
             );
         }
         eprintln!(
-            "DENSE_QUOTIENT_100K entities={ENTITY_COUNT} links=1000000 communities={COMMUNITY_COUNT} visible_nodes={rendered_node_count} source_ties_on_page={visible_source_ties} post_ring_painted_edge_segments={quotient_edge_shapes} max_prepare_frame_ms={:.3} prepare_dense_overview_ms={:.3} max_warmed_frame_ms={:.3} warmed_dense_overview_ms={:.3}",
+            "DENSE_QUOTIENT_100K entities={ENTITY_COUNT} links=1000000 communities={COMMUNITY_COUNT} visible_nodes={rendered_node_count} source_ties_on_page={visible_source_ties} selected_quotient_edges={selected_quotient_edge_count} rendered_line_segments={rendered_line_segments} center_matched_edge_segments={quotient_edge_shapes} max_prepare_frame_ms={:.3} prepare_dense_overview_ms={:.3} max_warmed_frame_ms={:.3} warmed_dense_overview_ms={:.3}",
             max_prepare_frame_ns as f64 / 1_000_000.0,
             max_prepare_dense_overview_ns as f64 / 1_000_000.0,
             max_warmed_frame_ns as f64 / 1_000_000.0,
