@@ -1029,6 +1029,10 @@ struct CommunityAnalysis {
     /// Quotient bridge edges by hierarchy level. These graph cuts remain
     /// visible when screen-space coarsening merges other connected vertices.
     hierarchy_bridges: Vec<HashSet<(usize, usize)>>,
+    /// Exact detected two-edge-cut members when the bounded pair scan ran.
+    /// At least one edge in each reported pair is a low-relative-strength
+    /// candidate; larger graphs retain the existing bridge/strength signals.
+    hierarchy_two_edge_cut_edges: Vec<HashSet<(usize, usize)>>,
     /// Quotient articulation vertices by hierarchy level. Removing one
     /// disconnects its component, so screen-space coarsening keeps it explicit.
     hierarchy_articulation_vertices: Vec<HashSet<usize>>,
@@ -1284,6 +1288,8 @@ struct HierarchyInteractionSummary {
     source_interaction_count: usize,
     /// Distinct-pair weight is below the mean incident tie weight at both ends.
     is_low_relative_strength: bool,
+    /// This quotient edge is one member of a detected two-edge cut pair.
+    is_two_edge_cut: bool,
 }
 
 fn build_hierarchy_interactions(
@@ -1376,6 +1382,16 @@ fn build_hierarchy_interactions(
             summary.is_low_relative_strength =
                 weight * first_ties < first_average && weight * second_ties < second_average;
         }
+        let weak_candidates: Vec<_> = level_summaries
+            .iter()
+            .filter(|summary| summary.is_low_relative_strength)
+            .map(|summary| (summary.first_community, summary.second_community))
+            .collect();
+        let two_edge_cut_edges = quotient_graph_two_edge_cut_edges(&neighbors, &weak_candidates);
+        for summary in &mut level_summaries {
+            summary.is_two_edge_cut =
+                two_edge_cut_edges.contains(&(summary.first_community, summary.second_community));
+        }
         for adjacent in &mut neighbors {
             adjacent.sort_unstable();
         }
@@ -1410,6 +1426,7 @@ fn prioritize_hierarchy_bridge_interactions(
     base_community_count: usize,
 ) {
     let mut bridge_interactions = HashSet::new();
+    let mut two_edge_cut_interactions = HashSet::new();
     let mut low_strength_interactions = HashSet::new();
     for (level_index, level_groups) in hierarchy_levels.iter().enumerate() {
         let bridges = hierarchy_bridges.get(level_index);
@@ -1420,6 +1437,15 @@ fn prioritize_hierarchy_bridge_interactions(
             .filter(|summary| {
                 summary.first_community != summary.second_community
                     && summary.is_low_relative_strength
+            })
+            .map(|summary| (summary.first_community, summary.second_community))
+            .collect();
+        let two_edge_cut_edges: HashSet<_> = hierarchy_interactions
+            .get(level_index)
+            .into_iter()
+            .flatten()
+            .filter(|summary| {
+                summary.first_community != summary.second_community && summary.is_two_edge_cut
             })
             .map(|summary| (summary.first_community, summary.second_community))
             .collect();
@@ -1457,6 +1483,9 @@ fn prioritize_hierarchy_bridge_interactions(
             if low_strength_edges.contains(&level_edge) {
                 low_strength_interactions.insert(base_edge);
             }
+            if two_edge_cut_edges.contains(&level_edge) {
+                two_edge_cut_interactions.insert(base_edge);
+            }
         }
     }
     interactions.sort_by(|first, second| {
@@ -1473,6 +1502,11 @@ fn prioritize_hierarchy_bridge_interactions(
         bridge_interactions
             .contains(&second_edge)
             .cmp(&bridge_interactions.contains(&first_edge))
+            .then_with(|| {
+                two_edge_cut_interactions
+                    .contains(&second_edge)
+                    .cmp(&two_edge_cut_interactions.contains(&first_edge))
+            })
             .then_with(|| {
                 low_strength_interactions
                     .contains(&second_edge)
@@ -22773,6 +22807,16 @@ fn detected_community_analysis_snapshot(
         .iter()
         .map(|neighbors| quotient_graph_bridges(neighbors))
         .collect();
+    let hierarchy_two_edge_cut_edges: Vec<HashSet<(usize, usize)>> = hierarchy_interactions
+        .iter()
+        .map(|summaries| {
+            summaries
+                .iter()
+                .filter(|summary| summary.is_two_edge_cut)
+                .map(|summary| (summary.first_community, summary.second_community))
+                .collect()
+        })
+        .collect();
     let hierarchy_articulation_vertices: Vec<HashSet<usize>> = hierarchy_neighbors
         .iter()
         .map(|neighbors| quotient_graph_articulation_vertices(neighbors))
@@ -22807,6 +22851,7 @@ fn detected_community_analysis_snapshot(
         hierarchy_core_numbers,
         hierarchy_proxy_representative_ranks,
         hierarchy_bridges,
+        hierarchy_two_edge_cut_edges,
         hierarchy_articulation_vertices,
         community_by_entity,
         interactions,
@@ -23057,6 +23102,57 @@ fn quotient_graph_bridges(neighbors: &[Vec<usize>]) -> HashSet<(usize, usize)> {
         }
     }
     bridges
+}
+
+/// Detect two-edge-cut members by removing each low-strength candidate edge
+/// in turn and recomputing bridges. Any newly bridged edge is its exact cut
+/// partner. The bounded O(C·(V+E)) scan avoids expensive candidate-pair work
+/// on large quotients; bridge and low-strength checks remain active there.
+fn quotient_graph_two_edge_cut_edges(
+    neighbors: &[Vec<usize>],
+    candidate_edges: &[(usize, usize)],
+) -> HashSet<(usize, usize)> {
+    const MAX_NODES: usize = 2_048;
+    const MAX_EDGES: usize = 10_000;
+    const MAX_CANDIDATES: usize = 512;
+
+    let edge_count = neighbors.iter().map(Vec::len).sum::<usize>() / 2;
+    if neighbors.len() > MAX_NODES
+        || edge_count > MAX_EDGES
+        || candidate_edges.len() > MAX_CANDIDATES
+    {
+        return HashSet::new();
+    }
+    let mut candidates: Vec<_> = candidate_edges
+        .iter()
+        .filter_map(|&(first, second)| {
+            (first < neighbors.len()
+                && second < neighbors.len()
+                && first != second
+                && neighbors[first].contains(&second)
+                && neighbors[second].contains(&first))
+            .then_some((first.min(second), first.max(second)))
+        })
+        .collect();
+    candidates.sort_unstable();
+    candidates.dedup();
+    let original_bridges = quotient_graph_bridges(neighbors);
+    let mut cut_edges = HashSet::new();
+    for candidate in candidates {
+        if original_bridges.contains(&candidate) {
+            continue;
+        }
+        let mut without_candidate = neighbors.to_vec();
+        without_candidate[candidate.0].retain(|&neighbor| neighbor != candidate.1);
+        without_candidate[candidate.1].retain(|&neighbor| neighbor != candidate.0);
+        for partner in quotient_graph_bridges(&without_candidate) {
+            if !original_bridges.contains(&partner) {
+                cut_edges.insert(candidate);
+                cut_edges.insert(partner);
+            }
+        }
+    }
+    cut_edges
 }
 
 /// Find articulation vertices in a simple undirected graph with an iterative
@@ -34337,7 +34433,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain · hover conductance = boundary / smaller-side volume · hover also shows undirected k-core and directed in-core/out-core · amber bridge = edge removal disconnects this level · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies".to_owned()
+                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain · hover conductance = boundary / smaller-side volume · hover also shows undirected k-core and directed in-core/out-core · amber bridge = edge removal disconnects this level · violet tie = detected 2-edge cut pair member · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -41840,6 +41936,7 @@ struct DenseEntityOverview {
 
 const DENSE_COMMUNITY_GRAPH_CELL_SIZE: f32 = 40.0;
 const DENSE_COMMUNITY_BRIDGE_COLOR: egui::Color32 = egui::Color32::from_rgb(245, 190, 92);
+const DENSE_COMMUNITY_TWO_EDGE_CUT_COLOR: egui::Color32 = egui::Color32::from_rgb(190, 145, 245);
 const DENSE_COMMUNITY_ARTICULATION_COLOR: egui::Color32 = egui::Color32::from_rgb(106, 218, 188);
 const DENSE_COMMUNITY_LOW_STRENGTH_COLOR: egui::Color32 = egui::Color32::from_rgb(231, 130, 169);
 
@@ -41900,6 +41997,7 @@ struct DenseCommunityGraphEdge {
     source_interaction_count: usize,
     low_relative_strength_interaction_count: usize,
     is_quotient_bridge: bool,
+    is_quotient_two_edge_cut: bool,
 }
 
 fn dense_community_graph_edge_stroke(edge: &DenseCommunityGraphEdge) -> egui::Stroke {
@@ -41911,6 +42009,8 @@ fn dense_community_graph_edge_stroke(edge: &DenseCommunityGraphEdge) -> egui::St
     let alpha = (95.0 + distinct_pairs.log2() * 18.0).clamp(95.0, 210.0) as u8;
     let color = if edge.is_quotient_bridge {
         DENSE_COMMUNITY_BRIDGE_COLOR
+    } else if edge.is_quotient_two_edge_cut {
+        DENSE_COMMUNITY_TWO_EDGE_CUT_COLOR
     } else if edge.low_relative_strength_interaction_count > 0 {
         DENSE_COMMUNITY_LOW_STRENGTH_COLOR
     } else {
@@ -41948,11 +42048,17 @@ fn dense_community_graph_edge_hover_text(
     } else {
         String::new()
     };
+    let two_edge_cut_note = if edge.is_quotient_two_edge_cut {
+        " · DETECTED 2-EDGE QUOTIENT CUT PAIR MEMBER"
+    } else {
+        ""
+    };
     format!(
-        "Graph node {} ↔ {}{}{} · {} source community-pair ties · {} relationship records · {} distinct entity pairs across these ties · {} forward / {} reverse / {} undirected. A quotient bridge is one edge whose removal disconnects this hierarchy-level component. Low relative strength means the edge's distinct-pair weight is below the mean incident tie weight at both ends; this is a screening signal, not a certified graph cut. Exact records are available in Analysis.",
+        "Graph node {} ↔ {}{}{}{} · {} source community-pair ties · {} relationship records · {} distinct entity pairs across these ties · {} forward / {} reverse / {} undirected. A quotient bridge is one edge whose removal disconnects this hierarchy-level component. A detected 2-edge quotient cut is a pair whose joint removal disconnects the quotient component; the bounded scan requires at least one low-relative-strength candidate. Low relative strength alone is a screening signal, not a certified graph cut. Exact records are available in Analysis.",
         first_node + 1,
         second_node + 1,
         bridge_note,
+        two_edge_cut_note,
         low_strength_note,
         edge.source_interaction_count,
         edge.relationship_record_count,
@@ -42184,6 +42290,7 @@ fn dense_community_graph_add_edge_summary(
     second_node: usize,
     summary: HierarchyInteractionSummary,
     is_quotient_bridge: bool,
+    is_quotient_two_edge_cut: bool,
 ) {
     if first_node == second_node {
         let node = &mut overview.nodes[first_node];
@@ -42228,6 +42335,7 @@ fn dense_community_graph_add_edge_summary(
         edge.low_relative_strength_interaction_count += summary.source_interaction_count;
     }
     edge.is_quotient_bridge |= is_quotient_bridge;
+    edge.is_quotient_two_edge_cut |= is_quotient_two_edge_cut;
 }
 
 #[derive(Debug, Default)]
@@ -42235,6 +42343,7 @@ struct DenseTopologyFocusRenderData {
     communities: HashSet<usize>,
     hierarchy_vertices_by_level: Vec<Vec<usize>>,
     focus_hierarchy_bridges_by_level: Vec<HashSet<(usize, usize)>>,
+    focus_hierarchy_two_edge_cut_flags_by_level: Vec<Vec<bool>>,
     focus_hierarchy_articulation_vertices_by_level: Vec<HashSet<usize>>,
     focus_hierarchy_core_numbers_by_level: Vec<Vec<usize>>,
     focus_hierarchy_in_core_numbers_by_level: Vec<Vec<usize>>,
@@ -42276,6 +42385,8 @@ fn dense_topology_focus_render_data(
     };
     let mut focus_hierarchy_bridges_by_level =
         Vec::with_capacity(hierarchy_vertices_by_level.len());
+    let mut focus_hierarchy_two_edge_cut_flags_by_level =
+        Vec::with_capacity(hierarchy_vertices_by_level.len());
     let mut focus_hierarchy_articulation_vertices_by_level =
         Vec::with_capacity(hierarchy_vertices_by_level.len());
     let mut focus_hierarchy_core_numbers_by_level =
@@ -42293,6 +42404,18 @@ fn dense_topology_focus_render_data(
                     .hierarchy_bridges
                     .get(level)
                     .cloned()
+                    .unwrap_or_default(),
+            );
+            focus_hierarchy_two_edge_cut_flags_by_level.push(
+                analysis
+                    .hierarchy_interactions
+                    .get(level)
+                    .map(|summaries| {
+                        summaries
+                            .iter()
+                            .map(|summary| summary.is_two_edge_cut)
+                            .collect()
+                    })
                     .unwrap_or_default(),
             );
             focus_hierarchy_articulation_vertices_by_level.push(
@@ -42474,7 +42597,53 @@ fn dense_topology_focus_render_data(
                     && weight * (incident_tie_count[second] as u128) < incident_strength[second];
             }
         }
+        let focus_cut_candidates: Vec<_> = analysis
+            .hierarchy_interactions
+            .get(level)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(index, summary)| {
+                if !focus_low_relative_strength
+                    .get(index)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    return None;
+                }
+                let first = local_index_by_global
+                    .get(summary.first_community)
+                    .copied()?;
+                let second = local_index_by_global
+                    .get(summary.second_community)
+                    .copied()?;
+                (first != usize::MAX && second != usize::MAX).then_some((first, second))
+            })
+            .collect();
+        let focus_cut_edges =
+            quotient_graph_two_edge_cut_edges(&focused_neighbors, &focus_cut_candidates);
+        let focus_cut_flags = analysis
+            .hierarchy_interactions
+            .get(level)
+            .map(|summaries| {
+                summaries
+                    .iter()
+                    .map(|summary| {
+                        let (Some(first), Some(second)) = (
+                            local_index_by_global.get(summary.first_community).copied(),
+                            local_index_by_global.get(summary.second_community).copied(),
+                        ) else {
+                            return false;
+                        };
+                        first != usize::MAX
+                            && second != usize::MAX
+                            && focus_cut_edges.contains(&(first.min(second), first.max(second)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         focus_hierarchy_bridges_by_level.push(focus_bridges);
+        focus_hierarchy_two_edge_cut_flags_by_level.push(focus_cut_flags);
         focus_hierarchy_articulation_vertices_by_level.push(focus_articulation_vertices);
         focus_hierarchy_core_numbers_by_level.push(focus_core_numbers);
         focus_hierarchy_in_core_numbers_by_level.push(focus_in_core);
@@ -42485,6 +42654,7 @@ fn dense_topology_focus_render_data(
         communities,
         hierarchy_vertices_by_level,
         focus_hierarchy_bridges_by_level,
+        focus_hierarchy_two_edge_cut_flags_by_level,
         focus_hierarchy_articulation_vertices_by_level,
         focus_hierarchy_core_numbers_by_level,
         focus_hierarchy_in_core_numbers_by_level,
@@ -43183,6 +43353,10 @@ fn dense_community_graph_overview_with_focus_render_data(
     let quotient_bridges = focused_metrics
         .and_then(|data| data.focus_hierarchy_bridges_by_level.get(hierarchy_level))
         .or_else(|| analysis.hierarchy_bridges.get(hierarchy_level));
+    let quotient_two_edge_cut_flags = focused_metrics.and_then(|data| {
+        data.focus_hierarchy_two_edge_cut_flags_by_level
+            .get(hierarchy_level)
+    });
     let quotient_articulation_vertices = focused_metrics
         .and_then(|data| {
             data.focus_hierarchy_articulation_vertices_by_level
@@ -43535,6 +43709,7 @@ fn dense_community_graph_overview_with_focus_render_data(
             data.focus_hierarchy_low_relative_strength_by_level
                 .get(hierarchy_level)
         });
+        let focus_two_edge_cut = quotient_two_edge_cut_flags;
         for (summary_index, summary) in summaries.iter().enumerate() {
             let first = summary.first_community;
             let second = summary.second_community;
@@ -43559,12 +43734,16 @@ fn dense_community_graph_overview_with_focus_render_data(
                 .unwrap_or(summary.is_low_relative_strength);
             let is_quotient_bridge =
                 quotient_bridges.is_some_and(|bridges| bridges.contains(&edge));
+            let is_two_edge_cut = focus_two_edge_cut
+                .and_then(|flags| flags.get(summary_index))
+                .copied()
+                .unwrap_or(summary.is_two_edge_cut);
             quotient_edges.push((
                 first,
                 second,
                 forward,
                 reverse,
-                is_low_strength || is_quotient_bridge,
+                is_low_strength || is_quotient_bridge || is_two_edge_cut,
             ));
         }
     } else if let Some(neighbors) = analysis.hierarchy_neighbors.get(hierarchy_level) {
@@ -43582,7 +43761,11 @@ fn dense_community_graph_overview_with_focus_render_data(
                     second,
                     1,
                     1,
-                    quotient_bridges.is_some_and(|bridges| bridges.contains(&edge)),
+                    quotient_bridges.is_some_and(|bridges| bridges.contains(&edge))
+                        || analysis
+                            .hierarchy_two_edge_cut_edges
+                            .get(hierarchy_level)
+                            .is_some_and(|cuts| cuts.contains(&edge)),
                 ));
             }
         }
@@ -43906,6 +44089,10 @@ fn dense_community_graph_overview_with_focus_render_data(
                     summary.is_low_relative_strength =
                         focus_flags.get(summary_index).copied().unwrap_or(false);
                 }
+                if let Some(focus_flags) = quotient_two_edge_cut_flags {
+                    summary.is_two_edge_cut =
+                        focus_flags.get(summary_index).copied().unwrap_or(false);
+                }
                 let Some(Some(second_node)) =
                     hierarchy_vertex_to_node.get(summary.second_community)
                 else {
@@ -43926,6 +44113,7 @@ fn dense_community_graph_overview_with_focus_render_data(
                 let bridge = quotient_bridges.is_some_and(|bridges| {
                     bridges.contains(&(summary.first_community, summary.second_community))
                 });
+                let is_two_edge_cut = summary.is_two_edge_cut;
                 dense_community_graph_add_edge_summary(
                     &mut overview,
                     &mut edges,
@@ -43933,6 +44121,7 @@ fn dense_community_graph_overview_with_focus_render_data(
                     *second_node,
                     summary,
                     bridge,
+                    is_two_edge_cut,
                 );
             }
         }
@@ -44017,6 +44206,27 @@ fn dense_community_graph_overview_with_focus_render_data(
                         .and_then(|flags| flags.get(index).copied())
                         .unwrap_or(summary.is_low_relative_strength)
                 });
+            let is_two_edge_cut = analysis
+                .hierarchy_interactions
+                .get(hierarchy_level)
+                .and_then(|summaries| {
+                    let index = summaries.partition_point(|summary| {
+                        (summary.first_community, summary.second_community)
+                            < (first_community, second_community)
+                    });
+                    summaries
+                        .get(index)
+                        .filter(|summary| {
+                            summary.first_community == first_community
+                                && summary.second_community == second_community
+                        })
+                        .map(|summary| {
+                            quotient_two_edge_cut_flags
+                                .and_then(|flags| flags.get(index).copied())
+                                .unwrap_or(summary.is_two_edge_cut)
+                        })
+                })
+                .unwrap_or(false);
             let summary = HierarchyInteractionSummary {
                 first_community,
                 second_community,
@@ -44029,6 +44239,7 @@ fn dense_community_graph_overview_with_focus_render_data(
                 distinct_second_to_first_arc_count: interaction.distinct_second_to_first_arc_count,
                 source_interaction_count: 1,
                 is_low_relative_strength,
+                is_two_edge_cut,
             };
             let bridge = quotient_bridges
                 .is_some_and(|bridges| bridges.contains(&(first_community, second_community)));
@@ -44045,6 +44256,7 @@ fn dense_community_graph_overview_with_focus_render_data(
                 *second_node,
                 summary,
                 bridge,
+                is_two_edge_cut,
             );
         }
     }
@@ -73110,8 +73322,13 @@ mod tests {
         assert_eq!(weak_edges.len(), 2);
         assert!(weak_edges.iter().all(|edge| {
             edge.low_relative_strength_interaction_count == 1
-                && super::dense_community_graph_edge_stroke(edge).color
-                    == super::DENSE_COMMUNITY_LOW_STRENGTH_COLOR
+                && if edge.is_quotient_two_edge_cut {
+                    super::dense_community_graph_edge_stroke(edge).color
+                        == super::DENSE_COMMUNITY_TWO_EDGE_CUT_COLOR
+                } else {
+                    super::dense_community_graph_edge_stroke(edge).color
+                        == super::DENSE_COMMUNITY_LOW_STRENGTH_COLOR
+                }
                 && super::dense_community_graph_edge_hover_text(
                     edge,
                     edge.first_node,
@@ -73178,6 +73395,14 @@ mod tests {
             super::quotient_graph_bridges(&hierarchy_neighbors[0]).is_empty(),
             "each two-tie boundary is a cut set, but neither tie is individually a bridge"
         );
+        let expected_cut_ties = (MODULE_COUNT - 1) * 2;
+        assert_eq!(
+            hierarchy_interactions[0]
+                .iter()
+                .filter(|summary| summary.is_two_edge_cut)
+                .count(),
+            expected_cut_ties
+        );
         super::prioritize_hierarchy_bridge_interactions(
             &mut interactions,
             &hierarchy_levels,
@@ -73226,7 +73451,6 @@ mod tests {
             }),
             "screen coarsening must not combine communities across a low-strength cut tie"
         );
-        let expected_cut_ties = (MODULE_COUNT - 1) * 2;
         assert_eq!(
             overview
                 .edges
@@ -73237,6 +73461,12 @@ mod tests {
             "the first detail page prioritizes weak multi-edge-cut ties"
         );
         assert!(overview.edges.iter().all(|edge| !edge.is_quotient_bridge));
+        assert!(
+            overview
+                .edges
+                .iter()
+                .all(|edge| edge.is_quotient_two_edge_cut)
+        );
         assert!(!overview.aggregate_edges_complete);
 
         let mut paged_cut_ties = 0;
@@ -73283,6 +73513,36 @@ mod tests {
         assert_eq!(
             paged_cut_ties, expected_cut_ties,
             "all pages expose all 498 low-strength ties"
+        );
+    }
+
+    #[test]
+    fn quotient_two_edge_cut_scan_requires_low_strength_candidate_and_respects_bounds() {
+        let mut neighbors = vec![Vec::new(); 8];
+        let mut add_edge = |first: usize, second: usize| {
+            neighbors[first].push(second);
+            neighbors[second].push(first);
+        };
+        for offset in [0, 4] {
+            for first in 0..4 {
+                for second in first + 1..4 {
+                    add_edge(offset + first, offset + second);
+                }
+            }
+        }
+        add_edge(1, 4);
+        add_edge(2, 5);
+        drop(add_edge);
+
+        assert!(super::quotient_graph_bridges(&neighbors).is_empty());
+        assert_eq!(
+            super::quotient_graph_two_edge_cut_edges(&neighbors, &[(1, 4)]),
+            HashSet::from([(1, 4), (2, 5)])
+        );
+        assert!(super::quotient_graph_two_edge_cut_edges(&neighbors, &[]).is_empty());
+        let too_many_candidates: Vec<_> = (0..513).map(|_| (1, 4)).collect();
+        assert!(
+            super::quotient_graph_two_edge_cut_edges(&neighbors, &too_many_candidates).is_empty()
         );
     }
 
