@@ -42217,13 +42217,11 @@ fn dense_community_graph_edge_stroke(edge: &DenseCommunityGraphEdge) -> egui::St
     egui::Stroke::new(weight, color)
 }
 
-/// Return the edges used for a dense overview. When aggregate ties exceed 1.5
-/// per node on average, show the maximum spanning forest plus every certified
-/// two-edge-cut tie. The full edge list remains available to the tie pager.
-/// This is an undirected connectivity backbone over the directed display
-/// edges. Distinct endpoint-pair count is its weight; record multiplicity
-/// cannot make a repeated-message pair dominate. It does not preserve directed
-/// reachability, which remains available by switching to all ties.
+/// Return the selected dense-overview edge indices and whether they came from
+/// an exact DAG transitive reduction. Dense acyclic views preserve directed
+/// reachability; cyclic or oversized views use an undirected maximum spanning
+/// forest weighted by distinct endpoint pairs, plus certified two-edge cuts.
+/// Full ties remain available in the detail view.
 fn dense_community_graph_overview_edge_indices(
     node_count: usize,
     edges: &[DenseCommunityGraphEdge],
@@ -72938,6 +72936,62 @@ mod tests {
     }
 
     #[test]
+    fn dag_transitive_reduction_matches_all_five_vertex_reachability_oracles() {
+        const NODE_COUNT: usize = 5;
+        let possible_arcs: Vec<_> = (0..NODE_COUNT)
+            .flat_map(|source| (source + 1..NODE_COUNT).map(move |target| (source, target)))
+            .collect();
+        let reachability = |edges: &[super::DenseCommunityGraphEdge], indices: &[usize]| {
+            (0..NODE_COUNT)
+                .map(|start| {
+                    let mut seen = [false; NODE_COUNT];
+                    let mut pending = vec![start];
+                    seen[start] = true;
+                    while let Some(source) = pending.pop() {
+                        for &index in indices {
+                            let edge = &edges[index];
+                            if edge.first_node == source
+                                && edge.first_to_second_record_count > 0
+                                && !seen[edge.second_node]
+                            {
+                                seen[edge.second_node] = true;
+                                pending.push(edge.second_node);
+                            }
+                        }
+                    }
+                    seen
+                })
+                .collect::<Vec<_>>()
+        };
+        for mask in 1_usize..(1 << possible_arcs.len()) {
+            let edges: Vec<_> = possible_arcs
+                .iter()
+                .enumerate()
+                .filter(|(bit, _)| mask & (1 << *bit) != 0)
+                .map(
+                    |(_, &(first_node, second_node))| super::DenseCommunityGraphEdge {
+                        first_node,
+                        second_node,
+                        relationship_record_count: 1,
+                        first_to_second_record_count: 1,
+                        distinct_endpoint_pair_count: 1,
+                        ..Default::default()
+                    },
+                )
+                .collect();
+            let reduction =
+                super::directed_dag_transitive_reduction_edge_indices(NODE_COUNT, &edges)
+                    .expect("every enumerated graph is a nonempty DAG");
+            let all_indices: Vec<_> = (0..edges.len()).collect();
+            assert_eq!(
+                reachability(&edges, &reduction),
+                reachability(&edges, &all_indices),
+                "transitive reduction changed reachability for five-node graph mask {mask:#x}"
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "opt-in transitive-reduction scale check for a 10k-node directed DAG"]
     fn dense_dag_transitive_reduction_scales_and_preserves_chain_reachability() {
         const NODE_COUNT: usize = 10_000;
@@ -72970,6 +73024,68 @@ mod tests {
             "DAG_TRANSITIVE_REDUCTION vertices={NODE_COUNT} input_arcs={} retained_arcs={} elapsed_ms={:.3}",
             edges.len(),
             reduction.len(),
+            started.elapsed().as_secs_f64() * 1_000.0,
+        );
+
+        const LAYER_WIDTH: usize = 100;
+        const LAYER_COUNT: usize = 4;
+        const LAYERED_NODE_COUNT: usize = LAYER_WIDTH * LAYER_COUNT;
+        let mut layered_edges = Vec::new();
+        for first_node in 0..LAYERED_NODE_COUNT {
+            for second_node in first_node + 1..LAYERED_NODE_COUNT {
+                if second_node / LAYER_WIDTH <= first_node / LAYER_WIDTH {
+                    continue;
+                }
+                layered_edges.push(super::DenseCommunityGraphEdge {
+                    first_node,
+                    second_node,
+                    relationship_record_count: 1,
+                    first_to_second_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                });
+            }
+        }
+        let started = std::time::Instant::now();
+        let layered_reduction = super::directed_dag_transitive_reduction_edge_indices(
+            LAYERED_NODE_COUNT,
+            &layered_edges,
+        )
+        .expect("layered graph is a DAG");
+        assert_eq!(layered_edges.len(), 60_000);
+        assert_eq!(layered_reduction.len(), 30_000);
+        let reachability = |indices: &[usize]| {
+            let mut outgoing = vec![Vec::new(); LAYERED_NODE_COUNT];
+            for &index in indices {
+                outgoing[layered_edges[index].first_node].push(layered_edges[index].second_node);
+            }
+            (0..LAYERED_NODE_COUNT)
+                .map(|start| {
+                    let mut seen = vec![false; LAYERED_NODE_COUNT];
+                    let mut pending = vec![start];
+                    seen[start] = true;
+                    while let Some(source) = pending.pop() {
+                        for &target in &outgoing[source] {
+                            if !seen[target] {
+                                seen[target] = true;
+                                pending.push(target);
+                            }
+                        }
+                    }
+                    seen
+                })
+                .collect::<Vec<_>>()
+        };
+        let full_edges: Vec<_> = (0..layered_edges.len()).collect();
+        assert_eq!(
+            reachability(&layered_reduction),
+            reachability(&full_edges),
+            "layered reduction keeps all cross-layer reachability"
+        );
+        println!(
+            "DAG_LAYERED_REDUCTION vertices={LAYERED_NODE_COUNT} input_arcs={} retained_arcs={} elapsed_ms={:.3}",
+            layered_edges.len(),
+            layered_reduction.len(),
             started.elapsed().as_secs_f64() * 1_000.0,
         );
     }
