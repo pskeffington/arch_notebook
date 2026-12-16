@@ -4248,6 +4248,7 @@ struct App {
     topology_navigator_graph_overview_cache: Option<DenseCommunityGraphOverviewCache>,
     topology_navigator_overview_deferred: bool,
     community_graph_edge_offset: usize,
+    show_all_topology_edges: bool,
     chart_topology_focus: Option<HashSet<usize>>,
     topology_focus_min_level: Option<usize>,
     topology_focus_render_data: Option<std::sync::Arc<DenseTopologyFocusRenderData>>,
@@ -5034,6 +5035,7 @@ impl Default for App {
             topology_navigator_graph_overview_cache: None,
             topology_navigator_overview_deferred: false,
             community_graph_edge_offset: 0,
+            show_all_topology_edges: false,
             chart_topology_focus: None,
             topology_focus_min_level: None,
             topology_focus_render_data: None,
@@ -10770,6 +10772,7 @@ impl App {
             topology_navigator_graph_overview_cache: None,
             topology_navigator_overview_deferred: false,
             community_graph_edge_offset: 0,
+            show_all_topology_edges: false,
             chart_topology_focus: None,
             topology_focus_min_level: None,
             topology_focus_render_data: None,
@@ -33919,6 +33922,10 @@ impl eframe::App for App {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new("TOPOLOGY COMPRESSION").small().strong().color(cyan));
                                 if let Some(analysis) = self.community_analysis.as_deref() {
+                                    let has_topology_interactions = analysis
+                                        .hierarchy_interactions
+                                        .iter()
+                                        .any(|level| !level.is_empty());
                                     ui.label(format!(
                                         "{} communities · {} cross-community links",
                                         analysis.groups.len(),
@@ -33987,6 +33994,18 @@ impl eframe::App for App {
                                         .clicked()
                                     {
                                         self.community_graph_edge_offset = page_end;
+                                    }
+                                    if has_topology_interactions
+                                        && ui
+                                            .small_button(if self.show_all_topology_edges {
+                                                "Show backbone"
+                                            } else {
+                                                "Show all ties"
+                                            })
+                                            .clicked()
+                                    {
+                                        self.show_all_topology_edges =
+                                            !self.show_all_topology_edges;
                                     }
                                 } else if self.community_analysis_worker.is_some() {
                                     ui.add_enabled(false, egui::Button::new("Building topology graph…"));
@@ -34531,6 +34550,16 @@ impl eframe::App for App {
                         } else {
                             std::sync::Arc::new(DenseCommunityGraphOverview::default())
                         };
+                        let overview_edge_indices = if topology_quotient_mode
+                            && !self.show_all_topology_edges
+                        {
+                            dense_community_graph_overview_edge_indices(
+                                community_graph_overview.nodes.len(),
+                                &community_graph_overview.edges,
+                            )
+                        } else {
+                            (0..community_graph_overview.edges.len()).collect()
+                        };
                         if topology_quotient_mode {
                             if topology_overview_pending {
                                 p.text(
@@ -34569,6 +34598,22 @@ impl eframe::App for App {
                                     egui::FontId::proportional(8.0),
                                     egui::Color32::from_rgb(145, 178, 190),
                                 );
+                                if community_graph_overview.aggregate_edges_complete
+                                    && overview_edge_indices.len()
+                                        < community_graph_overview.edges.len()
+                                {
+                                    p.text(
+                                        rect.left_top() + egui::vec2(16.0, 70.0),
+                                        egui::Align2::LEFT_TOP,
+                                        format!(
+                                            "UNDIRECTED MAXIMUM SPANNING FOREST + CERTIFIED 2-EDGE CUTS · {} / {} ties shown · remaining ties stay in the detail pager",
+                                            overview_edge_indices.len(),
+                                            community_graph_overview.edges.len(),
+                                        ),
+                                        egui::FontId::proportional(8.0),
+                                        egui::Color32::from_rgb(177, 193, 205),
+                                    );
+                                }
                             }
                             if self.chart_topology_focus.is_some() {
                                 p.text(
@@ -34592,7 +34637,11 @@ impl eframe::App for App {
                         if topology_quotient_mode {
                             let pointer = response.hover_pos();
                             let mut nearest_hover: Option<(f32, String)> = None;
-                            for edge in &community_graph_overview.edges {
+                            for &edge_index in &overview_edge_indices {
+                                let Some(edge) = community_graph_overview.edges.get(edge_index)
+                                else {
+                                    continue;
+                                };
                                 let Some(from_node) =
                                     community_graph_overview.nodes.get(edge.first_node)
                                 else {
@@ -42016,6 +42065,64 @@ fn dense_community_graph_edge_stroke(edge: &DenseCommunityGraphEdge) -> egui::St
         egui::Color32::from_rgba_unmultiplied(111, 184, 211, alpha)
     };
     egui::Stroke::new(weight, color)
+}
+
+/// Return the edges used for a dense overview. When aggregate ties exceed two
+/// per node on average, show the maximum spanning forest plus every certified
+/// two-edge-cut tie. The full edge list remains available to the tie pager.
+/// This is an undirected connectivity backbone over the directed display
+/// edges. Distinct endpoint-pair count is its weight; record multiplicity
+/// cannot make a repeated-message pair dominate. It does not preserve directed
+/// reachability, which remains available by switching to all ties.
+fn dense_community_graph_overview_edge_indices(
+    node_count: usize,
+    edges: &[DenseCommunityGraphEdge],
+) -> Vec<usize> {
+    if node_count <= 2 || edges.len() <= node_count.saturating_mul(2) {
+        return (0..edges.len()).collect();
+    }
+
+    let mut order: Vec<_> = (0..edges.len()).collect();
+    order.sort_unstable_by(|&first, &second| {
+        edges[second]
+            .distinct_endpoint_pair_count
+            .cmp(&edges[first].distinct_endpoint_pair_count)
+            .then_with(|| edges[first].first_node.cmp(&edges[second].first_node))
+            .then_with(|| edges[first].second_node.cmp(&edges[second].second_node))
+    });
+
+    let mut roots: Vec<_> = (0..node_count).collect();
+    let mut selected = vec![false; edges.len()];
+    let mut result = Vec::new();
+    for index in order {
+        let edge = &edges[index];
+        if edge.first_node >= node_count
+            || edge.second_node >= node_count
+            || edge.first_node == edge.second_node
+        {
+            continue;
+        }
+        let first_root = quotient_screen_component_root(&mut roots, edge.first_node);
+        let second_root = quotient_screen_component_root(&mut roots, edge.second_node);
+        if first_root != second_root {
+            roots[second_root] = first_root;
+            selected[index] = true;
+            result.push(index);
+        }
+    }
+
+    // A maximum spanning forest preserves connectivity and strongest
+    // bottleneck paths. Include certified joint-cut members even when they
+    // are cycles relative to that forest, so the overview does not conceal a
+    // known 2-edge separator. Other omitted cycles remain in the detail list.
+    for (index, edge) in edges.iter().enumerate() {
+        if edge.is_quotient_two_edge_cut && !selected[index] {
+            selected[index] = true;
+            result.push(index);
+        }
+    }
+    result.sort_unstable();
+    result
 }
 
 fn dense_community_graph_proxy_ring_stroke(node: &DenseCommunityGraphNode) -> Option<egui::Stroke> {
@@ -71684,6 +71791,46 @@ mod tests {
                 ..Default::default()
             });
         assert_eq!(broad_stroke, same_topology_more_records);
+    }
+
+    #[test]
+    fn dense_quotient_overview_uses_maximum_spanning_forest_and_keeps_cut_ties() {
+        let mut edges = Vec::new();
+        for first_node in 0..6 {
+            for second_node in first_node + 1..6 {
+                let ordinal = edges.len();
+                edges.push(super::DenseCommunityGraphEdge {
+                    first_node,
+                    second_node,
+                    distinct_endpoint_pair_count: 100 - ordinal,
+                    is_quotient_two_edge_cut: (first_node, second_node) == (4, 5),
+                    ..Default::default()
+                });
+            }
+        }
+
+        let selected = super::dense_community_graph_overview_edge_indices(6, &edges);
+        assert_eq!(
+            selected.len(),
+            6,
+            "five forest ties plus the certified cut tie"
+        );
+        let cut_edge = edges
+            .iter()
+            .position(|edge| (edge.first_node, edge.second_node) == (4, 5))
+            .unwrap();
+        assert!(selected.contains(&cut_edge));
+        let selected_weight: usize = selected
+            .iter()
+            .map(|&index| edges[index].distinct_endpoint_pair_count)
+            .sum();
+        assert_eq!(selected_weight, 100 + 99 + 98 + 97 + 96 + 86);
+
+        assert_eq!(
+            super::dense_community_graph_overview_edge_indices(6, &edges[..5]),
+            (0..5).collect::<Vec<_>>(),
+            "sparse topology keeps every aggregate tie visible"
+        );
     }
 
     #[test]
