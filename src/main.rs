@@ -43030,6 +43030,69 @@ fn dense_community_graph_node_radius(node: &DenseCommunityGraphNode) -> f32 {
         .clamp(3.0, 9.0)
 }
 
+/// Fan apart compressed marks that would otherwise paint on top of one
+/// another. The source cell remains the grouping key; this only adjusts the
+/// final display centers and leaves quotient membership and edge counts intact.
+fn separate_collocated_dense_community_nodes(
+    nodes: &mut [DenseCommunityGraphNode],
+    node_cells: &[(i32, i32)],
+    rect: egui::Rect,
+) {
+    let mut nodes_by_cell = BTreeMap::<(i32, i32), Vec<usize>>::new();
+    for (node_id, cell) in node_cells.iter().copied().enumerate() {
+        nodes_by_cell.entry(cell).or_default().push(node_id);
+    }
+    for node_ids in nodes_by_cell.values().filter(|node_ids| node_ids.len() > 1) {
+        let overlaps = node_ids.iter().enumerate().any(|(offset, &first)| {
+            node_ids[offset + 1..].iter().any(|&second| {
+                let first_radius = dense_community_graph_node_radius(&nodes[first]);
+                let second_radius = dense_community_graph_node_radius(&nodes[second]);
+                nodes[first].center.distance(nodes[second].center)
+                    < first_radius + second_radius + 2.0
+            })
+        });
+        if !overlaps {
+            continue;
+        }
+        let mut centroid = egui::Pos2::ZERO;
+        let mut max_radius: f32 = 0.0;
+        for &node_id in node_ids {
+            centroid += nodes[node_id].center.to_vec2();
+            max_radius = max_radius.max(dense_community_graph_node_radius(&nodes[node_id]));
+        }
+        centroid = egui::pos2(
+            centroid.x / node_ids.len() as f32,
+            centroid.y / node_ids.len() as f32,
+        );
+        let clearance = max_radius * 2.0 + 2.0;
+        let angle_step = std::f32::consts::TAU / node_ids.len() as f32;
+        let ring_radius = (clearance
+            / (2.0 * (std::f32::consts::PI / node_ids.len() as f32).sin()))
+        .max(max_radius + 2.0);
+        for (rank, &node_id) in node_ids.iter().enumerate() {
+            let angle = -std::f32::consts::FRAC_PI_2 + rank as f32 * angle_step;
+            let candidate = centroid + egui::vec2(angle.cos(), angle.sin()) * ring_radius;
+            let inset = dense_community_graph_node_radius(&nodes[node_id]) + 1.0;
+            let min_x = rect.left() + inset;
+            let max_x = rect.right() - inset;
+            let min_y = rect.top() + inset;
+            let max_y = rect.bottom() - inset;
+            nodes[node_id].center = egui::pos2(
+                if min_x <= max_x {
+                    candidate.x.clamp(min_x, max_x)
+                } else {
+                    rect.center().x
+                },
+                if min_y <= max_y {
+                    candidate.y.clamp(min_y, max_y)
+                } else {
+                    rect.center().y
+                },
+            );
+        }
+    }
+}
+
 /// Modularity change numerator for merging two quotient vertices at gamma=1.
 /// A positive value means the observed edge weight exceeds the configuration
 /// model's expected cross-weight. The common modularity normalization is
@@ -44289,6 +44352,7 @@ fn dense_community_graph_overview_with_focus_render_data(
         ..Default::default()
     };
     let mut hierarchy_vertex_to_node = vec![None; topology_community_count];
+    let mut node_cells = Vec::new();
     for ((cell_x, cell_y, _), members) in cell_groups {
         let cell_proxy_representative =
             proxy_representative_by_cell.get(&(cell_x, cell_y)).copied();
@@ -44409,7 +44473,9 @@ fn dense_community_graph_overview_with_focus_render_data(
         node.conductance = component_root
             .and_then(|root| directed_screen_component_conductance(&screen_compression, root));
         overview.nodes.push(node);
+        node_cells.push((cell_x, cell_y));
     }
+    separate_collocated_dense_community_nodes(&mut overview.nodes, &node_cells, rect);
 
     // Count each visible compressed node's complete distinct quotient
     // neighborhood. Unlike the tie details below, this is not paginated and
@@ -62034,6 +62100,165 @@ mod tests {
             super::dense_community_graph_node_hover_text(node)
                 .contains("compression may overstate reachability")
         }));
+
+        let mut case: super::CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let entity_template = case.entities[0].clone();
+        case.entities = (0..VERTEX_COUNT)
+            .map(|index| super::Entity {
+                id: Uuid::from_u128(index as u128 + 1),
+                name: format!("DAG entity {index:05}"),
+                ..entity_template.clone()
+            })
+            .collect();
+        case.links.clear();
+        case.title = "One-way topology canvas stress".into();
+        let mut app =
+            super::App::automation_context(case, "/tmp/one-way-topology-canvas-stress.case.json");
+        app.page = super::WorkspacePage::Chart;
+        app.chart_zoom = 1.0;
+        app.chart_pan = egui::Vec2::ZERO;
+        app.sync_active_chart_viewport();
+        app.community_analysis = Some(std::sync::Arc::new(analysis));
+
+        let context = egui::Context::default();
+        let viewport = egui::vec2(1_440.0, 900.0);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let mut maximum_frame_ns = 0_u128;
+        let mut maximum_overview_phase_ns = 0_u128;
+        let first_complete_frame = loop {
+            super::clear_app_update_phase_sample();
+            let started = Instant::now();
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            let frame_ns = started.elapsed().as_nanos();
+            maximum_frame_ns = maximum_frame_ns.max(frame_ns);
+            let phases = super::take_app_update_phase_sample().unwrap_or_default();
+            maximum_overview_phase_ns =
+                maximum_overview_phase_ns.max(phases.chart_dense_overview_ns);
+            let texts = collect_headless_texts(&shapes);
+            if texts.iter().any(|text| text.starts_with("GRAPH LOD ·")) {
+                break shapes;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "one-way topology canvas overview settles within 60 seconds: {texts:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            time += 1.0 / 60.0;
+        };
+        let first_complete_texts = collect_headless_texts(&first_complete_frame);
+        assert!(
+            first_complete_texts
+                .iter()
+                .any(|text| text.starts_with("TOPOLOGY GRAPH ·"))
+        );
+        let graph_lod = first_complete_texts
+            .iter()
+            .find(|text| text.starts_with("GRAPH LOD ·"))
+            .expect("completed chart frame discloses graph LOD");
+        let canvas_node_count: usize = graph_lod
+            .split(" → ")
+            .nth(1)
+            .and_then(|tail| tail.split(" on-screen nodes").next())
+            .expect("graph LOD reports its on-screen nodes")
+            .parse()
+            .expect("on-screen node count is numeric");
+        assert_eq!(canvas_node_count, 4, "one-way graph is condensed on canvas");
+        let cached_overview = &app
+            .topology_graph_overview_cache
+            .as_ref()
+            .expect("production topology overview is cached")
+            .overview;
+        let cached_nodes: Vec<_> = cached_overview
+            .nodes
+            .iter()
+            .map(|node| node.center)
+            .collect();
+        assert_eq!(cached_nodes.len(), 4);
+        let hover_center = cached_nodes[0];
+        time += 1.0;
+        let hover_started = Instant::now();
+        let hover_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![egui::Event::PointerMoved(hover_center)],
+            viewport,
+        );
+        maximum_frame_ns = maximum_frame_ns.max(hover_started.elapsed().as_nanos());
+        let mut hover_texts = collect_headless_texts(&hover_shapes);
+        for _ in 0..6 {
+            if hover_texts
+                .iter()
+                .any(|text| text.contains("compression may overstate reachability"))
+            {
+                break;
+            }
+            time += 0.2;
+            let started = Instant::now();
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            maximum_frame_ns = maximum_frame_ns.max(started.elapsed().as_nanos());
+            hover_texts = collect_headless_texts(&shapes);
+        }
+        assert!(
+            hover_texts
+                .iter()
+                .any(|text| text.contains("compression may overstate reachability")),
+            "hovering a rendered multi-SCC node discloses reachability aggregation: {hover_texts:?}"
+        );
+        for _ in 0..30 {
+            time += 1.0 / 60.0;
+            super::clear_app_update_phase_sample();
+            let started = Instant::now();
+            let _ = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            maximum_frame_ns = maximum_frame_ns.max(started.elapsed().as_nanos());
+            let phases = super::take_app_update_phase_sample().unwrap_or_default();
+            maximum_overview_phase_ns =
+                maximum_overview_phase_ns.max(phases.chart_dense_overview_ns);
+        }
+        let distinct_centers = cached_nodes
+            .iter()
+            .enumerate()
+            .filter(|(index, node)| {
+                cached_nodes[..*index]
+                    .iter()
+                    .all(|previous| previous.distance(**node) > 1.0)
+            })
+            .count();
+        assert_eq!(
+            distinct_centers, 4,
+            "compressed nodes that share a cell must remain separate painted marks"
+        );
+        println!(
+            "PRODUCTION_DAG_CANVAS vertices={VERTEX_COUNT} arcs=100000 screen_nodes={canvas_node_count} distinct_node_centers={distinct_centers} max_frame_ms={:.3} max_dense_overview_phase_ms={:.3}",
+            maximum_frame_ns as f64 / 1_000_000.0,
+            maximum_overview_phase_ns as f64 / 1_000_000.0
+        );
     }
 
     #[test]
