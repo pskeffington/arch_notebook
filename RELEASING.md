@@ -24,6 +24,10 @@ The proxy score now includes normalized directed Brandes betweenness on distinct
 
 Compressed screen nodes now keep the directed/undirected betweenness values of their highlighted top-ranked proxy anchor and include them in hover details. The synthetic Clinton-scale production quotient check renders 33 nodes from 1,253 quotient vertices while retaining 2,813 entities, 2,092 proxy counts, four bridges, and the anchor scores. See [compressed proxy centrality evidence](docs/evidence/vector-ui/COMPRESSED-PROXY-CENTRALITY-01-20261215.md). This does not replace native visual/GPU or corpus acceptance.
 
+## High-zoom entity overview refresh — 2026-12-15
+
+The dense chart worker now builds its overview from the paint-visible index set already calculated for the current transform, avoiding a second full-case scan. A 100k/1m full-scan parity check passes; three optimized 3× zoom probes report 15.469–18.700 ms until the latest geometry cache is ready and maximum zoom frames of 2.838–3.369 ms. One baseline run took 34.990 ms, so the reduction is promising but not a repeated controlled A/B. See [high-zoom overview refresh evidence](docs/evidence/vector-ui/VISIBLE-ENTITY-OVERVIEW-CANDIDATES-01-20261215.md). This is synthetic headless CPU data; native compositor/GPU validation remains open.
+
 ## Release readiness — 2026-11-25
 
 - Current Cargo version: 0.1.0.

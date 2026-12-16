@@ -8849,10 +8849,9 @@ impl App {
                                 let individually_painted =
                                     selected.into_iter().collect::<HashSet<_>>();
                                 let overview = chart_dense_entity_overview_from_positions(
-                                    entities
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(index, (id, _, _, _))| (index, *id)),
+                                    visible_entity_indices.iter().filter_map(|&index| {
+                                        entities.get(index).map(|(id, _, _, _)| (index, *id))
+                                    }),
                                     &positions,
                                     worker_key.viewport,
                                     &individually_painted,
@@ -41645,7 +41644,7 @@ fn chart_focus_group_representative(group_entities: &[Uuid]) -> Option<Uuid> {
         .flatten()
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct DenseEntityMarker {
     entity_count: usize,
     focused_entity_count: usize,
@@ -64103,7 +64102,38 @@ mod tests {
             .expect("latest zoom publishes complete geometry");
         assert_eq!(cache.positions.len(), app.case.entities.len());
         assert!(cache.visible_entity_indices.len() < app.case.entities.len());
-        assert!(cache.dense_overview.is_some());
+        let cached_overview = cache
+            .dense_overview
+            .as_ref()
+            .expect("latest transform builds dense overview from visible candidates");
+        let individually_painted = app.selected.into_iter().collect::<HashSet<_>>();
+        let full_scan_overview = super::chart_dense_entity_overview_from_positions(
+            app.case
+                .entities
+                .iter()
+                .enumerate()
+                .map(|(index, entity)| (index, entity.id)),
+            &cache.positions,
+            cache.viewport,
+            &individually_painted,
+            app.chart_focus_group.as_ref(),
+            None,
+            None,
+            0,
+        );
+        assert_eq!(
+            cached_overview.overview.visible_entity_count,
+            full_scan_overview.visible_entity_count
+        );
+        assert_eq!(cached_overview.overview.markers, full_scan_overview.markers);
+        assert_eq!(
+            cached_overview.overview.hit_test_indices,
+            full_scan_overview.hit_test_indices
+        );
+        assert_eq!(
+            cached_overview.overview.community_centers,
+            full_scan_overview.community_centers
+        );
         println!(
             "CHART_ZOOM_REFRESH_100K_1M steps={} zoom={:.3} zoom_frames_ns={} latest_geometry_ready_ms={:.3} visible_entities={} total_entities={} rendered_shapes={}",
             ZOOM_STEPS,
