@@ -74459,31 +74459,6 @@ mod tests {
                     .collect();
                 let labels =
                     super::quotient_strongly_connected_components(node_count, &included_arcs);
-                if node_count == 4 {
-                    let strict_edges: Vec<_> = included_arcs
-                        .iter()
-                        .map(|&(source, target)| (source, target, 1, 0, false))
-                        .collect();
-                    let strict = super::directed_quotient_screen_component_roots_with_scc_policy(
-                        node_count,
-                        &[Some((0, 0)); 4],
-                        &[false; 4],
-                        &[0; 4],
-                        &[0; 4],
-                        &strict_edges,
-                        Some(&labels),
-                        true,
-                    );
-                    for first in 0..node_count {
-                        for second in 0..node_count {
-                            assert!(
-                                strict.roots[first] != strict.roots[second]
-                                    || labels[first] == labels[second],
-                                "SCC-preserving contraction crossed SCCs for four-vertex arc mask {mask:#x}, pair {first}->{second}"
-                            );
-                        }
-                    }
-                }
                 let mut reachable = vec![vec![false; node_count]; node_count];
                 for (vertex, row) in reachable.iter_mut().enumerate() {
                     row[vertex] = true;
@@ -74505,6 +74480,70 @@ mod tests {
                             labels[first] == labels[second],
                             reachable[first][second] && reachable[second][first],
                             "SCC mismatch for {node_count} vertices and arc mask {mask:#x}, pair {first}->{second}"
+                        );
+                    }
+                }
+
+                let strict_edges: Vec<_> = included_arcs
+                    .iter()
+                    .map(|&(source, target)| (source, target, 1, 0, false))
+                    .collect();
+                let cells = vec![Some((0, 0)); node_count];
+                let unprotected = vec![false; node_count];
+                let zero_volumes = vec![0; node_count];
+                let strict = super::directed_quotient_screen_component_roots_with_scc_policy(
+                    node_count,
+                    &cells,
+                    &unprotected,
+                    &zero_volumes,
+                    &zero_volumes,
+                    &strict_edges,
+                    Some(&labels),
+                    true,
+                );
+                let root_indices: HashMap<_, _> = strict
+                    .roots
+                    .iter()
+                    .copied()
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, root)| (root, index))
+                    .collect();
+                let compressed_arcs: Vec<_> = included_arcs
+                    .iter()
+                    .filter_map(|&(source, target)| {
+                        let source = root_indices[&strict.roots[source]];
+                        let target = root_indices[&strict.roots[target]];
+                        (source != target).then_some((source, target))
+                    })
+                    .collect();
+                let compressed_node_count = root_indices.len();
+                let mut compressed_reachable =
+                    vec![vec![false; compressed_node_count]; compressed_node_count];
+                for (vertex, row) in compressed_reachable.iter_mut().enumerate() {
+                    row[vertex] = true;
+                }
+                for &(source, target) in &compressed_arcs {
+                    compressed_reachable[source][target] = true;
+                }
+                for pivot in 0..compressed_node_count {
+                    for source in 0..compressed_node_count {
+                        for target in 0..compressed_node_count {
+                            compressed_reachable[source][target] |= compressed_reachable[source]
+                                [pivot]
+                                && compressed_reachable[pivot][target];
+                        }
+                    }
+                }
+                for first in 0..node_count {
+                    for second in 0..node_count {
+                        let compressed_first = root_indices[&strict.roots[first]];
+                        let compressed_second = root_indices[&strict.roots[second]];
+                        assert_eq!(
+                            reachable[first][second],
+                            compressed_reachable[compressed_first][compressed_second],
+                            "SCC-preserving contraction changed reachability for {node_count} vertices and arc mask {mask:#x}, pair {first}->{second}"
                         );
                     }
                 }
