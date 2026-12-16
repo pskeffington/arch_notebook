@@ -62183,6 +62183,99 @@ mod tests {
     }
 
     #[test]
+    fn quotient_bridges_match_edge_removal_oracle_and_survive_screen_compression() {
+        for node_count in 0..=5 {
+            let possible_edges: Vec<_> = (0..node_count)
+                .flat_map(|first| ((first + 1)..node_count).map(move |second| (first, second)))
+                .collect();
+            for mask in 0..(1usize << possible_edges.len()) {
+                let source_edges: Vec<_> = possible_edges
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, &(first, second))| {
+                        ((mask >> index) & 1 == 1).then_some((first, second))
+                    })
+                    .collect();
+                let mut neighbors = vec![Vec::new(); node_count];
+                for &(first, second) in &source_edges {
+                    neighbors[first].push(second);
+                    neighbors[second].push(first);
+                }
+
+                let component_count = |skipped: Option<(usize, usize)>| {
+                    let mut visited = vec![false; node_count];
+                    let mut count = 0;
+                    for start in 0..node_count {
+                        if visited[start] {
+                            continue;
+                        }
+                        count += 1;
+                        visited[start] = true;
+                        let mut stack = vec![start];
+                        while let Some(vertex) = stack.pop() {
+                            for &neighbor in &neighbors[vertex] {
+                                let pair = if vertex < neighbor {
+                                    (vertex, neighbor)
+                                } else {
+                                    (neighbor, vertex)
+                                };
+                                if Some(pair) == skipped || visited[neighbor] {
+                                    continue;
+                                }
+                                visited[neighbor] = true;
+                                stack.push(neighbor);
+                            }
+                        }
+                    }
+                    count
+                };
+
+                let original_component_count = component_count(None);
+                let expected_bridges: HashSet<_> = source_edges
+                    .iter()
+                    .copied()
+                    .filter(|&edge| component_count(Some(edge)) > original_component_count)
+                    .collect();
+                let detected_bridges = super::quotient_graph_bridges(&neighbors);
+                assert_eq!(
+                    detected_bridges, expected_bridges,
+                    "bridge classifier disagrees with edge-removal oracle for n={node_count}, mask={mask:#x}"
+                );
+
+                let compression_edges: Vec<_> = source_edges
+                    .iter()
+                    .map(|&(first, second)| {
+                        (
+                            first,
+                            second,
+                            1,
+                            1,
+                            expected_bridges.contains(&(first, second)),
+                        )
+                    })
+                    .collect();
+                let compression = super::directed_quotient_screen_component_roots(
+                    node_count,
+                    &vec![Some((0, 0)); node_count],
+                    &vec![false; node_count],
+                    &vec![0; node_count],
+                    &vec![0; node_count],
+                    &compression_edges,
+                );
+                let mut roots = compression.roots.clone();
+                for (first, second) in expected_bridges {
+                    let first_root = super::quotient_screen_component_root(&mut roots, first);
+                    let second_root = super::quotient_screen_component_root(&mut roots, second);
+                    assert_ne!(
+                        first_root, second_root,
+                        "compression merged bridge endpoints for n={node_count}, mask={mask:#x}, edge=({first}, {second})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "opt-in directed SCC-fragmentation screen-compression scale check"]
     fn directed_scc_screen_compression_condenses_one_way_100k_node_band() {
         const VERTEX_COUNT: usize = 100_000;

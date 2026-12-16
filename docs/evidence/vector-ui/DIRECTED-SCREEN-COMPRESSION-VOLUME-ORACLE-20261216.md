@@ -1,8 +1,8 @@
 # Directed screen-compression volume oracle — 2026-12-16
 
 **Task / owner:** Validate directed graph volume accounting through screen contraction / Codex
-**Baseline:** `fbe9f18ceef17139e8c2d908498b87e0eca2d582`
-**Scope:** Exhaustively compare the compression helper's incremental component and internal volume state with an independent calculation over every directed simple graph through four vertices.
+**Baseline:** `fbe9f18ceef17139e8c2d908498b87e0eca2d582` (volume oracle); `45fd3ce0a8a558cf593c30d6acddde02f31dfd55` (bridge oracle)
+**Scope:** Compare incremental component/internal volumes and bridge preservation under screen contraction with independent graph-theory oracles on exhaustive small graphs.
 
 ## Oracle
 
@@ -14,6 +14,8 @@ The regression enumerates all 4,096 subsets of the 12 possible non-self directed
 
 The oracle asserts each live root's component and internal volume, requires absorbed non-root entries to be zero, and verifies total volume conservation. This exercises the quantities used by directed modularity and symmetrized conductance, beyond the existing large fixture's endpoint-pair and record-count conservation checks.
 
+A second oracle enumerates all 1,100 undirected simple graphs with zero through five vertices. It recomputes connected-component counts by traversal after removing each source edge; the resulting bridge set must equal the production low-link classifier. It then supplies those bridge labels to screen compression and asserts that no certified bridge's endpoints collapse into one screen node.
+
 ## Verification
 
 | Command / check | Result |
@@ -21,12 +23,13 @@ The oracle asserts each live root's component and internal volume, requires abso
 | `cargo fmt --all` | **PASS**, exit 0 |
 | `git diff --check` | **PASS**, exit 0 |
 | `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::directed_screen_compression_matches_volume_oracle_for_all_four_vertex_digraphs -- --exact --nocapture --test-threads=1` | **PASS**, 1 passed, 0 failed; all 4,096 digraphs checked (0.08 s on first run; 0.03 s on warm rerun) |
-| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1` | **PASS**, full 325-test suite: 300 passed, 0 failed, 25 ignored, 32.65 s |
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::quotient_bridges_match_edge_removal_oracle_and_survive_screen_compression -- --exact --nocapture --test-threads=1` | **PASS**, 1 passed, 0 failed; bridge classification and endpoint protection checked on all 1,100 undirected graphs through five vertices (0.01 s) |
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1` | **PASS**, full 326-test suite: 301 passed, 0 failed, 25 ignored, 32.85 s |
 
 These are synthetic graph checks. They prove internal graph-volume accounting for the tested directed simple graphs; they do not establish node-compression reachability preservation across SCC boundaries, native GPU rendering, or behavior on the Clinton email corpus.
 
 ## Status
 
-**PASS** for exhaustive four-vertex directed volume accounting and the complete optimized test suite. **OPEN** for large named-corpus validation and native visual/GPU acceptance.
+**PASS** for exhaustive four-vertex directed volume accounting, exhaustive five-vertex bridge classification and compression protection, and the complete optimized test suite. **OPEN** for large named-corpus validation and native visual/GPU acceptance.
 
 **Changed paths:** `src/main.rs`, `README.md`, this report.
