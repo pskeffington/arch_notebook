@@ -19,3 +19,15 @@
 | `/dev/dri` | **Unavailable** in this execution environment; no DRM device is exposed. |
 
 The app window is identifiable, but this session cannot reliably capture or inject input. The committed screenshot at [NATIVE-DENSE-CASE-OPEN-20261214.png](artifacts/NATIVE-DENSE-CASE-OPEN-20261214.png) remains the earlier initial entity overview, not a topology quotient view. Native community detection, quotient graph readability, and GPU/compositor frame timing remain unverified. Headless optimized stress results are documented separately.
+
+## Current-host recheck — 2026-12-16
+
+| Check | Result |
+|---|---|
+| `wayland-info` | **PASS**, exit 0; enumerated the active 2560×1440, 143.967 Hz `HDMI-A-1` output and compositor globals. |
+| `/bin/bash -lc 'DISPLAY=:0 xwininfo -root -tree'` | **PASS**, exit 0; an existing `Arch Notebook · Link Analysis` window was present at 1440×900, position +613+327. This identifies an open host window but does not establish its source revision or visible graph state. |
+| `/tmp/arch-notebook-target/release/arch-notebook --open-case /tmp/arch-notebook-remote-candidate/fixtures/chart/correctness.case.json` | **FAIL**, exit 1; current release app launch returned `WinitEventLoop(...WaylandError(Connection(NoCompositor)))`. Repeating with absolute `WAYLAND_DISPLAY` and with `DISPLAY` unset returned the same error. |
+| `spectacle -b -n -o /tmp/arch-notebook-current-desktop.png` | **PASS**, exit 0; a full-desktop capture succeeded. The existing notebook window was obscured by other windows, so this is not usable evidence of its graph rendering or interactions. The capture remains in `/tmp` and is not a product artifact. |
+| `/dev/dri` | **UNAVAILABLE** in this execution environment; no DRM device is exposed. |
+
+The compositor and an existing notebook window are now discoverable, but this execution session still cannot launch the current build or capture an unobstructed notebook view. No pointer or keyboard input was sent. Native topology readability and GPU frame timing remain **NOT VERIFIED**; the previous entity-overview screenshot is not upgraded by this host probe.
