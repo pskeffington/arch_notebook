@@ -14,6 +14,8 @@ The current-source release quotient regression set also passed: 32 passed, 0 fai
 
 The full optimized release suite passed on the same Rust source: **294 passed, 0 failed, 22 ignored**, in 32.63 seconds. The ignored set includes opt-in stress tests and tests requiring the retained Clinton case; those gates are reported separately below.
 
+The production community hierarchy worker also passed at 100k entities / 1m links. It generated 50,000 base communities → 8 parent communities, preserving all 100,000 entities. The focused parent exposed 4,938 communities / 9,876 entities / 36,394 boundary ties / 43,460 boundary pairs. The 8-node / 19-edge overview frame measured 11.315 ms cold and 3.571 ms warm. Peak process RSS was 1,415,004 KiB. The exact dirty fingerprint took 1,581.682 ms, while the cached dirty hint took 0.102 μs and UI action guards took 0.038 ms; large-case file actions must continue to use the confirmation path before exact comparison.
+
 ## Reproduction
 
 Command:
@@ -39,6 +41,14 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUIL
 ```
 
 Exit code: **0**; 294 passed, 0 failed, 22 ignored, 0 filtered, in 32.63 seconds.
+
+Production hierarchy stress command:
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --exact --nocapture --test-threads=1
+```
+
+Exit code: **0**; 1 passed, 0 failed, 0 ignored, 315 filtered, in 22.67 seconds.
 
 Captured diagnostics:
 
