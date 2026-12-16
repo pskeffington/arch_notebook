@@ -27,6 +27,14 @@ On source commit `1139e9577448c4e5f2d774f6e54e94ebf8844d14`, the optimized produ
 
 Exit 0; 1 passed. The generated 100k-entity / 1m-link case contained 10,000 injected communities and rendered 113 nodes / 240 edges. Maximum preparation frame was 7.348 ms; maximum warmed frame was 1.833 ms. The embedded 10k-vertex cycle screen-fold check represented 99,970 of 100,000 distinct pairs and 49,989,999 of 50,005,000 weighted records as internal to three compressed nodes; 30 pairs and 15,001 records remained on three visible ties. The first attempted exact filter omitted the Rust test module prefix and selected zero tests; the corrected command above ran the intended test.
 
+### Current-source hub-skew and duplicate-record recheck
+
+On source commit `81fc4aa7ea7152d1c454e2b50d8683aa58691931`, the optimized hub-skew / parallel-record production test passed:
+
+`CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline --bin arch-notebook tests::hub_skew_and_parallel_records_preserve_structural_topology_at_scale -- --ignored --exact --nocapture --test-threads=1`
+
+Exit 0; 1 passed. The generated chart had 100k entities, 1m relationship records, 100k unique pairs, 900k duplicate records, and 100 high-degree hubs. Every hub had 1,001 unique neighbors; all 100 proxy and articulation entities remained explicit in 100 quotient nodes with 100 edges. The hierarchy accounted for 99,900 internal endpoint pairs and 999,900 internal records; the remaining 100 pairs and records were represented on quotient edges. Cold/warm graph frames were 8.889/2.720 ms, with 800,228 KiB peak RSS after analysis. This verifies duplicate-record resistance and hub visibility on a synthetic workload, not on the Clinton corpus.
+
 ## Changed paths
 
 - `src/main.rs`
