@@ -73025,6 +73025,34 @@ mod tests {
             super::dense_community_graph_overview_edge_selection(NODE_COUNT, &edges);
         assert!(!uses_dag_reduction);
         assert_eq!(selected.len(), NODE_COUNT - 1);
+
+        const ARC_LIMIT: usize = 250_000;
+        const ARC_TEST_NODE_COUNT: usize = 708;
+        let mut too_many_arcs = Vec::with_capacity(ARC_LIMIT + 1);
+        'pairs: for first_node in 0..ARC_TEST_NODE_COUNT {
+            for second_node in first_node + 1..ARC_TEST_NODE_COUNT {
+                too_many_arcs.push(super::DenseCommunityGraphEdge {
+                    first_node,
+                    second_node,
+                    relationship_record_count: 1,
+                    first_to_second_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                });
+                if too_many_arcs.len() > ARC_LIMIT {
+                    break 'pairs;
+                }
+            }
+        }
+        assert_eq!(too_many_arcs.len(), ARC_LIMIT + 1);
+        assert!(
+            super::directed_dag_transitive_reduction_edge_indices(
+                ARC_TEST_NODE_COUNT,
+                &too_many_arcs,
+            )
+            .is_none(),
+            "the reducer declines graphs beyond its bounded arc workspace"
+        );
     }
 
     #[test]
