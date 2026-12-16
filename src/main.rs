@@ -34578,7 +34578,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain within one SCC · hover conductance = boundary / smaller-side volume · hover reports whether exact 2-edge classification completed · amber bridge = edge removal disconnects this level · violet tie = detected 2-edge cut pair member · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies".to_owned()
+                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge prefers same-SCC ties, then positive directed modularity gain · multi-SCC marks disclose reachability aggregation · hover conductance = boundary / smaller-side volume · hover reports whether exact 2-edge classification completed · amber bridge = edge removal disconnects this level · violet tie = detected 2-edge cut pair member · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -43262,9 +43262,10 @@ fn directed_quotient_screen_component_roots(
     )
 }
 
-/// SCC-aware screen contraction: SCC boundaries in the active hierarchy
-/// quotient remain explicit. This prevents a visual node from implying
-/// mutual reachability between distinct directed components.
+/// SCC-aware screen contraction: same-SCC candidates are considered before
+/// cross-SCC candidates, while the existing modularity, conductance, and cut
+/// rules still control whether either merge is accepted. Mixed-SCC summaries
+/// disclose when the overview groups distinct reachability components.
 fn directed_quotient_screen_component_roots_with_scc(
     vertex_count: usize,
     visible_cells: &[Option<(i32, i32)>],
@@ -43311,14 +43312,7 @@ fn directed_quotient_screen_component_roots_with_scc(
         }
         let same_cell = visible_cells.get(first).copied().flatten().is_some()
             && visible_cells.get(first) == visible_cells.get(second);
-        let same_strong_component = strong_component_by_vertex.is_none_or(|components| {
-            components
-                .get(first)
-                .zip(components.get(second))
-                .is_some_and(|(first, second)| first == second)
-        });
         let can_merge = same_cell
-            && same_strong_component
             && !protected_vertices.get(first).copied().unwrap_or(true)
             && !protected_vertices.get(second).copied().unwrap_or(true);
         if !can_merge {
@@ -43379,18 +43373,26 @@ fn directed_quotient_screen_component_roots_with_scc(
         // Keep non-positive ties in the worklist too: contracting another
         // neighbor can aggregate parallel cross arcs and make their live
         // quotient edge profitable even when each original tie was not.
-        candidates.push((gain, first, second, cross_weight));
+        let same_strong_component = strong_component_by_vertex.is_none_or(|components| {
+            components
+                .get(first)
+                .zip(components.get(second))
+                .is_some_and(|(first, second)| first == second)
+        });
+        candidates.push((!same_strong_component, gain, first, second, cross_weight));
     }
     candidates.sort_unstable_by(
-        |(first_gain, first_a, first_b, _), (second_gain, second_a, second_b, _)| {
-            second_gain
-                .total_cmp(first_gain)
+        |(first_cross_scc, first_gain, first_a, first_b, _),
+         (second_cross_scc, second_gain, second_a, second_b, _)| {
+            first_cross_scc
+                .cmp(second_cross_scc)
+                .then_with(|| second_gain.total_cmp(first_gain))
                 .then_with(|| first_a.cmp(second_a))
                 .then_with(|| first_b.cmp(second_b))
         },
     );
 
-    for (_, first, second, _) in candidates {
+    for (_, _, first, second, _) in candidates {
         let first = quotient_screen_component_root(&mut parent, first);
         let second = quotient_screen_component_root(&mut parent, second);
         if first == second || incompatible[first].contains(&second) {
@@ -43516,7 +43518,7 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; screen compression merges nearby quotient vertices only within the same strongly connected component (SCC), with positive directed modularity gain and non-worsening conductance. This keeps distinct SCCs visibly separate at the selected hierarchy level. Bridges, articulation vertices, the non-trivial k-core, weak ties, and uniquely paired two-edge cuts also constrain merges. Counts for folded ties and records remain available in node details. The dense overview backbone is an undirected maximum spanning forest with certified two-edge-cut ties added back: it reduces clutter, but does not preserve directed reachability, every cycle, shortest paths, or all centrality values. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; screen compression tries same-SCC neighbors first, then may merge across SCCs to keep the overview bounded; every merge still requires positive directed modularity gain and non-worsening conductance. A node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, the non-trivial k-core, weak ties, and uniquely paired two-edge cuts also constrain merges. Counts for folded ties and records remain available in node details. The dense overview backbone is an undirected maximum spanning forest with certified two-edge-cut ties added back: it reduces clutter, but does not preserve directed reachability, every cycle, shortest paths, or all centrality values. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_node_hover_text_with_proxy_anchor(
@@ -43580,7 +43582,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
     };
     let compression_summary = if node.quotient_vertex_count > 1 {
         format!(
-            "compression: {} connected quotient vertices represented; {}; internal screen ties={} distinct endpoint pairs / {} records ({} members of detected 2-edge cut pairs); hierarchy-internal ties={} endpoint pairs / {} records; merge rule=same SCC, positive directed modularity gain, non-worsening conductance, and retained bridges, weak ties, and uniquely paired 2-edge separators",
+            "compression: {} connected quotient vertices represented; {}; internal screen ties={} distinct endpoint pairs / {} records ({} members of detected 2-edge cut pairs); hierarchy-internal ties={} endpoint pairs / {} records; merge rule=prefer same SCC, positive directed modularity gain, non-worsening conductance, and retained bridges, weak ties, and uniquely paired 2-edge separators",
             node.quotient_vertex_count,
             strong_component_summary,
             node.internal_distinct_endpoint_pair_count,
@@ -61828,7 +61830,7 @@ mod tests {
     }
 
     #[test]
-    fn directed_screen_compression_keeps_distinct_sccs_separate() {
+    fn directed_screen_compression_uses_sccs_as_a_merge_priority() {
         let cells = [Some((0, 0)); 3];
         let unprotected = [false; 3];
         let internal = [0, 0, 10];
@@ -61843,9 +61845,9 @@ mod tests {
             &one_way_edge,
             Some(&components),
         );
-        assert_ne!(
+        assert_eq!(
             compression.roots[0], compression.roots[1],
-            "screen compression must not visually imply mutual reachability across SCCs"
+            "a bounded overview may aggregate SCCs when directed modularity and conductance allow it"
         );
 
         let same_component = [4, 4, 12];
@@ -61862,6 +61864,61 @@ mod tests {
         assert_eq!(
             compression.roots[0], compression.roots[1],
             "SCC-aware compression can still merge vertices within one SCC"
+        );
+    }
+
+    #[test]
+    #[ignore = "opt-in directed SCC-fragmentation screen-compression scale check"]
+    fn directed_scc_screen_compression_condenses_one_way_100k_node_band() {
+        const VERTEX_COUNT: usize = 100_000;
+        let mut edges = Vec::with_capacity(1_000_000);
+        for first in 0..VERTEX_COUNT {
+            for offset in 1..=10 {
+                let second = first + offset;
+                if second < VERTEX_COUNT {
+                    edges.push((first, second, 1, 0, false));
+                }
+            }
+        }
+        for second in 11..=65 {
+            edges.push((0, second, 1, 0, false));
+        }
+        assert_eq!(edges.len(), 1_000_000);
+        let started = std::time::Instant::now();
+        let arcs: Vec<_> = edges
+            .iter()
+            .map(|&(first, second, ..)| (first, second))
+            .collect();
+        let components = super::quotient_strongly_connected_components(VERTEX_COUNT, &arcs);
+        assert_eq!(
+            components.iter().copied().collect::<HashSet<_>>().len(),
+            VERTEX_COUNT,
+            "the forward band is a DAG with one SCC per vertex"
+        );
+
+        let mut compression = super::directed_quotient_screen_component_roots_with_scc(
+            VERTEX_COUNT,
+            &vec![Some((0, 0)); VERTEX_COUNT],
+            &vec![false; VERTEX_COUNT],
+            &vec![0; VERTEX_COUNT],
+            &vec![0; VERTEX_COUNT],
+            &edges,
+            Some(&components),
+        );
+        let compressed_nodes = (0..VERTEX_COUNT)
+            .map(|vertex| super::quotient_screen_component_root(&mut compression.roots, vertex))
+            .collect::<HashSet<_>>()
+            .len();
+        println!(
+            "DIRECTED_SCC_BAND_100K vertices={VERTEX_COUNT} arcs={} sccs={} compressed_nodes={compressed_nodes} condensation_ratio={:.3} compression_ms={:.3}",
+            edges.len(),
+            components.iter().copied().collect::<HashSet<_>>().len(),
+            VERTEX_COUNT as f64 / compressed_nodes as f64,
+            started.elapsed().as_secs_f64() * 1_000.0
+        );
+        assert!(
+            compressed_nodes < VERTEX_COUNT,
+            "positive directed modularity should still condense a dense one-way band"
         );
     }
 
@@ -69220,7 +69277,8 @@ mod tests {
             texts
                 .iter()
                 .any(|text| text.contains("edge width = distinct entity pairs")
-                    && text.contains("merge = positive directed modularity gain within one SCC")
+                    && text.contains("merge prefers same-SCC ties")
+                    && text.contains("multi-SCC marks disclose reachability aggregation")
                     && text.contains("hover conductance = boundary / smaller-side volume")),
             "the dense topology legend distinguishes visual pair width from directed compression weight"
         );
@@ -72650,7 +72708,7 @@ mod tests {
         );
         assert!(compression_hover.contains("hierarchy-internal ties=0 endpoint pairs / 0 records"));
         assert!(compression_hover.contains(
-            "merge rule=same SCC, positive directed modularity gain, non-worsening conductance"
+            "merge rule=prefer same SCC, positive directed modularity gain, non-worsening conductance"
         ));
 
         let focus = HashSet::from([0, 1]);
@@ -72732,7 +72790,8 @@ mod tests {
         let help = super::dense_topology_compression_help_text();
         for phrase in [
             "directed modularity",
-            "only within the same strongly connected component (SCC)",
+            "tries same-SCC neighbors first",
+            "may merge across SCCs",
             "non-worsening conductance",
             "Bridges, articulation vertices",
             "non-trivial k-core",
