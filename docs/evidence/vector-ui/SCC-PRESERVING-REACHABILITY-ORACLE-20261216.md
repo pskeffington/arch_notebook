@@ -2,7 +2,7 @@
 
 **Task / owner:** Preserve directed reachability through strict screen-node contraction and overview edge reduction / Codex
 **Baseline:** `703c34018b3d4ae6dcfe6381c744e6e9d88674d4`  
-**Implementation commit:** `54415672a1898ea17ef42e6d5e26e20b8d5c9fc7`
+**Implementation commit:** `ceb9f0be59f3b22d6e2ebf5fb8d5cad18c8dfc61`
 **Scope:** Preserve reachability through strict node contraction and through a sparse directed edge backbone, including when the detail table shows only a page.
 
 ## Invariant
