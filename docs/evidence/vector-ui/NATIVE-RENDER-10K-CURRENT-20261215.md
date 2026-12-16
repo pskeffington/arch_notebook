@@ -24,7 +24,8 @@ The app-only capture is [`NATIVE-RENDER-10K-CURRENT-20261215.png`](NATIVE-RENDER
 |---|---|
 | Current release opens a case and creates a native X11 window | **PASS** |
 | Initial dense overview and Analysis pane visibly render | **PASS**, screenshot evidence |
-| Activate Detect communities and inspect compressed graph interactions | **BLOCKED** — `xdotool` could not initialize an X session for input; no `/dev/uinput` is available. The captured view is before topology detection. |
+| Production headless UI clicks Detect communities and renders quotient interactions | **PASS** — `headless_ui_drives_geodesic_and_detected_community_actions` and `dense_chart_paints_community_quotient_edges_instead_of_sampled_routes`; raw logs: [action](COMMUNITY-ACTION-HEADLESS-UI-CURRENT-20261215.log), [quotient rendering and click](COMMUNITY-QUOTIENT-HEADLESS-UI-CURRENT-20261215.log). |
+| Activate Detect communities and inspect compressed graph interactions in the native window | **BLOCKED** — `xdotool` could not initialize an X session for input; no `/dev/uinput` is available. The captured native view is before topology detection. |
 | GPU/compositor path | **NOT VERIFIED** — `/dev/dri` is absent; screenshot does not establish which renderer path produced the pixels. |
 
 This is a startup/render check only. The 100k/1m headless quotient and worker tests are documented separately in [current-head topology QA](TOPOLOGY-QA-100K-1M-CURRENT-20261215.md). Native pointer review and compressed-graph appearance remain open.
