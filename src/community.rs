@@ -277,10 +277,12 @@ where
 
 /// Directed modularity hierarchy for communication graphs. Directed links
 /// contribute one arc; undirected links contribute one arc in each direction.
-/// Repeated records accumulate as arc weight at entity level. Coarser quotient
-/// arcs sum those record weights. Community connectivity remains weak
-/// connectivity so a one-way communication path can still belong to one
-/// inspectable group.
+/// Each distinct ordered endpoint pair contributes one arc; repeated records
+/// do not increase structural weight. Undirected links contribute one arc in
+/// each direction. Coarser quotient arcs sum those distinct-arc weights.
+/// Community connectivity remains weak connectivity so a one-way
+/// communication path can still belong to one inspectable group. Record
+/// frequency is retained in separate activity and evidence summaries.
 pub(super) fn detected_directed_community_hierarchy<'a, E, L>(
     entities: E,
     edges: L,
