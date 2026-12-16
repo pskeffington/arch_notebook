@@ -34679,16 +34679,15 @@ impl eframe::App for App {
                         } else {
                             std::sync::Arc::new(DenseCommunityGraphOverview::default())
                         };
-                        let overview_edge_indices = if topology_quotient_mode
-                            && !self.show_all_topology_edges
-                        {
-                            dense_community_graph_overview_edge_indices(
-                                community_graph_overview.nodes.len(),
-                                &community_graph_overview.edges,
-                            )
-                        } else {
-                            (0..community_graph_overview.edges.len()).collect()
-                        };
+                        let (overview_edge_indices, overview_uses_dag_reduction) =
+                            if topology_quotient_mode && !self.show_all_topology_edges {
+                                (
+                                    community_graph_overview.overview_edge_indices.clone(),
+                                    community_graph_overview.overview_uses_dag_reduction,
+                                )
+                            } else {
+                                ((0..community_graph_overview.edges.len()).collect(), false)
+                            };
                         if topology_quotient_mode {
                             if topology_overview_pending {
                                 p.text(
@@ -34749,7 +34748,12 @@ impl eframe::App for App {
                                             )
                                         } else {
                                             format!(
-                                                "UNDIRECTED MAXIMUM SPANNING FOREST + CERTIFIED 2-EDGE CUTS · {} / {} {edge_scope} shown · select Show all ties to inspect the rest",
+                                                "{} · {} / {} {edge_scope} shown · select Show all ties to inspect the rest",
+                                                if overview_uses_dag_reduction {
+                                                    "DIRECTED DAG TRANSITIVE REDUCTION + CERTIFIED 2-EDGE CUTS"
+                                                } else {
+                                                    "UNDIRECTED MAXIMUM SPANNING FOREST + CERTIFIED 2-EDGE CUTS"
+                                                },
                                                 overview_edge_indices.len(),
                                                 community_graph_overview.edges.len(),
                                             )
@@ -42178,7 +42182,7 @@ struct DenseCommunityGraphNode {
     within_hierarchy_undirected_record_count: usize,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct DenseCommunityGraphEdge {
     first_node: usize,
     second_node: usize,
@@ -42224,8 +42228,28 @@ fn dense_community_graph_overview_edge_indices(
     node_count: usize,
     edges: &[DenseCommunityGraphEdge],
 ) -> Vec<usize> {
+    dense_community_graph_overview_edge_selection(node_count, edges).0
+}
+
+fn dense_community_graph_overview_edge_selection(
+    node_count: usize,
+    edges: &[DenseCommunityGraphEdge],
+) -> (Vec<usize>, bool) {
     if !dense_community_graph_overview_is_dense(node_count, edges.len()) {
-        return (0..edges.len()).collect();
+        return ((0..edges.len()).collect(), false);
+    }
+
+    // On a directed acyclic overview, use the exact transitive reduction:
+    // unlike an undirected spanning forest, it removes redundant ties while
+    // preserving every directed path between displayed nodes.
+    if let Some(mut reduction) = directed_dag_transitive_reduction_edge_indices(node_count, edges) {
+        for (index, edge) in edges.iter().enumerate() {
+            if edge.is_quotient_two_edge_cut && !reduction.contains(&index) {
+                reduction.push(index);
+            }
+        }
+        reduction.sort_unstable();
+        return (reduction, true);
     }
 
     let mut order: Vec<_> = (0..edges.len()).collect();
@@ -42268,7 +42292,111 @@ fn dense_community_graph_overview_edge_indices(
         }
     }
     result.sort_unstable();
-    result
+    (result, false)
+}
+
+/// Compute an exact transitive reduction for a directed DAG represented by
+/// aggregate edge records. `None` means the graph is cyclic or exceeds the
+/// bounded bitset workspace, so the caller should use its cyclic-graph
+/// fallback. Each selected edge index preserves its recorded direction.
+fn directed_dag_transitive_reduction_edge_indices(
+    node_count: usize,
+    edges: &[DenseCommunityGraphEdge],
+) -> Option<Vec<usize>> {
+    const MAX_REDUCTION_VERTICES: usize = 16_384;
+    const MAX_REDUCTION_ARCS: usize = 250_000;
+    if node_count == 0 || node_count > MAX_REDUCTION_VERTICES {
+        return None;
+    }
+    let mut outgoing = vec![Vec::<(usize, usize)>::new(); node_count];
+    let mut indegree = vec![0_usize; node_count];
+    let mut arc_count = 0_usize;
+    for (edge_index, edge) in edges.iter().enumerate() {
+        if edge.first_node >= node_count || edge.second_node >= node_count {
+            continue;
+        }
+        for (has_arc, from, to) in [
+            (
+                edge.first_to_second_record_count > 0 || edge.undirected_record_count > 0,
+                edge.first_node,
+                edge.second_node,
+            ),
+            (
+                edge.second_to_first_record_count > 0 || edge.undirected_record_count > 0,
+                edge.second_node,
+                edge.first_node,
+            ),
+        ] {
+            if !has_arc {
+                continue;
+            }
+            if from == to {
+                return None;
+            }
+            outgoing[from].push((to, edge_index));
+            indegree[to] = indegree[to].saturating_add(1);
+            arc_count += 1;
+            if arc_count > MAX_REDUCTION_ARCS {
+                return None;
+            }
+        }
+    }
+    if arc_count == 0 {
+        return None;
+    }
+
+    let mut ready = std::collections::VecDeque::new();
+    for (vertex, &degree) in indegree.iter().enumerate() {
+        if degree == 0 {
+            ready.push_back(vertex);
+        }
+    }
+    let mut topological_order = Vec::with_capacity(node_count);
+    while let Some(vertex) = ready.pop_front() {
+        topological_order.push(vertex);
+        for &(target, _) in &outgoing[vertex] {
+            indegree[target] -= 1;
+            if indegree[target] == 0 {
+                ready.push_back(target);
+            }
+        }
+    }
+    if topological_order.len() != node_count {
+        return None;
+    }
+    let mut rank = vec![0_usize; node_count];
+    for (position, &vertex) in topological_order.iter().enumerate() {
+        rank[vertex] = position;
+    }
+    for adjacent in &mut outgoing {
+        adjacent.sort_unstable_by_key(|(target, edge_index)| (rank[*target], *edge_index));
+    }
+
+    let word_count = node_count.div_ceil(64);
+    let mut reachable = vec![vec![0_u64; word_count]; node_count];
+    let mut selected = vec![false; edges.len()];
+    for &vertex in topological_order.iter().rev() {
+        let mut covered = vec![0_u64; word_count];
+        for &(target, edge_index) in &outgoing[vertex] {
+            let mask = 1_u64 << (target % 64);
+            if covered[target / 64] & mask != 0 {
+                continue;
+            }
+            selected[edge_index] = true;
+            covered[target / 64] |= mask;
+            for (word, descendants) in covered.iter_mut().zip(&reachable[target]) {
+                *word |= *descendants;
+            }
+        }
+        reachable[vertex] = covered;
+    }
+    Some(
+        selected
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, keep)| keep.then_some(index))
+            .collect(),
+    )
 }
 
 fn dense_community_graph_overview_is_dense(node_count: usize, edge_count: usize) -> bool {
@@ -42342,6 +42470,8 @@ struct DenseCommunityGraphOverview {
     nodes: Vec<DenseCommunityGraphNode>,
     community_to_node: Vec<Option<usize>>,
     edges: Vec<DenseCommunityGraphEdge>,
+    overview_edge_indices: Vec<usize>,
+    overview_uses_dag_reduction: bool,
     aggregate_edges_complete: bool,
     hierarchy_level: usize,
     hierarchy_level_count: usize,
@@ -43581,7 +43711,7 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; screen compression tries same-SCC neighbors first, then may merge across SCCs to keep the overview bounded; every merge still requires positive directed modularity gain and non-worsening conductance. A node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, the non-trivial k-core, weak ties, and uniquely paired two-edge cuts also constrain merges. Counts for folded ties and records remain available in node details. The dense overview backbone is an undirected maximum spanning forest with certified two-edge-cut ties added back: it reduces clutter, but does not preserve directed reachability, every cycle, shortest paths, or all centrality values. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; screen compression tries same-SCC neighbors first, then may merge across SCCs to keep the overview bounded; every merge still requires positive directed modularity gain and non-worsening conductance. A node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, the non-trivial k-core, weak ties, and uniquely paired two-edge cuts also constrain merges. Counts for folded ties and records remain available in node details. For a directed acyclic overview, the dense edge view uses a transitive reduction that preserves reachability between displayed nodes, plus certified two-edge-cut ties; for cyclic or oversized views it falls back to an undirected maximum spanning forest. Screen-node merges can still overstate reachability, and summaries do not preserve every cycle, shortest path, or centrality value. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_node_hover_text_with_proxy_anchor(
@@ -44813,6 +44943,10 @@ fn dense_community_graph_overview_with_focus_render_data(
     }
 
     overview.edges = edges.into_values().collect();
+    (
+        overview.overview_edge_indices,
+        overview.overview_uses_dag_reduction,
+    ) = dense_community_graph_overview_edge_selection(overview.nodes.len(), &overview.edges);
     overview.aggregate_edges_complete = aggregate_edges_complete;
     overview.hierarchy_level = hierarchy_level;
     overview.hierarchy_level_count = hierarchy_level_count;
@@ -72749,6 +72883,98 @@ mod tests {
     }
 
     #[test]
+    fn dense_dag_overview_uses_reachability_preserving_transitive_reduction() {
+        let mut edges = Vec::new();
+        for first_node in 0..5 {
+            for second_node in first_node + 1..5 {
+                edges.push(super::DenseCommunityGraphEdge {
+                    first_node,
+                    second_node,
+                    relationship_record_count: 1,
+                    first_to_second_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                });
+            }
+        }
+        let selected = super::dense_community_graph_overview_edge_indices(5, &edges);
+        assert_eq!(selected.len(), 4, "complete ordered DAG reduces to a chain");
+        assert!(selected.iter().all(|&index| {
+            let edge = &edges[index];
+            edge.second_node == edge.first_node + 1
+        }));
+
+        let reachable = |indices: &[usize]| {
+            (0..5)
+                .map(|start| {
+                    let mut seen = [false; 5];
+                    let mut stack = vec![start];
+                    seen[start] = true;
+                    while let Some(vertex) = stack.pop() {
+                        for &index in indices {
+                            let edge = &edges[index];
+                            if edge.first_node == vertex
+                                && edge.first_to_second_record_count > 0
+                                && !seen[edge.second_node]
+                            {
+                                seen[edge.second_node] = true;
+                                stack.push(edge.second_node);
+                            }
+                        }
+                    }
+                    seen
+                })
+                .collect::<Vec<_>>()
+        };
+        let all_edges: Vec<_> = (0..edges.len()).collect();
+        assert_eq!(reachable(&selected), reachable(&all_edges));
+
+        let mut undirected_case = edges.clone();
+        undirected_case[0].undirected_record_count = 1;
+        assert!(
+            super::directed_dag_transitive_reduction_edge_indices(5, &undirected_case).is_none(),
+            "undirected ties must be treated as reciprocal arcs"
+        );
+    }
+
+    #[test]
+    #[ignore = "opt-in transitive-reduction scale check for a 10k-node directed DAG"]
+    fn dense_dag_transitive_reduction_scales_and_preserves_chain_reachability() {
+        const NODE_COUNT: usize = 10_000;
+        let mut edges = Vec::with_capacity((NODE_COUNT - 1) * 2);
+        for first_node in 0..NODE_COUNT - 1 {
+            for second_node in [first_node + 1, first_node + 2]
+                .into_iter()
+                .filter(|target| *target < NODE_COUNT)
+            {
+                edges.push(super::DenseCommunityGraphEdge {
+                    first_node,
+                    second_node,
+                    relationship_record_count: 1,
+                    first_to_second_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                });
+            }
+        }
+        let started = std::time::Instant::now();
+        let reduction = super::directed_dag_transitive_reduction_edge_indices(NODE_COUNT, &edges)
+            .expect("forward skip-chain graph is acyclic and within workspace bounds");
+        assert_eq!(reduction.len(), NODE_COUNT - 1);
+        assert!(
+            reduction
+                .iter()
+                .all(|&index| { edges[index].second_node == edges[index].first_node + 1 })
+        );
+        println!(
+            "DAG_TRANSITIVE_REDUCTION vertices={NODE_COUNT} input_arcs={} retained_arcs={} elapsed_ms={:.3}",
+            edges.len(),
+            reduction.len(),
+            started.elapsed().as_secs_f64() * 1_000.0,
+        );
+    }
+
+    #[test]
     fn dense_quotient_canvas_switches_between_backbone_and_all_ties() {
         let mut case: CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
@@ -73136,9 +73362,10 @@ mod tests {
             "non-trivial k-core",
             "uniquely paired two-edge cuts",
             "Counts for folded ties and records remain available",
+            "transitive reduction that preserves reachability between displayed nodes",
             "undirected maximum spanning forest",
-            "does not preserve directed reachability",
-            "every cycle",
+            "overstate reachability",
+            "summaries do not preserve every cycle",
             "Zoom or click a group",
         ] {
             assert!(help.contains(phrase), "missing {phrase:?} in: {help}");
