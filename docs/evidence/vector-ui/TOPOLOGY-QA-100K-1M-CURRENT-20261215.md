@@ -26,6 +26,7 @@ The built executable ran the full release suite with `--test-threads=1`: **PASS*
 |---|---|
 | Dense quotient compression, 100k entities / 1m links / 10k generated communities | **PASS** — 113 displayed nodes, 240 displayed edges; 6.766 ms maximum preparation frame, 0.206 ms dense-overview phase, 1.955 ms maximum warmed frame. |
 | Production proximity worker and bounded map, 100k entities / 1m links | **PASS** — all 100k entities reachable; 88,959 groups, 866,169 interactions, 100k proxy candidates; 48 groups / 48 interactions sampled; 5.282 ms maximum complete frame, below the 16.667 ms test target. |
+| High-zoom chart refresh, 100k entities / 1m links, 3 repeated runs | **PASS** — latest complete geometry in 12.379–15.423 ms; maximum 20-step zoom frame 3.153–4.147 ms; 34,998 visible entities and 1,533 rendered shapes each run. |
 | Native GPU/compositor timing and pointer/visual review | **NOT VERIFIED** — these are headless CPU tests. |
 | Real Clinton corpus topology | **NOT RUN** — the required mounted corpus is absent in this environment; synthetic fixtures do not substitute for it. |
 
@@ -37,6 +38,8 @@ ARCH_NOTEBOOK_TOPOLOGY_100K_1M_FRAME_BUDGET=1 <test-executable> tests::million_l
 ```
 
 Raw measurements are retained in [`TOPOLOGY-QA-100K-1M-CURRENT-20261215.log`](TOPOLOGY-QA-100K-1M-CURRENT-20261215.log) and [`PROXIMITY-QA-100K-1M-CURRENT-20261215.log`](PROXIMITY-QA-100K-1M-CURRENT-20261215.log).
+
+The three high-zoom refresh runs are in [`HIGH-ZOOM-100K-1M-CURRENT-20261215.log`](HIGH-ZOOM-100K-1M-CURRENT-20261215.log).
 
 ## Findings and next work
 
