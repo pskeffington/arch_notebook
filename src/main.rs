@@ -20165,6 +20165,7 @@ fn community_quotient_layout(analysis: &CommunityAnalysis) -> Vec<(u16, u16)> {
             seed: 0x514f_5449_454e_5447,
         },
     );
+    let positions = fit_quotient_layout_to_viewport(positions);
     positions
         .into_iter()
         .map(|(x, y)| {
@@ -20174,6 +20175,40 @@ fn community_quotient_layout(analysis: &CommunityAnalysis) -> Vec<(u16, u16)> {
             )
         })
         .collect()
+}
+
+/// Expand the force-directed result to use the graph canvas while preserving
+/// its aspect ratio. Dense connected quotients otherwise settle into a small
+/// central knot even though the viewport has ample room to separate groups.
+fn fit_quotient_layout_to_viewport(mut positions: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
+    const VIEWPORT_PADDING: f32 = 0.08;
+    let Some(first) = positions.first().copied() else {
+        return positions;
+    };
+    if positions.len() == 1 {
+        return vec![(0.5, 0.5)];
+    }
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (first.0, first.0, first.1, first.1);
+    for &(x, y) in &positions[1..] {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    let span_x = max_x - min_x;
+    let span_y = max_y - min_y;
+    let span = span_x.max(span_y);
+    if !span.is_finite() || span <= f32::EPSILON {
+        return positions;
+    }
+    let scale = (1.0 - 2.0 * VIEWPORT_PADDING) / span;
+    let center_x = (min_x + max_x) * 0.5;
+    let center_y = (min_y + max_y) * 0.5;
+    for (x, y) in &mut positions {
+        *x = (0.5 + (*x - center_x) * scale).clamp(VIEWPORT_PADDING, 1.0 - VIEWPORT_PADDING);
+        *y = (0.5 + (*y - center_y) * scale).clamp(VIEWPORT_PADDING, 1.0 - VIEWPORT_PADDING);
+    }
+    positions
 }
 
 fn community_hierarchy_quotient_layout(analysis: &CommunityAnalysis) -> Vec<Vec<(u16, u16)>> {
@@ -20251,6 +20286,7 @@ fn community_hierarchy_quotient_layout(analysis: &CommunityAnalysis) -> Vec<Vec<
                 seed: 0x4849_4552_4152_4348 ^ level_index as u64,
             },
         );
+        let positions = fit_quotient_layout_to_viewport(positions);
         layouts.push(
             positions
                 .into_iter()
@@ -33860,8 +33896,8 @@ impl eframe::App for App {
                                         self.community_graph_edge_offset = page_end;
                                     }
                                 } else if self.community_analysis_worker.is_some() {
-                                    ui.add_enabled(false, egui::Button::new("Detecting communities…"));
-                                } else if ui.small_button("Detect communities").clicked() {
+                                    ui.add_enabled(false, egui::Button::new("Building topology graph…"));
+                                } else if ui.small_button("Build topology graph").clicked() {
                                     self.start_community_analysis(ctx);
                                 }
                                 ui.label(egui::RichText::new("Exploratory link partition; not a real-world affiliation claim.").small().color(muted));
@@ -34315,7 +34351,7 @@ impl eframe::App for App {
                                     )
                                 } else {
                                     format!(
-                                        "DENSE OVERVIEW · {visible_entities} nodes condensed to {visible_marks} spatial marks · detect communities for group colors and proxy rings"
+                                "DENSE OVERVIEW · {visible_entities} entity nodes condensed to {visible_marks} spatial marks · build the topology graph to see group-to-group links"
                                     )
                                 }
                             } else if !focused_route_indices.is_empty() {
@@ -38416,13 +38452,13 @@ impl eframe::App for App {
                                 "All entities and records in the active chart · display selections and timeline filters do not change this exploratory partition. It does not identify real-world groups.",
                             ).small().color(muted));
                             if self.community_analysis_worker.is_some() {
-                                ui.add_enabled(false, egui::Button::new("Detecting communities…"));
+                                ui.add_enabled(false, egui::Button::new("Building topology graph…"));
                                 ui.label(egui::RichText::new(
                                     "The chart remains interactive while this analysis runs.",
                                 ).small().color(muted));
                             } else if ui
-                                .button("Detect communities")
-                                .on_hover_text("Detect structural communities and summarize recorded cross-community links.")
+                                .button("Build topology graph")
+                                .on_hover_text("Build a graph of detected communities and summarize their recorded links.")
                                 .clicked()
                             {
                                 self.start_community_analysis(ui.ctx());
@@ -68276,7 +68312,7 @@ mod tests {
         assert!(
             overview_text
                 .iter()
-                .any(|text| text == "Detect communities"),
+                .any(|text| text == "Build topology graph"),
             "large charts should expose topology analysis at the chart itself"
         );
         assert!(
@@ -70010,7 +70046,7 @@ mod tests {
             &mut app,
             &mut frame,
             &mut time,
-            "Detect communities",
+            "Build topology graph",
             egui::pos2(1_030.0, 780.0),
         );
         let _starting_community_frame = click_headless_visible_text(
@@ -70019,7 +70055,7 @@ mod tests {
             &mut frame,
             &mut time,
             &visible_detect,
-            "Detect communities",
+            "Build topology graph",
         );
         assert!(app.community_analysis_worker.is_some());
         assert!(app.community_analysis.is_none());
@@ -75261,6 +75297,38 @@ mod tests {
             "the worker's community-level articulation index accounts for each articulation entity once"
         );
         let coarsest_level = hierarchy_level_count.saturating_sub(1);
+        let coarse_positions = &analysis.hierarchy_positions[coarsest_level];
+        let coarse_span_x = coarse_positions
+            .iter()
+            .map(|position| position.0)
+            .max()
+            .unwrap_or(0)
+            - coarse_positions
+                .iter()
+                .map(|position| position.0)
+                .min()
+                .unwrap_or(0);
+        let coarse_span_y = coarse_positions
+            .iter()
+            .map(|position| position.1)
+            .max()
+            .unwrap_or(0)
+            - coarse_positions
+                .iter()
+                .map(|position| position.1)
+                .min()
+                .unwrap_or(0);
+        println!(
+            "COMMUNITY_HIERARCHY_LAYOUT_FIT coarse_groups={} span_x={} span_y={} normalized_span={:.3}",
+            community_counts[coarsest_level],
+            coarse_span_x,
+            coarse_span_y,
+            coarse_span_x.max(coarse_span_y) as f64 / u16::MAX as f64,
+        );
+        assert!(
+            coarse_span_x.max(coarse_span_y) >= (u16::MAX as f32 * 0.70) as u16,
+            "production coarse graph should fill the canvas while leaving child-layout margins"
+        );
         assert_eq!(
             app.chart_zoom,
             super::dense_topology_coarsest_overview_zoom(hierarchy_level_count),
@@ -76146,14 +76214,16 @@ mod tests {
             (7_864, 52_428),
             (57_327, 13_107),
             (58_638, 52_428),
+            (32_768, 6_554),
+            (32_768, 58_982),
         ];
         let analysis = super::CommunityAnalysis {
-            groups: (1..=4)
+            groups: (1..=6)
                 .map(|entity| vec![Uuid::from_u128(entity)])
                 .collect(),
             hierarchy_levels: vec![
-                vec![vec![0], vec![1], vec![2], vec![3]],
-                vec![vec![0, 1], vec![2, 3]],
+                vec![vec![0], vec![1], vec![2], vec![3], vec![4], vec![5]],
+                vec![vec![0, 1], vec![2, 3], vec![4, 5]],
             ],
             interactions: vec![
                 super::CommunityInteraction {
@@ -76163,8 +76233,8 @@ mod tests {
                     ..Default::default()
                 },
                 super::CommunityInteraction {
-                    first_community: 1,
-                    second_community: 3,
+                    first_community: 2,
+                    second_community: 4,
                     distinct_endpoint_pair_count: 1,
                     ..Default::default()
                 },
@@ -76181,7 +76251,7 @@ mod tests {
             first[0], base_positions,
             "base layout offsets are nested beneath their graph-level parents"
         );
-        assert_eq!(first[1].len(), 2);
+        assert_eq!(first[1].len(), 3);
         let original_child_centroid = (
             ((base_positions[0].0 as usize + base_positions[1].0 as usize) / 2) as u16,
             ((base_positions[0].1 as usize + base_positions[1].1 as usize) / 2) as u16,
@@ -76191,7 +76261,8 @@ mod tests {
             "parent positions follow the weighted parent graph rather than raw child centroids"
         );
         assert_ne!(first[1][0], first[1][1]);
-        for (parent_id, child_ids) in [[0, 1], [2, 3]].iter().enumerate() {
+        assert_ne!(first[1][1], first[1][2]);
+        for (parent_id, child_ids) in [[0, 1], [2, 3], [4, 5]].iter().enumerate() {
             let child_center = (
                 ((first[0][child_ids[0]].0 as usize + first[0][child_ids[1]].0 as usize) / 2)
                     as u16,
@@ -76211,6 +76282,62 @@ mod tests {
             super::community_hierarchy_quotient_layout(&without_edges)[1],
             "distinct-pair parent ties affect the coarse layout"
         );
+    }
+
+    #[test]
+    fn dense_parent_quotient_layout_uses_the_available_graph_canvas() {
+        let group_count = 8;
+        let base_count = group_count * 2;
+        let mut analysis = super::CommunityAnalysis {
+            groups: (0..base_count)
+                .map(|index| vec![Uuid::from_u128(index as u128 + 1)])
+                .collect(),
+            hierarchy_levels: vec![
+                (0..base_count).map(|index| vec![index]).collect(),
+                (0..group_count)
+                    .map(|parent| vec![parent * 2, parent * 2 + 1])
+                    .collect(),
+            ],
+            interactions: (0..group_count)
+                .flat_map(|first_parent| {
+                    (first_parent + 1..group_count).map(move |second_parent| {
+                        super::CommunityInteraction {
+                            first_community: first_parent * 2,
+                            second_community: second_parent * 2,
+                            distinct_endpoint_pair_count: 100,
+                            ..Default::default()
+                        }
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        };
+        analysis.quotient_positions = super::community_quotient_layout(&analysis);
+
+        let layouts = super::community_hierarchy_quotient_layout(&analysis);
+        let parents = &layouts[1];
+        let span_x = parents.iter().map(|position| position.0).max().unwrap()
+            - parents.iter().map(|position| position.0).min().unwrap();
+        let span_y = parents.iter().map(|position| position.1).max().unwrap()
+            - parents.iter().map(|position| position.1).min().unwrap();
+
+        assert_eq!(parents.len(), group_count);
+        println!(
+            "QUOTIENT_LAYOUT_FIT parents={group_count} span_x={} span_y={} normalized_span={:.3}",
+            span_x,
+            span_y,
+            span_x.max(span_y) as f64 / u16::MAX as f64,
+        );
+        assert!(
+            span_x.max(span_y) >= (u16::MAX as f32 * 0.71) as u16,
+            "dense coarse topology should occupy most of the available graph canvas while leaving room for its nested child layout, observed spans {span_x}×{span_y}"
+        );
+        assert!(parents.iter().all(|(x, y)| {
+            (u16::MAX as f32 * 0.07) as u16 <= *x
+                && *x <= (u16::MAX as f32 * 0.93) as u16
+                && (u16::MAX as f32 * 0.07) as u16 <= *y
+                && *y <= (u16::MAX as f32 * 0.93) as u16
+        }));
     }
 
     #[test]
