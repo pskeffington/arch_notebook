@@ -73277,7 +73277,7 @@ mod tests {
         let hierarchy_levels = vec![(0..groups.len()).map(|community| vec![community]).collect()];
         let (hierarchy_interactions, _) =
             super::build_hierarchy_interactions(&interactions, &hierarchy_levels, groups.len());
-        let quotient_positions = (0..groups.len())
+        let mut quotient_positions: Vec<_> = (0..groups.len())
             .map(|community| {
                 let angle = std::f32::consts::TAU * community as f32 / groups.len() as f32;
                 let x = 0.5 + angle.cos() * 0.35;
@@ -73288,6 +73288,8 @@ mod tests {
                 )
             })
             .collect();
+        quotient_positions[1] = quotient_positions[0];
+        quotient_positions[5] = quotient_positions[4];
         let mut app = App::automation_context(case, "/tmp/dense-quotient-backbone-ui.case.json");
         app.page = super::WorkspacePage::Chart;
         app.chart_zoom = 1.0;
@@ -73336,7 +73338,7 @@ mod tests {
             .as_ref()
             .expect("rendered topology overview is cached")
             .overview;
-        assert_eq!(overview.edges.len(), 45);
+        assert_eq!(overview.edges.len(), 28);
         assert!(overview.aggregate_edges_complete);
         let (backbone_edges, uses_dag_reduction) =
             super::dense_community_graph_overview_edge_selection(
@@ -73345,26 +73347,91 @@ mod tests {
             );
         let full_edge_count = overview.edges.len();
         assert!(uses_dag_reduction);
-        assert_eq!(backbone_edges.len(), 9, "complete DAG reduces to a chain");
+        assert_eq!(
+            overview.nodes.len(),
+            8,
+            "two community pairs screen-compress"
+        );
+        assert_eq!(
+            full_edge_count, 28,
+            "compressed complete DAG stays complete"
+        );
+        assert_eq!(backbone_edges.len(), 7, "eight-node DAG reduces to a chain");
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .filter(|node| node.quotient_vertex_count == 2)
+                .count(),
+            2,
+            "two displayed nodes each represent two hierarchy vertices"
+        );
+        let displayed_reachability = |indices: &[usize]| {
+            (0..overview.nodes.len())
+                .map(|start| {
+                    let mut seen = vec![false; overview.nodes.len()];
+                    let mut pending = vec![start];
+                    seen[start] = true;
+                    while let Some(source) = pending.pop() {
+                        for &index in indices {
+                            let edge = &overview.edges[index];
+                            let forward = edge.first_to_second_record_count > 0
+                                || edge.undirected_record_count > 0;
+                            let reverse = edge.second_to_first_record_count > 0
+                                || edge.undirected_record_count > 0;
+                            let target = if edge.first_node == source && forward {
+                                Some(edge.second_node)
+                            } else if edge.second_node == source && reverse {
+                                Some(edge.first_node)
+                            } else {
+                                None
+                            };
+                            if let Some(target) = target
+                                && !seen[target]
+                            {
+                                seen[target] = true;
+                                pending.push(target);
+                            }
+                        }
+                    }
+                    seen
+                })
+                .collect::<Vec<_>>()
+        };
+        let every_edge: Vec<_> = (0..full_edge_count).collect();
+        assert_eq!(
+            displayed_reachability(&backbone_edges),
+            displayed_reachability(&every_edge),
+            "DAG edge reduction preserves reachability after screen compression"
+        );
         let texts = collect_headless_texts(&shapes);
         assert!(texts.iter().any(|text| text == "Show all ties"));
         assert!(texts.iter().any(|text| {
             text.starts_with("DIRECTED DAG TRANSITIVE REDUCTION")
-                && text.contains("9 / 45 aggregate ties shown")
+                && text.contains("7 / 28 aggregate ties shown")
         }));
-        fn count_lines(shape: &egui::epaint::Shape, color: egui::Color32) -> usize {
+        fn count_lines(shape: &egui::epaint::Shape, colors: &[egui::Color32]) -> usize {
             match shape {
-                egui::epaint::Shape::LineSegment { stroke, .. } if stroke.color == color => 1,
-                egui::epaint::Shape::Vec(children) => {
-                    children.iter().map(|shape| count_lines(shape, color)).sum()
+                egui::epaint::Shape::LineSegment { stroke, .. }
+                    if colors.contains(&stroke.color) =>
+                {
+                    1
                 }
+                egui::epaint::Shape::Vec(children) => children
+                    .iter()
+                    .map(|shape| count_lines(shape, colors))
+                    .sum(),
                 _ => 0,
             }
         }
-        let edge_color = super::dense_community_graph_edge_stroke(&overview.edges[0]).color;
+        let edge_colors: Vec<_> = overview
+            .edges
+            .iter()
+            .map(|edge| super::dense_community_graph_edge_stroke(edge).color)
+            .collect();
         let backbone_line_count: usize = shapes
             .iter()
-            .map(|clipped| count_lines(&clipped.shape, edge_color))
+            .map(|clipped| count_lines(&clipped.shape, &edge_colors))
             .sum();
         assert_eq!(backbone_line_count, backbone_edges.len());
 
@@ -73383,11 +73450,11 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|text| text.starts_with("ALL 45 aggregate ties SHOWN"))
+                .any(|text| text.starts_with("ALL 28 aggregate ties SHOWN"))
         );
         let all_ties_line_count: usize = shapes
             .iter()
-            .map(|clipped| count_lines(&clipped.shape, edge_color))
+            .map(|clipped| count_lines(&clipped.shape, &edge_colors))
             .sum();
         assert_eq!(all_ties_line_count, full_edge_count);
     }
