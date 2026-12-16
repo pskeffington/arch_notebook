@@ -34063,13 +34063,17 @@ impl eframe::App for App {
                                         analysis.groups.len(),
                                         analysis.cross_community_record_count,
                                     ));
-                                    ui.checkbox(
+                                    let preserve_sccs_changed = ui.checkbox(
                                         &mut self.preserve_topology_sccs,
                                         "Preserve SCCs",
                                     )
                                     .on_hover_text(
-                                        "Prevents screen-space merges across directed strongly connected components. The overview may show more nodes when that is required to preserve reachability groups.",
-                                    );
+                                        "Prevents screen-space merges across directed strongly connected components. In a complete, bounded, dense cyclic overview, the edge backbone also preserves all-pairs reachability using inward/outward SCC trees and a transitive reduction of the condensation DAG. An incomplete DAG page only preserves reachability in that page; incomplete cyclic pages and graphs above the reduction workspace use the undirected forest fallback and do not claim full-graph reachability preservation.",
+                                    )
+                                    .changed();
+                                    if preserve_sccs_changed {
+                                        self.community_graph_edge_offset = 0;
+                                    }
                                     let edge_count = self.chart_topology_focus.as_ref().map_or(
                                         analysis.interactions.len(),
                                         |_| {
@@ -34145,6 +34149,9 @@ impl eframe::App for App {
                                     {
                                         self.show_all_topology_edges =
                                             !self.show_all_topology_edges;
+                                        if !self.show_all_topology_edges {
+                                            self.community_graph_edge_offset = 0;
+                                        }
                                     }
                                 } else if self.community_analysis_worker.is_some() {
                                     ui.add_enabled(false, egui::Button::new("Building topology graph…"));
@@ -34692,14 +34699,30 @@ impl eframe::App for App {
                         } else {
                             std::sync::Arc::new(DenseCommunityGraphOverview::default())
                         };
-                        let (overview_edge_indices, overview_uses_dag_reduction) =
-                            if topology_quotient_mode && !self.show_all_topology_edges {
+                        let full_reachability_backbone_active = topology_quotient_mode
+                            && !self.show_all_topology_edges
+                            && self.preserve_topology_sccs
+                            && community_graph_overview
+                                .reachability_backbone_edges
+                                .is_some();
+                        let overview_draw_edges = if full_reachability_backbone_active {
+                            community_graph_overview
+                                .reachability_backbone_edges
+                                .as_deref()
+                                .unwrap_or(&community_graph_overview.edges)
+                        } else {
+                            &community_graph_overview.edges
+                        };
+                        let (overview_edge_indices, overview_uses_reachability_reduction) =
+                            if full_reachability_backbone_active {
+                                ((0..overview_draw_edges.len()).collect(), true)
+                            } else if topology_quotient_mode && !self.show_all_topology_edges {
                                 (
                                     community_graph_overview.overview_edge_indices.clone(),
-                                    community_graph_overview.overview_uses_dag_reduction,
+                                    community_graph_overview.overview_uses_reachability_reduction,
                                 )
                             } else {
-                                ((0..community_graph_overview.edges.len()).collect(), false)
+                                ((0..overview_draw_edges.len()).collect(), false)
                             };
                         if topology_quotient_mode {
                             if topology_overview_pending {
@@ -34716,12 +34739,18 @@ impl eframe::App for App {
                                     .iter()
                                     .map(|node| node.internal_interaction_count)
                                     .sum();
-                                let aggregate_edge_status = if community_graph_overview
-                                    .aggregate_edges_complete
-                                {
+                                let aggregate_edge_status = if full_reachability_backbone_active {
+                                    "GLOBAL REACHABILITY BACKBONE · DETAIL EDGE PAGE AVAILABLE"
+                                } else if community_graph_overview.aggregate_edges_complete {
                                     "VISIBLE EDGES COMPLETE"
                                 } else {
                                     "240 EDGE BUDGET · DETAIL PAGE"
+                                };
+                                let external_edge_count = if full_reachability_backbone_active {
+                                    community_graph_overview
+                                        .reachability_backbone_source_edge_count
+                                } else {
+                                    community_graph_overview.edges.len()
                                 };
                                 p.text(
                                     rect.left_top() + egui::vec2(16.0, 46.0),
@@ -34732,17 +34761,18 @@ impl eframe::App for App {
                                         community_graph_overview.hierarchy_level_count,
                                         community_graph_overview.topology_community_count,
                                         community_graph_overview.nodes.len(),
-                                        community_graph_overview.edges.len(),
+                                        external_edge_count,
                                         internal_tie_count,
                                         aggregate_edge_status,
                                     ),
                                     egui::FontId::proportional(8.0),
                                     egui::Color32::from_rgb(145, 178, 190),
                                 );
-                                if dense_community_graph_overview_is_dense(
-                                    community_graph_overview.nodes.len(),
-                                    community_graph_overview.edges.len(),
-                                )
+                                if full_reachability_backbone_active
+                                    || dense_community_graph_overview_is_dense(
+                                        community_graph_overview.nodes.len(),
+                                        overview_draw_edges.len(),
+                                    )
                                 {
                                     let edge_scope = if community_graph_overview
                                         .aggregate_edges_complete
@@ -34759,16 +34789,33 @@ impl eframe::App for App {
                                                 "ALL {} {edge_scope} SHOWN · arrows preserve direction · backbone mode available",
                                                 community_graph_overview.edges.len(),
                                             )
+                                        } else if full_reachability_backbone_active {
+                                            format!(
+                                                "DIRECTED SCC-CONDENSATION REACHABILITY BACKBONE · {} / {} full quotient ties shown · detail page remains available",
+                                                overview_draw_edges.len(),
+                                                community_graph_overview.reachability_backbone_source_edge_count,
+                                            )
                                         } else {
                                             format!(
                                                 "{} · {} / {} {edge_scope} shown · select Show all ties to inspect the rest",
-                                                if overview_uses_dag_reduction {
+                                                if overview_uses_reachability_reduction
+                                                    && self.preserve_topology_sccs
+                                                    && community_graph_overview.aggregate_edges_complete
+                                                {
+                                                    "DIRECTED SCC-CONDENSATION REACHABILITY BACKBONE + CERTIFIED 2-EDGE CUTS"
+                                                } else if overview_uses_reachability_reduction {
                                                     "DIRECTED DAG TRANSITIVE REDUCTION + CERTIFIED 2-EDGE CUTS"
+                                                } else if self.preserve_topology_sccs
+                                                    && !community_graph_overview.aggregate_edges_complete
+                                                {
+                                                    "UNDIRECTED MAXIMUM SPANNING FOREST · PAGE ONLY · FULL-GRAPH REACHABILITY NOT ASSERTED"
+                                                } else if self.preserve_topology_sccs {
+                                                    "UNDIRECTED MAXIMUM SPANNING FOREST · DIRECTED REACHABILITY NOT PRESERVED"
                                                 } else {
                                                     "UNDIRECTED MAXIMUM SPANNING FOREST + CERTIFIED 2-EDGE CUTS"
                                                 },
                                                 overview_edge_indices.len(),
-                                                community_graph_overview.edges.len(),
+                                                overview_draw_edges.len(),
                                             )
                                         },
                                         egui::FontId::proportional(8.0),
@@ -34799,7 +34846,7 @@ impl eframe::App for App {
                             let pointer = response.hover_pos();
                             let mut nearest_hover: Option<(f32, String)> = None;
                             for &edge_index in &overview_edge_indices {
-                                let Some(edge) = community_graph_overview.edges.get(edge_index)
+                                let Some(edge) = overview_draw_edges.get(edge_index)
                                 else {
                                     continue;
                                 };
@@ -42260,6 +42307,15 @@ fn dense_community_graph_overview_edge_selection(
     node_count: usize,
     edges: &[DenseCommunityGraphEdge],
 ) -> (Vec<usize>, bool) {
+    dense_community_graph_overview_edge_selection_with_policy(node_count, edges, false, true)
+}
+
+fn dense_community_graph_overview_edge_selection_with_policy(
+    node_count: usize,
+    edges: &[DenseCommunityGraphEdge],
+    preserve_sccs: bool,
+    aggregate_edges_complete: bool,
+) -> (Vec<usize>, bool) {
     if !dense_community_graph_overview_is_dense(node_count, edges.len()) {
         return ((0..edges.len()).collect(), false);
     }
@@ -42282,6 +42338,18 @@ fn dense_community_graph_overview_edge_selection(
         }
         reduction.sort_unstable();
         return (reduction, true);
+    }
+
+    // When the complete cyclic quotient is available, an SCC decomposition
+    // turns it into a condensation DAG. Directed in/out arborescences retain
+    // strong connectivity inside each SCC, and a transitive reduction of the
+    // condensation DAG retains reachability between SCCs. Never apply this
+    // guarantee to a paged edge subset or to bounded mode's mixed-SCC nodes.
+    if preserve_sccs && aggregate_edges_complete {
+        if let Some(reduction) = directed_scc_reachability_reduction_edge_indices(node_count, edges)
+        {
+            return (reduction, true);
+        }
     }
 
     let mut order: Vec<_> = (0..edges.len()).collect();
@@ -42431,6 +42499,189 @@ fn directed_dag_transitive_reduction_edge_indices(
     )
 }
 
+/// Select a sparse directed subgraph that preserves all-pairs reachability.
+/// Each SCC keeps an outward and inward spanning arborescence rooted at one
+/// member; the SCC condensation DAG keeps its transitive reduction. Only
+/// bounded, complete quotients are accepted so a partial edge page cannot be
+/// mistaken for the source topology.
+fn directed_scc_reachability_reduction_edge_indices(
+    node_count: usize,
+    edges: &[DenseCommunityGraphEdge],
+) -> Option<Vec<usize>> {
+    const MAX_REDUCTION_VERTICES: usize = 16_384;
+    const MAX_REDUCTION_ARCS: usize = 250_000;
+    if node_count == 0 {
+        return Some(Vec::new());
+    }
+    if node_count > MAX_REDUCTION_VERTICES {
+        return None;
+    }
+
+    let mut outgoing = vec![Vec::<(usize, usize)>::new(); node_count];
+    let mut incoming = vec![Vec::<(usize, usize)>::new(); node_count];
+    let mut arcs = Vec::new();
+    for (edge_index, edge) in edges.iter().enumerate() {
+        if edge.first_node >= node_count
+            || edge.second_node >= node_count
+            || edge.first_node == edge.second_node
+        {
+            continue;
+        }
+        for (has_arc, source, target) in [
+            (
+                edge.first_to_second_record_count > 0 || edge.undirected_record_count > 0,
+                edge.first_node,
+                edge.second_node,
+            ),
+            (
+                edge.second_to_first_record_count > 0 || edge.undirected_record_count > 0,
+                edge.second_node,
+                edge.first_node,
+            ),
+        ] {
+            if !has_arc {
+                continue;
+            }
+            arcs.push((source, target));
+            outgoing[source].push((target, edge_index));
+            incoming[target].push((source, edge_index));
+            if arcs.len() > MAX_REDUCTION_ARCS {
+                return None;
+            }
+        }
+    }
+
+    let strong_components = quotient_strongly_connected_components(node_count, &arcs);
+    let component_count = strong_components
+        .iter()
+        .copied()
+        .max()
+        .map_or(0, |maximum| maximum + 1);
+    if component_count == 0 {
+        return Some(Vec::new());
+    }
+
+    let mut members = vec![Vec::new(); component_count];
+    for (vertex, &component) in strong_components.iter().enumerate() {
+        members[component].push(vertex);
+    }
+
+    // Keep one source edge as a witness for each condensation-DAG arc. The
+    // within-SCC arborescences provide paths to and from these witnesses.
+    let mut condensation_representatives = BTreeMap::<(usize, usize), usize>::new();
+    for (edge_index, edge) in edges.iter().enumerate() {
+        if edge.first_node >= node_count || edge.second_node >= node_count {
+            continue;
+        }
+        for (has_arc, source, target) in [
+            (
+                edge.first_to_second_record_count > 0 || edge.undirected_record_count > 0,
+                edge.first_node,
+                edge.second_node,
+            ),
+            (
+                edge.second_to_first_record_count > 0 || edge.undirected_record_count > 0,
+                edge.second_node,
+                edge.first_node,
+            ),
+        ] {
+            if !has_arc {
+                continue;
+            }
+            let source_component = strong_components[source];
+            let target_component = strong_components[target];
+            if source_component != target_component {
+                condensation_representatives
+                    .entry((source_component, target_component))
+                    .or_insert(edge_index);
+            }
+        }
+    }
+
+    let mut condensation_edges = Vec::with_capacity(condensation_representatives.len());
+    let mut representative_indices = Vec::with_capacity(condensation_representatives.len());
+    for (&(source_component, target_component), &edge_index) in &condensation_representatives {
+        condensation_edges.push(DenseCommunityGraphEdge {
+            first_node: source_component,
+            second_node: target_component,
+            first_to_second_record_count: 1,
+            distinct_endpoint_pair_count: 1,
+            ..Default::default()
+        });
+        representative_indices.push(edge_index);
+    }
+    let reduced_condensation_edges = if condensation_edges.is_empty() {
+        Vec::new()
+    } else {
+        directed_dag_transitive_reduction_edge_indices(component_count, &condensation_edges)?
+    };
+
+    let mut selected = vec![false; edges.len()];
+    for condensation_edge_index in reduced_condensation_edges {
+        let source_edge = *representative_indices.get(condensation_edge_index)?;
+        selected[source_edge] = true;
+    }
+
+    let mut visited = vec![false; node_count];
+    let mut pending = Vec::new();
+    for (component, component_members) in members.iter().enumerate() {
+        let Some(&root) = component_members.first() else {
+            continue;
+        };
+        for &member in component_members {
+            visited[member] = false;
+        }
+        visited[root] = true;
+        pending.push(root);
+        while let Some(source) = pending.pop() {
+            for &(target, edge_index) in &outgoing[source] {
+                if strong_components[target] == component && !visited[target] {
+                    visited[target] = true;
+                    selected[edge_index] = true;
+                    pending.push(target);
+                }
+            }
+        }
+        if component_members.iter().any(|&member| !visited[member]) {
+            return None;
+        }
+
+        for &member in component_members {
+            visited[member] = false;
+        }
+        visited[root] = true;
+        pending.push(root);
+        while let Some(target) = pending.pop() {
+            for &(source, edge_index) in &incoming[target] {
+                if strong_components[source] == component && !visited[source] {
+                    visited[source] = true;
+                    selected[edge_index] = true;
+                    pending.push(source);
+                }
+            }
+        }
+        if component_members.iter().any(|&member| !visited[member]) {
+            return None;
+        }
+    }
+
+    // Keep the certified sparse separators visible even when redundant for
+    // reachability; the extra edges are real source ties and cannot invent a
+    // path that was absent from the input graph.
+    for (edge_index, edge) in edges.iter().enumerate() {
+        if edge.is_quotient_two_edge_cut {
+            selected[edge_index] = true;
+        }
+    }
+    Some(
+        selected
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, keep)| keep.then_some(index))
+            .collect(),
+    )
+}
+
 fn dense_community_graph_overview_is_dense(node_count: usize, edge_count: usize) -> bool {
     node_count > 2 && edge_count.saturating_mul(2) > node_count.saturating_mul(3)
 }
@@ -42502,8 +42753,13 @@ struct DenseCommunityGraphOverview {
     nodes: Vec<DenseCommunityGraphNode>,
     community_to_node: Vec<Option<usize>>,
     edges: Vec<DenseCommunityGraphEdge>,
+    /// Full-quotient sparse edges used only when strict mode can certify
+    /// reachability across a complete, bounded source graph. `edges` remains
+    /// the paged detail surface for Show all ties.
+    reachability_backbone_edges: Option<Vec<DenseCommunityGraphEdge>>,
+    reachability_backbone_source_edge_count: usize,
     overview_edge_indices: Vec<usize>,
-    overview_uses_dag_reduction: bool,
+    overview_uses_reachability_reduction: bool,
     aggregate_edges_complete: bool,
     hierarchy_level: usize,
     hierarchy_level_count: usize,
@@ -42875,6 +43131,76 @@ fn dense_community_graph_add_edge_summary(
         Some(existing) if existing == summary.two_edge_cut_scan_status => Some(existing),
         Some(_) => Some(TwoEdgeCutScanStatus::NotComputed),
     };
+}
+
+fn dense_community_graph_reachability_backbone_from_summaries(
+    node_count: usize,
+    hierarchy_vertex_to_node: &[Option<usize>],
+    summaries: &[HierarchyInteractionSummary],
+    bridges: Option<&HashSet<(usize, usize)>>,
+    two_edge_cut_flags: Option<&[bool]>,
+    two_edge_cut_scan_status: Option<TwoEdgeCutScanStatus>,
+    low_strength_flags: Option<&[bool]>,
+) -> Option<(Vec<DenseCommunityGraphEdge>, usize)> {
+    const MAX_SOURCE_EDGE_PAIRS: usize = 250_000;
+    if node_count == 0 || node_count > 16_384 {
+        return None;
+    }
+    let mut aggregate = BTreeMap::<(usize, usize), DenseCommunityGraphEdge>::new();
+    let mut scratch_overview = DenseCommunityGraphOverview::default();
+    for (summary_index, source_summary) in summaries.iter().enumerate() {
+        let (Some(Some(first_node)), Some(Some(second_node))) = (
+            hierarchy_vertex_to_node.get(source_summary.first_community),
+            hierarchy_vertex_to_node.get(source_summary.second_community),
+        ) else {
+            continue;
+        };
+        if first_node == second_node {
+            continue;
+        }
+        let pair = (
+            (*first_node).min(*second_node),
+            (*first_node).max(*second_node),
+        );
+        if !aggregate.contains_key(&pair) && aggregate.len() >= MAX_SOURCE_EDGE_PAIRS {
+            return None;
+        }
+        let mut summary = *source_summary;
+        if let Some(flags) = low_strength_flags {
+            summary.is_low_relative_strength = flags.get(summary_index).copied().unwrap_or(false);
+        }
+        if let Some(flags) = two_edge_cut_flags {
+            summary.is_two_edge_cut = flags.get(summary_index).copied().unwrap_or(false);
+        }
+        if let Some(status) = two_edge_cut_scan_status {
+            summary.two_edge_cut_scan_status = status;
+        }
+        let is_bridge = bridges.is_some_and(|set| {
+            set.contains(&(
+                summary.first_community.min(summary.second_community),
+                summary.first_community.max(summary.second_community),
+            ))
+        });
+        dense_community_graph_add_edge_summary(
+            &mut scratch_overview,
+            &mut aggregate,
+            *first_node,
+            *second_node,
+            summary,
+            is_bridge,
+            summary.is_two_edge_cut,
+        );
+    }
+
+    let source_edge_count = aggregate.len();
+    let source_edges: Vec<_> = aggregate.into_values().collect();
+    let selected_indices =
+        directed_scc_reachability_reduction_edge_indices(node_count, &source_edges)?;
+    let backbone = selected_indices
+        .into_iter()
+        .filter_map(|index| source_edges.get(index).cloned())
+        .collect();
+    Some((backbone, source_edge_count))
 }
 
 #[derive(Debug, Default)]
@@ -43870,7 +44196,7 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs to keep the overview bounded. Preserve SCCs prevents screen merges across directed strongly connected components and may leave more visible nodes. Every merge still requires positive directed modularity gain and non-worsening conductance. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, the non-trivial k-core, weak ties, and uniquely paired two-edge cuts also constrain merges. Counts for folded ties and records remain available in node details. For a directed acyclic overview, the dense edge view uses a transitive reduction that preserves reachability between displayed nodes, plus certified two-edge-cut ties; for cyclic or oversized views it falls back to an undirected maximum spanning forest. Bounded screen-node merges can still overstate reachability, and summaries do not preserve every cycle, shortest path, or centrality value. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs to keep the overview bounded. Preserve SCCs prevents screen merges across directed strongly connected components and may leave more visible nodes. Every merge still requires positive directed modularity gain and non-worsening conductance. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, the non-trivial k-core, weak ties, and uniquely paired two-edge cuts also constrain merges. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_node_hover_text_with_proxy_anchor(
@@ -45190,11 +45516,40 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         }
     }
 
+    if preserve_sccs && !aggregate_edges_complete && edge_offset == 0 {
+        if let Some(summaries) = analysis.hierarchy_interactions.get(hierarchy_level) {
+            let low_strength_flags = focused_metrics.and_then(|data| {
+                data.focus_hierarchy_low_relative_strength_by_level
+                    .get(hierarchy_level)
+                    .map(Vec::as_slice)
+            });
+            if let Some((backbone, source_edge_count)) =
+                dense_community_graph_reachability_backbone_from_summaries(
+                    overview.nodes.len(),
+                    &hierarchy_vertex_to_node,
+                    summaries,
+                    quotient_bridges,
+                    quotient_two_edge_cut_flags.map(Vec::as_slice),
+                    quotient_two_edge_cut_scan_status,
+                    low_strength_flags,
+                )
+            {
+                overview.reachability_backbone_edges = Some(backbone);
+                overview.reachability_backbone_source_edge_count = source_edge_count;
+            }
+        }
+    }
+
     overview.edges = edges.into_values().collect();
     (
         overview.overview_edge_indices,
-        overview.overview_uses_dag_reduction,
-    ) = dense_community_graph_overview_edge_selection(overview.nodes.len(), &overview.edges);
+        overview.overview_uses_reachability_reduction,
+    ) = dense_community_graph_overview_edge_selection_with_policy(
+        overview.nodes.len(),
+        &overview.edges,
+        preserve_sccs,
+        aggregate_edges_complete,
+    );
     overview.aggregate_edges_complete = aggregate_edges_complete;
     overview.hierarchy_level = hierarchy_level;
     overview.hierarchy_level_count = hierarchy_level_count;
@@ -62738,7 +63093,7 @@ mod tests {
             .map(|node| node.quotient_vertex_count)
             .sum();
         println!(
-            "PRODUCTION_DAG_OVERVIEW_STRICT vertices={VERTEX_COUNT} arcs=100000 screen_nodes={} represented_vertices={strict_represented_vertices} maximum_sccs_per_node={} detail_edges={} aggregate_edges_complete={} elapsed_ms={strict_elapsed_ms:.3}",
+            "PRODUCTION_DAG_OVERVIEW_STRICT vertices={VERTEX_COUNT} arcs=100000 screen_nodes={} represented_vertices={strict_represented_vertices} maximum_sccs_per_node={} detail_edges={} aggregate_edges_complete={} reachability_backbone_edges={} source_edges={} elapsed_ms={strict_elapsed_ms:.3}",
             strict_overview.nodes.len(),
             strict_overview
                 .nodes
@@ -62748,6 +63103,11 @@ mod tests {
                 .unwrap_or(0),
             strict_overview.edges.len(),
             strict_overview.aggregate_edges_complete,
+            strict_overview
+                .reachability_backbone_edges
+                .as_ref()
+                .map_or(0, Vec::len),
+            strict_overview.reachability_backbone_source_edge_count,
         );
         assert_eq!(strict_overview.nodes.len(), VERTEX_COUNT);
         assert_eq!(strict_represented_vertices, VERTEX_COUNT);
@@ -62762,6 +63122,18 @@ mod tests {
             strict_overview.edges.len(),
             super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
             "the strict 10k-node overview uses the disclosed bounded edge-detail page"
+        );
+        assert_eq!(
+            strict_overview
+                .reachability_backbone_edges
+                .as_ref()
+                .map(Vec::len),
+            Some(VERTEX_COUNT - 1),
+            "the complete strict overview separately carries the full-graph DAG reachability backbone"
+        );
+        assert_eq!(
+            strict_overview.reachability_backbone_source_edge_count,
+            100_000
         );
         drop(strict_overview);
 
@@ -70832,7 +71204,8 @@ mod tests {
         assert!(
             initial_texts
                 .iter()
-                .any(|text| { text.starts_with("DETECTED COMMUNITIES · 10000 groups ·") })
+                .any(|text| { text.starts_with("10000 communities · 0 cross-community links") }),
+            "large graph frame should expose detected-community UI; rendered labels: {initial_texts:?}"
         );
         assert!(
             !initial_texts
@@ -73596,6 +73969,131 @@ mod tests {
     }
 
     #[test]
+    fn strict_cyclic_overview_uses_scc_condensation_reachability_backbone() {
+        let mut edges = Vec::new();
+        for first_node in 0..3 {
+            for second_node in 0..3 {
+                if first_node == second_node {
+                    continue;
+                }
+                edges.push(super::DenseCommunityGraphEdge {
+                    first_node,
+                    second_node,
+                    relationship_record_count: 1,
+                    first_to_second_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                });
+            }
+        }
+        for source in 0..3 {
+            edges.push(super::DenseCommunityGraphEdge {
+                first_node: source,
+                second_node: 3,
+                relationship_record_count: 1,
+                first_to_second_record_count: 1,
+                distinct_endpoint_pair_count: 1,
+                ..Default::default()
+            });
+        }
+
+        let reachable = |indices: &[usize]| {
+            let mut closure = vec![vec![false; 4]; 4];
+            for (vertex, row) in closure.iter_mut().enumerate() {
+                row[vertex] = true;
+            }
+            for &index in indices {
+                let edge = &edges[index];
+                if edge.first_to_second_record_count > 0 {
+                    closure[edge.first_node][edge.second_node] = true;
+                }
+                if edge.second_to_first_record_count > 0 {
+                    closure[edge.second_node][edge.first_node] = true;
+                }
+            }
+            for pivot in 0..4 {
+                for source in 0..4 {
+                    for target in 0..4 {
+                        closure[source][target] |= closure[source][pivot] && closure[pivot][target];
+                    }
+                }
+            }
+            closure
+        };
+        let all_edges: Vec<_> = (0..edges.len()).collect();
+        let expected_reachability = reachable(&all_edges);
+        let (strict_backbone, used_reachability_reduction) =
+            super::dense_community_graph_overview_edge_selection_with_policy(4, &edges, true, true);
+        assert!(used_reachability_reduction);
+        assert!(strict_backbone.len() < edges.len());
+        assert_eq!(reachable(&strict_backbone), expected_reachability);
+
+        let (bounded_backbone, used_reachability_reduction) =
+            super::dense_community_graph_overview_edge_selection_with_policy(
+                4, &edges, false, true,
+            );
+        assert!(!used_reachability_reduction);
+        assert_eq!(bounded_backbone.len(), 3);
+
+        let (paged_backbone, used_reachability_reduction) =
+            super::dense_community_graph_overview_edge_selection_with_policy(
+                4, &edges, true, false,
+            );
+        assert!(!used_reachability_reduction);
+        assert_eq!(paged_backbone.len(), 3);
+    }
+
+    #[test]
+    #[ignore = "opt-in SCC-condensation reachability reduction stress for 10k nodes and 100k arcs"]
+    fn scc_condensation_reachability_backbone_reduces_a_10k_node_strong_component() {
+        use std::time::Instant;
+
+        const NODE_COUNT: usize = 10_000;
+        let mut edges = Vec::with_capacity(NODE_COUNT * 10);
+        for source in 0..NODE_COUNT {
+            for offset in 1..=10 {
+                let target = (source + offset) % NODE_COUNT;
+                edges.push(super::DenseCommunityGraphEdge {
+                    first_node: source,
+                    second_node: target,
+                    relationship_record_count: 1,
+                    first_to_second_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                });
+            }
+        }
+        assert_eq!(edges.len(), 100_000);
+        let source_arcs: Vec<_> = edges
+            .iter()
+            .map(|edge| (edge.first_node, edge.second_node))
+            .collect();
+        let source_sccs = super::quotient_strongly_connected_components(NODE_COUNT, &source_arcs);
+        assert_eq!(source_sccs.iter().copied().collect::<HashSet<_>>().len(), 1);
+
+        let started = Instant::now();
+        let selected = super::directed_scc_reachability_reduction_edge_indices(NODE_COUNT, &edges)
+            .expect("10k vertices and 100k arcs fit the bounded exact workspace");
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        let reduced_arcs: Vec<_> = selected
+            .iter()
+            .map(|&index| (edges[index].first_node, edges[index].second_node))
+            .collect();
+        let reduced_sccs = super::quotient_strongly_connected_components(NODE_COUNT, &reduced_arcs);
+        println!(
+            "SCC_REACHABILITY_BACKBONE_10K nodes={NODE_COUNT} source_arcs={} selected_edges={} reduced_sccs={} elapsed_ms={elapsed_ms:.3}",
+            edges.len(),
+            selected.len(),
+            reduced_sccs.iter().copied().collect::<HashSet<_>>().len(),
+        );
+        assert_eq!(
+            reduced_sccs.iter().copied().collect::<HashSet<_>>().len(),
+            1
+        );
+        assert!(selected.len() < edges.len());
+    }
+
+    #[test]
     fn dag_transitive_reduction_matches_all_five_vertex_reachability_oracles() {
         const NODE_COUNT: usize = 5;
         let possible_arcs: Vec<_> = (0..NODE_COUNT)
@@ -74391,6 +74889,276 @@ mod tests {
     }
 
     #[test]
+    fn production_cyclic_scc_overview_preserves_reachability_with_sparse_backbone() {
+        let mut interactions = Vec::new();
+        for first_community in 0..4 {
+            for second_community in first_community + 1..4 {
+                interactions.push(super::CommunityInteraction {
+                    first_community,
+                    second_community,
+                    relationship_record_count: 2,
+                    first_to_second_record_count: 1,
+                    second_to_first_record_count: 1,
+                    distinct_endpoint_pair_count: 2,
+                    distinct_first_to_second_arc_count: 1,
+                    distinct_second_to_first_arc_count: 1,
+                    ..Default::default()
+                });
+            }
+            interactions.push(super::CommunityInteraction {
+                first_community,
+                second_community: 4,
+                relationship_record_count: 1,
+                first_to_second_record_count: 1,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            });
+        }
+        let groups: Vec<_> = (0..5)
+            .map(|index| vec![Uuid::from_u128(70_000 + index)])
+            .collect();
+        let hierarchy_levels = vec![(0..5).map(|community| vec![community]).collect()];
+        let positions = vec![
+            (6_554, 32_768),
+            (19_661, 32_768),
+            (32_768, 32_768),
+            (45_874, 32_768),
+            (58_981, 32_768),
+        ];
+        let (hierarchy_interactions, hierarchy_neighbors) =
+            super::build_hierarchy_interactions(&interactions, &hierarchy_levels, 5);
+        let analysis = super::CommunityAnalysis {
+            groups,
+            interactions,
+            hierarchy_levels,
+            hierarchy_interactions,
+            hierarchy_neighbors,
+            quotient_positions: positions.clone(),
+            hierarchy_positions: vec![positions],
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_440.0, 900.0));
+        let overview = super::dense_community_graph_overview_with_scc_policy(
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+            true,
+        );
+        assert_eq!(
+            overview.nodes.len(),
+            5,
+            "separate screen cells stay distinct"
+        );
+        assert!(overview.aggregate_edges_complete);
+        assert!(overview.overview_uses_reachability_reduction);
+        assert!(overview.overview_edge_indices.len() < overview.edges.len());
+
+        let reachability = |indices: &[usize]| {
+            let mut closure = vec![vec![false; 5]; 5];
+            for (vertex, row) in closure.iter_mut().enumerate() {
+                row[vertex] = true;
+            }
+            for &index in indices {
+                let edge = &overview.edges[index];
+                if edge.first_to_second_record_count > 0 {
+                    closure[edge.first_node][edge.second_node] = true;
+                }
+                if edge.second_to_first_record_count > 0 {
+                    closure[edge.second_node][edge.first_node] = true;
+                }
+            }
+            for pivot in 0..5 {
+                for source in 0..5 {
+                    for target in 0..5 {
+                        closure[source][target] |= closure[source][pivot] && closure[pivot][target];
+                    }
+                }
+            }
+            closure
+        };
+        let all_edges: Vec<_> = (0..overview.edges.len()).collect();
+        assert_eq!(
+            reachability(&overview.overview_edge_indices),
+            reachability(&all_edges),
+            "production strict cyclic overview retains all-pairs reachability"
+        );
+    }
+
+    #[test]
+    fn production_paged_cyclic_scc_overview_keeps_full_graph_backbone_separate_from_detail_page() {
+        const COMMUNITY_COUNT: usize = 25;
+        let mut interactions = Vec::new();
+        for first_community in 0..COMMUNITY_COUNT {
+            for second_community in first_community + 1..COMMUNITY_COUNT {
+                interactions.push(super::CommunityInteraction {
+                    first_community,
+                    second_community,
+                    relationship_record_count: 2,
+                    first_to_second_record_count: 1,
+                    second_to_first_record_count: 1,
+                    distinct_endpoint_pair_count: 2,
+                    distinct_first_to_second_arc_count: 1,
+                    distinct_second_to_first_arc_count: 1,
+                    ..Default::default()
+                });
+            }
+        }
+        let groups: Vec<_> = (0..COMMUNITY_COUNT)
+            .map(|index| vec![Uuid::from_u128(80_000 + index as u128)])
+            .collect();
+        let hierarchy_levels = vec![
+            (0..COMMUNITY_COUNT)
+                .map(|community| vec![community])
+                .collect(),
+        ];
+        let positions: Vec<_> = (0..COMMUNITY_COUNT)
+            .map(|community| {
+                let column = community % 5;
+                let row = community / 5;
+                (
+                    (((column as f32 + 0.5) / 5.0) * u16::MAX as f32).round() as u16,
+                    (((row as f32 + 0.5) / 5.0) * u16::MAX as f32).round() as u16,
+                )
+            })
+            .collect();
+        let (hierarchy_interactions, hierarchy_neighbors) =
+            super::build_hierarchy_interactions(&interactions, &hierarchy_levels, COMMUNITY_COUNT);
+        let analysis = super::CommunityAnalysis {
+            groups,
+            interactions,
+            hierarchy_levels,
+            hierarchy_interactions,
+            hierarchy_neighbors,
+            quotient_positions: positions.clone(),
+            hierarchy_positions: vec![positions],
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_440.0, 900.0));
+        let overview = super::dense_community_graph_overview_with_scc_policy(
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+            true,
+        );
+        assert_eq!(overview.nodes.len(), COMMUNITY_COUNT);
+        assert!(!overview.aggregate_edges_complete);
+        assert_eq!(
+            overview.edges.len(),
+            super::DENSE_CHART_COMMUNITY_EDGE_LIMIT
+        );
+        assert_eq!(overview.reachability_backbone_source_edge_count, 300);
+        let backbone = overview
+            .reachability_backbone_edges
+            .as_ref()
+            .expect("complete summaries build a graph-wide backbone despite detail paging");
+        assert!(backbone.len() < overview.edges.len());
+        let backbone_arcs: Vec<_> = backbone
+            .iter()
+            .flat_map(|edge| {
+                let mut arcs = Vec::with_capacity(2);
+                if edge.first_to_second_record_count > 0 {
+                    arcs.push((edge.first_node, edge.second_node));
+                }
+                if edge.second_to_first_record_count > 0 {
+                    arcs.push((edge.second_node, edge.first_node));
+                }
+                arcs
+            })
+            .collect();
+        let backbone_sccs =
+            super::quotient_strongly_connected_components(COMMUNITY_COUNT, &backbone_arcs);
+        assert_eq!(
+            backbone_sccs.iter().copied().collect::<HashSet<_>>().len(),
+            1
+        );
+
+        let mut case: super::CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let entity_template = case.entities[0].clone();
+        let entities: Vec<_> = (0..1_001)
+            .map(|index| super::Entity {
+                id: Uuid::from_u128(90_000 + index as u128),
+                name: format!("Cyclic QA entity {index:04}"),
+                ..entity_template.clone()
+            })
+            .collect();
+        let mut ui_analysis = analysis.clone();
+        ui_analysis.groups = (0..COMMUNITY_COUNT)
+            .map(|community| {
+                entities
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| index % COMMUNITY_COUNT == community)
+                    .map(|(_, entity)| entity.id)
+                    .collect()
+            })
+            .collect();
+        case.entities = entities;
+        case.links.clear();
+        let mut app =
+            super::App::automation_context(case, "/tmp/paged-cyclic-scc-backbone-ui.case.json");
+        app.page = super::WorkspacePage::Chart;
+        app.chart_zoom = 1.0;
+        app.preserve_topology_sccs = true;
+        app.community_analysis = Some(std::sync::Arc::new(ui_analysis));
+        app.sync_active_chart_viewport();
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let initial = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let initial_texts = collect_headless_texts(&initial);
+        assert!(
+            initial_texts.iter().any(|text| {
+                text.contains("DIRECTED SCC-CONDENSATION REACHABILITY BACKBONE")
+                    && text.contains("full quotient ties shown")
+            }),
+            "the production chart labels the global reachability backbone: {initial_texts:?}"
+        );
+        assert!(!app.show_all_topology_edges);
+        let detail_page =
+            click_headless_text(&context, &mut app, &mut frame, &mut time, "Show all ties");
+        assert!(app.show_all_topology_edges);
+        assert!(
+            collect_headless_texts(&detail_page)
+                .iter()
+                .any(|text| text.contains("ALL 240 ties on this page SHOWN")),
+            "all-ties mode remains a bounded, explicitly paged detail view"
+        );
+        let later_page =
+            click_headless_text(&context, &mut app, &mut frame, &mut time, "More ties →");
+        assert_eq!(app.community_graph_edge_offset, 240);
+        assert!(
+            collect_headless_texts(&later_page)
+                .iter()
+                .any(|text| text.contains("ALL 60 ties on this page SHOWN")),
+            "later all-ties pages remain bounded"
+        );
+        assert!(
+            app.topology_graph_overview_cache
+                .as_ref()
+                .is_some_and(|cache| cache.overview.reachability_backbone_edges.is_none())
+        );
+        let restored_backbone =
+            click_headless_text(&context, &mut app, &mut frame, &mut time, "Show backbone");
+        assert!(!app.show_all_topology_edges);
+        assert_eq!(app.community_graph_edge_offset, 0);
+        assert!(
+            collect_headless_texts(&restored_backbone)
+                .iter()
+                .any(|text| text.contains("DIRECTED SCC-CONDENSATION REACHABILITY BACKBONE")),
+            "the analyst can return to the full-graph backbone"
+        );
+    }
+
+    #[test]
     fn topology_compression_help_explains_graph_invariants_and_summary_limits() {
         let help = super::dense_topology_compression_help_text();
         for phrase in [
@@ -74403,10 +75171,12 @@ mod tests {
             "non-trivial k-core",
             "uniquely paired two-edge cuts",
             "Counts for folded ties and records remain available",
-            "transitive reduction that preserves reachability between displayed nodes",
+            "transitive-reduces the SCC condensation DAG",
+            "preserves all-pairs reachability between displayed nodes",
+            "An incomplete DAG page preserves reachability only within that page",
             "undirected maximum spanning forest",
-            "overstate reachability",
-            "summaries do not preserve every cycle",
+            "reachability may be overstated",
+            "do not preserve shortest paths or centrality values",
             "Zoom or click a group",
         ] {
             assert!(help.contains(phrase), "missing {phrase:?} in: {help}");
@@ -74544,6 +75314,79 @@ mod tests {
                             reachable[first][second],
                             compressed_reachable[compressed_first][compressed_second],
                             "SCC-preserving contraction changed reachability for {node_count} vertices and arc mask {mask:#x}, pair {first}->{second}"
+                        );
+                    }
+                }
+
+                let mut contracted_directional_arcs =
+                    std::collections::BTreeMap::<(usize, usize), (usize, usize)>::new();
+                for &(source, target) in &included_arcs {
+                    let source = root_indices[&strict.roots[source]];
+                    let target = root_indices[&strict.roots[target]];
+                    if source == target {
+                        continue;
+                    }
+                    let pair = (source.min(target), source.max(target));
+                    let counts = contracted_directional_arcs.entry(pair).or_default();
+                    if source == pair.0 {
+                        counts.0 += 1;
+                    } else {
+                        counts.1 += 1;
+                    }
+                }
+                let contracted_edges: Vec<_> = contracted_directional_arcs
+                    .into_iter()
+                    .map(|((first_node, second_node), (forward, reverse))| {
+                        super::DenseCommunityGraphEdge {
+                            first_node,
+                            second_node,
+                            relationship_record_count: forward + reverse,
+                            first_to_second_record_count: forward,
+                            second_to_first_record_count: reverse,
+                            distinct_endpoint_pair_count: forward + reverse,
+                            ..Default::default()
+                        }
+                    })
+                    .collect();
+                let selected_edges = super::directed_scc_reachability_reduction_edge_indices(
+                    compressed_node_count,
+                    &contracted_edges,
+                )
+                .unwrap_or_else(|| {
+                    panic!(
+                        "four-vertex SCC condensation declined arc mask {mask:#x}: {included_arcs:?}"
+                    )
+                });
+                let mut reduced_reachable =
+                    vec![vec![false; compressed_node_count]; compressed_node_count];
+                for (vertex, row) in reduced_reachable.iter_mut().enumerate() {
+                    row[vertex] = true;
+                }
+                for &edge_index in &selected_edges {
+                    let edge = &contracted_edges[edge_index];
+                    if edge.first_to_second_record_count > 0 {
+                        reduced_reachable[edge.first_node][edge.second_node] = true;
+                    }
+                    if edge.second_to_first_record_count > 0 {
+                        reduced_reachable[edge.second_node][edge.first_node] = true;
+                    }
+                }
+                for pivot in 0..compressed_node_count {
+                    for source in 0..compressed_node_count {
+                        for target in 0..compressed_node_count {
+                            reduced_reachable[source][target] |= reduced_reachable[source][pivot]
+                                && reduced_reachable[pivot][target];
+                        }
+                    }
+                }
+                for first in 0..node_count {
+                    for second in 0..node_count {
+                        let compressed_first = root_indices[&strict.roots[first]];
+                        let compressed_second = root_indices[&strict.roots[second]];
+                        assert_eq!(
+                            reachable[first][second],
+                            reduced_reachable[compressed_first][compressed_second],
+                            "SCC reachability backbone changed reachability for {node_count} vertices and arc mask {mask:#x}, pair {first}->{second}"
                         );
                     }
                 }
