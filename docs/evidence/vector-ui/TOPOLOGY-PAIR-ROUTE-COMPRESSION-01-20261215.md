@@ -4,7 +4,7 @@
 - **Branch:** `codex/ui-00-chart-nested-conditions`
 - **Baseline:** `599540fb0a4a069810f69060af698b13c5472ac7`
 - **Scope:** Collapse repeated sampled relationship records to one visible route per directed topological tie in dense source-chart and navigator views, while preserving concrete source-record selection and Connections access.
-- **Changed paths:** `src/main.rs`, this evidence report, `README.md`, and the three run logs under `docs/evidence/vector-ui/artifacts/`.
+- **Changed paths:** `src/main.rs`, this evidence report, `README.md`, and the run logs under `docs/evidence/vector-ui/artifacts/`.
 
 ## Finding
 
@@ -27,6 +27,9 @@ This changes only the sampled dense overview. The underlying records, direction,
 | Directed/undirected pair aggregation and selected-record representative regression | **PASS**, 1 passed |
 | Dense chart labels and route picking regression | **PASS**, 1 passed |
 | One-million parallel-record expansion and frame gate after chart + navigator aggregation | **PASS**, 3 consecutive optimized runs; 10.521, 12.499, and 11.590 ms maximum full progress frames; 0.019–0.028 ms relationship-paint phase |
+| Current-head quotient paint stress, 100k entities / 1m links / 10k communities | **PASS**, 113 visible nodes / 240 edges; 7.882 ms maximum preparation frame and 2.279 ms maximum warmed frame |
+| Current-head production hierarchy stress, 100k entities / 1m links | **PASS**, 50,000 base groups → 8 parents; all 100k entities represented; 7.851 ms cold and 2.840 ms warm quotient frames; 1.30 GiB peak RSS |
+| Current-head production topology analysis, 100k entities / 1m links | **PASS**, 100k reachable, 88,959 groups and 866,169 interactions; all 1m records accounted for; 48-group/48-interaction map sample; 8.577 ms maximum complete frame |
 | Full optimized release suite, rerun | **PASS**, 283 passed, 0 failed, 22 ignored, 17.68 s |
 | Initial full-suite run | **FAIL**, one Connections overview progress frame reached 20.799 ms; 282 passed, 1 failed, 22 ignored. The exact Connections stress rerun passed at 11.215 ms first frame, 5.961 ms first-ready frame, and 3.777 ms warm median; the subsequent full suite passed. |
 | Formatting and whitespace | **PASS**, `cargo fmt --all` and `git diff --check`, exit 0 |
@@ -43,15 +46,17 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUIL
 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-validation-target cargo test --release --locked --offline
 ```
 
-The complete test output is preserved in [the initial full-suite log](artifacts/PAIR-ROUTE-FULL-SUITE-INITIAL-20261215.log), [the passing full-suite rerun](artifacts/PAIR-ROUTE-FULL-SUITE-RERUN-20261215.log), and [the three-run one-million stress log](artifacts/TOPOLOGY-PAIR-ROUTES-1M-20261215.log).
+The complete test output is preserved in [the initial full-suite log](artifacts/PAIR-ROUTE-FULL-SUITE-INITIAL-20261215.log), [the passing full-suite rerun](artifacts/PAIR-ROUTE-FULL-SUITE-RERUN-20261215.log), [the three-run one-million stress log](artifacts/TOPOLOGY-PAIR-ROUTES-1M-20261215.log), and [the current-head 100k/1m quotient, hierarchy, and topology logs](artifacts/CURRENT-HEAD-TOPOLOGY-SCALE-20261215.log).
 
-SHA-256: initial full suite `677d8aed0ad8e02a708450de2db79e27a8a26c29dca2396bcc4aee9179003284`; passing rerun `8a67de4d266d842c997752eb579e6380c7fb7d05daaabb32b668c5c3dfcea5a2`; three-run stress `4ee2bee8da257796019aa7b565aa62f109b30cc0fc36679b0f4aba397da3e972`.
+SHA-256: initial full suite `677d8aed0ad8e02a708450de2db79e27a8a26c29dca2396bcc4aee9179003284`; passing rerun `8a67de4d266d842c997752eb579e6380c7fb7d05daaabb32b668c5c3dfcea5a2`; three-run parallel-record stress `4ee2bee8da257796019aa7b565aa62f109b30cc0fc36679b0f4aba397da3e972`; current-head 100k/1m topology stress `1ebc53dd5fb55ea512805c54fb699de9f04152b921f0e6474932a73b1b3ae5a7`.
 
 ## Acceptance and remaining checks
 
 - One sampled route per distinct endpoint tie, preserving direction and selected record identity: **PASS**.
 - Million-record Connections data and record identity remain inspectable: **PASS** in the headless production UI stress.
 - Release suite: **PASS** on the complete rerun; one transient timing miss is retained above and in the log.
-- Native visual review, GPU/compositor timing, and a fresh run on the Clinton email corpus: **UNVERIFIED**. The mounted corpus is not present in this environment.
+- Synthetic production graph stress at 100k entities / 1m links: **PASS** for quotient paint, hierarchy construction/focus, and sampled topology analysis.
+- Clinton corpus previously passed installed-release checks for 2,813 entities and 6,173 relationships in the dated QA reports. A fresh current-head run is **BLOCKED** because the original PDF, case JSON, and SQLite database are absent from `/home/sysadmin/Research.Databases/TRANSCRIBE/`; `/home/sysadmin/Research.Databases` is empty and no NFS/CIFS research share is mounted. The available `TRANSCRIBE-QA` directory has public reference PDFs and text for recent cases, not the 7,000-email release corpus.
+- Native visual review and GPU/compositor timing: **UNVERIFIED**.
 
 This is evidence for a targeted dense-view correction, not completion of the broader large-scale UI/UX QA goal or release readiness.
