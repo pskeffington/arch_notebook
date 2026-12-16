@@ -12,6 +12,8 @@ A second 10,000-group ring fixture forced screen compression to three nodes and 
 
 The current-source release quotient regression set also passed: 32 passed, 0 failed, 1 opt-in stress test ignored. It includes iterative SCC classification, directed in/out-core oracles, articulation and cut-pair preservation oracles, and a generated Clinton-scale fixture (2,813 entities / 6,173 records) that compressed to 30 rendered nodes with eight protected proxies and seven preserved bridges. The Clinton-scale fixture is generated data, not the retained email corpus.
 
+The full optimized release suite passed on the same Rust source: **294 passed, 0 failed, 22 ignored**, in 32.63 seconds. The ignored set includes opt-in stress tests and tests requiring the retained Clinton case; those gates are reported separately below.
+
 ## Reproduction
 
 Command:
@@ -29,6 +31,14 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUIL
 ```
 
 Observed result: **32 passed, 0 failed, 1 ignored, 283 filtered**, in 1.54 seconds. The emitted generated Clinton-scale diagnostic was `vertices=2813 records=6173 compressed_nodes=39 protected_proxies=8 preserved_bridges=7`; the production quotient diagnostic was `entities=2813 records=6173 detected_base_communities=1251 quotient_vertices=1251 rendered_nodes=30 proxies=2091 visible_bridges=4`.
+
+Full release-suite command:
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1
+```
+
+Exit code: **0**; 294 passed, 0 failed, 22 ignored, 0 filtered, in 32.63 seconds.
 
 Captured diagnostics:
 
