@@ -62105,6 +62105,84 @@ mod tests {
     }
 
     #[test]
+    fn directed_screen_compression_matches_volume_oracle_for_all_four_vertex_digraphs() {
+        // Exhaust every directed simple graph on four vertices. Independently
+        // derive each contracted component's full in+out degree volume and
+        // internal arc volume from the source arcs, then compare those graph
+        // invariants with the coarsener's incrementally maintained values.
+        const NODE_COUNT: usize = 4;
+        let arcs: Vec<_> = (0..NODE_COUNT)
+            .flat_map(|source| {
+                (0..NODE_COUNT)
+                    .filter(move |&target| source != target)
+                    .map(move |target| (source, target))
+            })
+            .collect();
+        for mask in 0..(1usize << arcs.len()) {
+            let edges: Vec<_> = arcs
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &(source, target))| {
+                    ((mask >> index) & 1 == 1).then_some((source, target, 1, 0, false))
+                })
+                .collect();
+            let compression = super::directed_quotient_screen_component_roots(
+                NODE_COUNT,
+                &[Some((0, 0)); NODE_COUNT],
+                &[false; NODE_COUNT],
+                &[0; NODE_COUNT],
+                &[0; NODE_COUNT],
+                &edges,
+            );
+
+            let mut roots = compression.roots.clone();
+            let components: Vec<_> = (0..NODE_COUNT)
+                .map(|vertex| super::quotient_screen_component_root(&mut roots, vertex))
+                .collect();
+            let mut expected_component_volume = vec![0usize; NODE_COUNT];
+            for &(source, target, weight, reverse, _) in &edges {
+                expected_component_volume[components[source]] += weight + reverse;
+                expected_component_volume[components[target]] += weight + reverse;
+            }
+            let mut expected_internal_volume = vec![0usize; NODE_COUNT];
+            for &(source, target, weight, reverse, _) in &edges {
+                if components[source] == components[target] {
+                    expected_internal_volume[components[source]] += 2 * (weight + reverse);
+                }
+            }
+
+            for vertex in 0..NODE_COUNT {
+                if components[vertex] != vertex {
+                    assert_eq!(compression.component_volume[vertex], 0);
+                    assert_eq!(compression.internal_volume[vertex], 0);
+                    continue;
+                }
+                assert_eq!(
+                    compression.component_volume[vertex], expected_component_volume[vertex],
+                    "component volume mismatch for directed graph mask {mask:#x}, root {vertex}"
+                );
+                assert_eq!(
+                    compression.internal_volume[vertex], expected_internal_volume[vertex],
+                    "internal volume mismatch for directed graph mask {mask:#x}, root {vertex}"
+                );
+            }
+            assert_eq!(
+                compression.component_volume.iter().sum::<usize>(),
+                compression.total_volume,
+                "contraction lost degree volume for directed graph mask {mask:#x}"
+            );
+            assert_eq!(
+                compression.total_volume,
+                edges
+                    .iter()
+                    .map(|edge| 2 * (edge.2 + edge.3))
+                    .sum::<usize>(),
+                "source graph degree volume mismatch for directed graph mask {mask:#x}"
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "opt-in directed SCC-fragmentation screen-compression scale check"]
     fn directed_scc_screen_compression_condenses_one_way_100k_node_band() {
         const VERTEX_COUNT: usize = 100_000;
