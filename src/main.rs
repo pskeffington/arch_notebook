@@ -34598,23 +34598,29 @@ impl eframe::App for App {
                                     egui::FontId::proportional(8.0),
                                     egui::Color32::from_rgb(145, 178, 190),
                                 );
-                                if community_graph_overview.aggregate_edges_complete
-                                    && dense_community_graph_overview_is_dense(
-                                        community_graph_overview.nodes.len(),
-                                        community_graph_overview.edges.len(),
-                                    )
+                                if dense_community_graph_overview_is_dense(
+                                    community_graph_overview.nodes.len(),
+                                    community_graph_overview.edges.len(),
+                                )
                                 {
+                                    let edge_scope = if community_graph_overview
+                                        .aggregate_edges_complete
+                                    {
+                                        "aggregate ties"
+                                    } else {
+                                        "ties on this page"
+                                    };
                                     p.text(
                                         rect.left_top() + egui::vec2(16.0, 70.0),
                                         egui::Align2::LEFT_TOP,
                                         if self.show_all_topology_edges {
                                             format!(
-                                                "ALL {} AGGREGATE TIES SHOWN · arrows preserve direction · backbone mode available",
+                                                "ALL {} {edge_scope} SHOWN · arrows preserve direction · backbone mode available",
                                                 community_graph_overview.edges.len(),
                                             )
                                         } else {
                                             format!(
-                                                "UNDIRECTED MAXIMUM SPANNING FOREST + CERTIFIED 2-EDGE CUTS · {} / {} ties shown · select Show all ties to inspect the rest",
+                                                "UNDIRECTED MAXIMUM SPANNING FOREST + CERTIFIED 2-EDGE CUTS · {} / {} {edge_scope} shown · select Show all ties to inspect the rest",
                                                 overview_edge_indices.len(),
                                                 community_graph_overview.edges.len(),
                                             )
@@ -42076,7 +42082,7 @@ fn dense_community_graph_edge_stroke(edge: &DenseCommunityGraphEdge) -> egui::St
     egui::Stroke::new(weight, color)
 }
 
-/// Return the edges used for a dense overview. When aggregate ties exceed two
+/// Return the edges used for a dense overview. When aggregate ties exceed 1.5
 /// per node on average, show the maximum spanning forest plus every certified
 /// two-edge-cut tie. The full edge list remains available to the tie pager.
 /// This is an undirected connectivity backbone over the directed display
@@ -42135,7 +42141,7 @@ fn dense_community_graph_overview_edge_indices(
 }
 
 fn dense_community_graph_overview_is_dense(node_count: usize, edge_count: usize) -> bool {
-    node_count > 2 && edge_count > node_count.saturating_mul(2)
+    node_count > 2 && edge_count.saturating_mul(2) > node_count.saturating_mul(3)
 }
 
 fn dense_community_graph_proxy_ring_stroke(node: &DenseCommunityGraphNode) -> Option<egui::Stroke> {
@@ -69288,16 +69294,35 @@ mod tests {
                 .collect();
             groups.push(ids);
         }
-        let interactions: Vec<_> = (0..COMMUNITY_COUNT)
-            .map(|community_id| super::CommunityInteraction {
-                first_community: community_id,
-                second_community: (community_id + 1) % COMMUNITY_COUNT,
-                relationship_record_count: COMMUNITY_COUNT - community_id,
-                first_to_second_record_count: COMMUNITY_COUNT - community_id,
-                distinct_endpoint_pair_count: 10,
-                ..Default::default()
-            })
-            .collect();
+        let mut interactions = Vec::with_capacity(COMMUNITY_COUNT * 24);
+        let mut hierarchy_neighbors = vec![Vec::with_capacity(48); COMMUNITY_COUNT];
+        for community_id in 0..COMMUNITY_COUNT {
+            for offset in 1..=24 {
+                let neighbor = (community_id + offset) % COMMUNITY_COUNT;
+                let (first_community, second_community) = if community_id < neighbor {
+                    (community_id, neighbor)
+                } else {
+                    (neighbor, community_id)
+                };
+                interactions.push(super::CommunityInteraction {
+                    first_community,
+                    second_community,
+                    relationship_record_count: 2,
+                    first_to_second_record_count: 1,
+                    second_to_first_record_count: 1,
+                    distinct_endpoint_pair_count: 10,
+                    distinct_first_to_second_arc_count: 1,
+                    distinct_second_to_first_arc_count: 1,
+                    ..Default::default()
+                });
+                hierarchy_neighbors[community_id].push(neighbor);
+                hierarchy_neighbors[neighbor].push(community_id);
+            }
+        }
+        for neighbors in &mut hierarchy_neighbors {
+            neighbors.sort_unstable();
+            neighbors.dedup();
+        }
         let hierarchy_levels = vec![
             (0..COMMUNITY_COUNT)
                 .map(|community| vec![community])
@@ -69305,14 +69330,6 @@ mod tests {
         ];
         let (hierarchy_interactions, _) =
             super::build_hierarchy_interactions(&interactions, &hierarchy_levels, COMMUNITY_COUNT);
-        let hierarchy_neighbors = (0..COMMUNITY_COUNT)
-            .map(|community_id| {
-                vec![
-                    (community_id + 1) % COMMUNITY_COUNT,
-                    (community_id + COMMUNITY_COUNT - 1) % COMMUNITY_COUNT,
-                ]
-            })
-            .collect();
         let quotient_positions = (0..COMMUNITY_COUNT)
             .map(|community_id| {
                 let angle = std::f32::consts::TAU * community_id as f32 / COMMUNITY_COUNT as f32;
@@ -69427,6 +69444,121 @@ mod tests {
                     .and_then(|value| value.trim().parse::<usize>().ok())
             })
             .sum();
+        let (
+            dense_page_edge_count,
+            dense_backbone_edge_count,
+            dense_edges_complete,
+            dense_backbone_segments,
+            dense_all_edge_segments,
+        ) = {
+            let overview = &app
+                .topology_graph_overview_cache
+                .as_ref()
+                .expect("100k/1m topology overview is cached")
+                .overview;
+            let backbone = super::dense_community_graph_overview_edge_indices(
+                overview.nodes.len(),
+                &overview.edges,
+            );
+            let edge_segments = |indices: &[usize]| {
+                indices
+                    .iter()
+                    .filter_map(|&index| overview.edges.get(index))
+                    .filter_map(|edge| {
+                        Some((
+                            overview.nodes.get(edge.first_node)?.center,
+                            overview.nodes.get(edge.second_node)?.center,
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let all_indices: Vec<_> = (0..overview.edges.len()).collect();
+            (
+                overview.edges.len(),
+                backbone.len(),
+                overview.aggregate_edges_complete,
+                edge_segments(&backbone),
+                edge_segments(&all_indices),
+            )
+        };
+        assert!(dense_page_edge_count <= super::DENSE_CHART_COMMUNITY_EDGE_LIMIT);
+        assert!(super::dense_community_graph_overview_is_dense(
+            rendered_node_count,
+            dense_page_edge_count
+        ));
+        assert!(
+            dense_backbone_edge_count < dense_page_edge_count,
+            "dense quotient page is reduced from {dense_page_edge_count} to {dense_backbone_edge_count} edges"
+        );
+        assert!(initial_texts.iter().any(|text| {
+            let edge_scope = if dense_edges_complete {
+                "aggregate ties"
+            } else {
+                "ties on this page"
+            };
+            text.starts_with("UNDIRECTED MAXIMUM SPANNING FOREST")
+                && text.contains(&format!(
+                    "{dense_backbone_edge_count} / {dense_page_edge_count} {edge_scope} shown"
+                ))
+        }));
+        fn count_quotient_edges(
+            shape: &egui::Shape,
+            expected_segments: &[(egui::Pos2, egui::Pos2)],
+        ) -> usize {
+            match shape {
+                egui::Shape::LineSegment { points, .. }
+                    if expected_segments.iter().any(|(first, second)| {
+                        (points[0].distance_sq(*first) <= 0.0001
+                            && points[1].distance_sq(*second) <= 0.0001)
+                            || (points[0].distance_sq(*second) <= 0.0001
+                                && points[1].distance_sq(*first) <= 0.0001)
+                    }) =>
+                {
+                    1
+                }
+                egui::Shape::Vec(shapes) => shapes
+                    .iter()
+                    .map(|shape| count_quotient_edges(shape, expected_segments))
+                    .sum(),
+                _ => 0,
+            }
+        }
+        let dense_backbone_painted_edges: usize = shapes
+            .iter()
+            .map(|clipped| count_quotient_edges(&clipped.shape, &dense_backbone_segments))
+            .sum();
+        assert_eq!(dense_backbone_painted_edges, dense_backbone_edge_count);
+        app.show_all_topology_edges = true;
+        time += 1.0 / 60.0;
+        let all_dense_ties_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+        assert_eq!(
+            all_dense_ties_shapes
+                .iter()
+                .map(|clipped| count_quotient_edges(&clipped.shape, &dense_all_edge_segments))
+                .sum::<usize>(),
+            dense_page_edge_count,
+        );
+        eprintln!(
+            "DENSE_QUOTIENT_BACKBONE_100K entities={ENTITY_COUNT} links=1000000 communities={COMMUNITY_COUNT} screen_nodes={rendered_node_count} page_edges={dense_page_edge_count} backbone_edges={dense_backbone_edge_count} backbone_painted={dense_backbone_painted_edges} all_ties_painted={dense_page_edge_count}"
+        );
+        app.show_all_topology_edges = false;
+        time += 1.0 / 60.0;
+        let _ = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            viewport,
+        );
+
         let stress_interactions: Vec<_> = (0..COMMUNITY_COUNT)
             .map(|index| super::CommunityInteraction {
                 first_community: index,
@@ -69445,6 +69577,8 @@ mod tests {
         let stress_analysis = std::sync::Arc::make_mut(app.community_analysis.as_mut().unwrap());
         stress_analysis.interactions = stress_interactions;
         stress_analysis.hierarchy_interactions = stress_hierarchy_interactions;
+        app.topology_graph_overview_cache = None;
+        app.topology_graph_overview_worker = None;
 
         // Force every vertex of this connected 10k-cycle into one screen
         // cell to exercise real viewport contractions and their internal
@@ -69524,23 +69658,6 @@ mod tests {
         let mut max_warmed_phases = super::AppUpdatePhaseSample::default();
         let mut final_warmed_texts = Vec::new();
         let mut quotient_edge_shapes = 0usize;
-        let expected_edge_color =
-            super::dense_community_graph_edge_stroke(&super::DenseCommunityGraphEdge {
-                distinct_endpoint_pair_count: 10,
-                ..Default::default()
-            })
-            .color;
-        fn count_quotient_lines(shape: &egui::Shape, expected_color: egui::Color32) -> usize {
-            match shape {
-                egui::Shape::LineSegment { stroke, .. } if stroke.color == expected_color => 1,
-                egui::Shape::Circle(circle) if circle.stroke.color == expected_color => 1,
-                egui::Shape::Vec(shapes) => shapes
-                    .iter()
-                    .map(|shape| count_quotient_lines(shape, expected_color))
-                    .sum(),
-                _ => 0,
-            }
-        }
         for _ in 0..20 {
             time += 1.0 / 60.0;
             super::clear_app_update_phase_sample();
@@ -69562,31 +69679,52 @@ mod tests {
                 max_warmed_dense_overview_ns = phases.chart_dense_overview_ns;
                 max_warmed_phases = phases;
             }
+            let visible_segments = app
+                .topology_graph_overview_cache
+                .as_ref()
+                .map(|cache| {
+                    let overview = &cache.overview;
+                    let indices = super::dense_community_graph_overview_edge_indices(
+                        overview.nodes.len(),
+                        &overview.edges,
+                    );
+                    indices
+                        .iter()
+                        .filter_map(|&index| overview.edges.get(index))
+                        .filter_map(|edge| {
+                            Some((
+                                overview.nodes.get(edge.first_node)?.center,
+                                overview.nodes.get(edge.second_node)?.center,
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             quotient_edge_shapes = shapes
                 .iter()
-                .map(|clipped| count_quotient_lines(&clipped.shape, expected_edge_color))
+                .map(|clipped| count_quotient_edges(&clipped.shape, &visible_segments))
                 .sum();
         }
         let all_community_centers: std::collections::HashMap<_, _> = (0..COMMUNITY_COUNT)
             .map(|community_id| (community_id, egui::Pos2::ZERO))
             .collect();
-        let visible_quotient_edges = super::dense_visible_community_interactions(
+        let visible_source_ties = super::dense_visible_community_interactions(
             &app.community_analysis.as_ref().unwrap().interactions,
             &all_community_centers,
         )
         .count();
         assert!(
             quotient_edge_shapes > 0 || displayed_interaction_count > 0,
-            "quotient ties remain represented after graph coarsening: {graph_lod}; configured communities={COMMUNITY_COUNT}, visible base edges={visible_quotient_edges}, painted edge shapes={quotient_edge_shapes}",
+            "quotient ties remain represented after graph coarsening: {graph_lod}; configured communities={COMMUNITY_COUNT}, visible source ties={visible_source_ties}, painted post-ring edge segments={quotient_edge_shapes}",
         );
         assert!(
             quotient_edge_shapes <= super::DENSE_CHART_COMMUNITY_EDGE_LIMIT * 3,
             "edge/arrow shapes remain bounded, observed {quotient_edge_shapes}"
         );
         assert_eq!(
-            visible_quotient_edges,
+            visible_source_ties,
             super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
-            "the overview paints the complete configured edge budget"
+            "the source tie-detail page remains capped at the configured edge budget"
         );
         assert!(
             final_warmed_texts
@@ -69614,7 +69752,7 @@ mod tests {
             );
         }
         eprintln!(
-            "DENSE_QUOTIENT_100K entities={ENTITY_COUNT} links=1000000 communities={COMMUNITY_COUNT} visible_nodes={rendered_node_count} visible_edges={visible_quotient_edges} edge_shape_count={quotient_edge_shapes} max_prepare_frame_ms={:.3} prepare_dense_overview_ms={:.3} max_warmed_frame_ms={:.3} warmed_dense_overview_ms={:.3}",
+            "DENSE_QUOTIENT_100K entities={ENTITY_COUNT} links=1000000 communities={COMMUNITY_COUNT} visible_nodes={rendered_node_count} source_ties_on_page={visible_source_ties} post_ring_painted_edge_segments={quotient_edge_shapes} max_prepare_frame_ms={:.3} prepare_dense_overview_ms={:.3} max_warmed_frame_ms={:.3} warmed_dense_overview_ms={:.3}",
             max_prepare_frame_ns as f64 / 1_000_000.0,
             max_prepare_dense_overview_ns as f64 / 1_000_000.0,
             max_warmed_frame_ns as f64 / 1_000_000.0,
@@ -71838,6 +71976,25 @@ mod tests {
             .map(|&index| edges[index].distinct_endpoint_pair_count)
             .sum();
         assert_eq!(selected_weight, 100 + 99 + 98 + 97 + 96 + 86);
+        let proxy_anchor_node = 5;
+        for node in 0..6 {
+            let strongest_incident = edges
+                .iter()
+                .enumerate()
+                .filter(|(_, edge)| edge.first_node == node || edge.second_node == node)
+                .max_by_key(|(_, edge)| edge.distinct_endpoint_pair_count)
+                .map(|(index, _)| index)
+                .expect("every K6 node has an incident tie");
+            assert!(
+                selected.contains(&strongest_incident),
+                "maximum spanning forest retains node {node}'s strongest distinct-pair tie{}",
+                if node == proxy_anchor_node {
+                    " (the proxy anchor's top contact)"
+                } else {
+                    ""
+                }
+            );
+        }
 
         assert_eq!(
             super::dense_community_graph_overview_edge_indices(6, &edges[..5]),
@@ -71974,7 +72131,7 @@ mod tests {
         assert!(texts.iter().any(|text| text == "Show all ties"));
         assert!(texts.iter().any(|text| {
             text.starts_with("UNDIRECTED MAXIMUM SPANNING FOREST")
-                && text.contains("9 / 45 ties shown")
+                && text.contains("9 / 45 aggregate ties shown")
         }));
         fn count_lines(shape: &egui::epaint::Shape, color: egui::Color32) -> usize {
             match shape {
@@ -72007,7 +72164,7 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|text| text.starts_with("ALL 45 AGGREGATE TIES SHOWN"))
+                .any(|text| text.starts_with("ALL 45 aggregate ties SHOWN"))
         );
         let all_ties_line_count: usize = shapes
             .iter()
