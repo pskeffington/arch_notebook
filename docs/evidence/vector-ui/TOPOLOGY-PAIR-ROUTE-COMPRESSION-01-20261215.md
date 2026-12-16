@@ -30,6 +30,8 @@ This changes only the sampled dense overview. The underlying records, direction,
 | Current-head quotient paint stress, 100k entities / 1m links / 10k communities | **PASS**, 113 visible nodes / 240 edges; 7.882 ms maximum preparation frame and 2.279 ms maximum warmed frame |
 | Current-head production hierarchy stress, 100k entities / 1m links | **PASS**, 50,000 base groups → 8 parents; all 100k entities represented; 7.851 ms cold and 2.840 ms warm quotient frames; 1.30 GiB peak RSS |
 | Current-head production topology analysis, 100k entities / 1m links | **PASS**, 100k reachable, 88,959 groups and 866,169 interactions; all 1m records accounted for; 48-group/48-interaction map sample; 8.577 ms maximum complete frame |
+| File → Open, generated 100k-entity / 1m-link case (455,593,839 bytes) | **PASS**, visible loading overlay for 612 UI frames; maximum loading frame 0.717 ms; load 17.569 s; first dense overview 3.238 ms; community detection 14.385 s; first topology view 1.830 ms |
+| Cancel File → Open during 100k/1m worker load | **PASS**, cancellation at worker stage 3 and replacement 8-entity / 8-link case loaded |
 | Full optimized release suite, rerun | **PASS**, 283 passed, 0 failed, 22 ignored, 17.68 s |
 | Initial full-suite run | **FAIL**, one Connections overview progress frame reached 20.799 ms; 282 passed, 1 failed, 22 ignored. The exact Connections stress rerun passed at 11.215 ms first frame, 5.961 ms first-ready frame, and 3.777 ms warm median; the subsequent full suite passed. |
 | Formatting and whitespace | **PASS**, `cargo fmt --all` and `git diff --check`, exit 0 |
@@ -44,11 +46,13 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUIL
 /home/sysadmin/.cache/arch-notebook-validation-target/release/build/arch-notebook/61d7f5861b49ab99/out/arch_notebook-61d7f5861b49ab99 --exact --nocapture tests::dense_chart_auto_relationship_labels_preserve_routes_and_picking
 /home/sysadmin/.cache/arch-notebook-validation-target/release/build/arch-notebook/61d7f5861b49ab99/out/arch_notebook-61d7f5861b49ab99 --ignored --exact --nocapture tests::one_million_parallel_records_expand_without_blocking_ui
 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-validation-target cargo test --release --locked --offline
+TMPDIR=/home/sysadmin/.cache/arch-notebook-case-stress /home/sysadmin/.cache/arch-notebook-validation-target/release/build/arch-notebook/61d7f5861b49ab99/out/arch_notebook-61d7f5861b49ab99 --ignored --exact --nocapture tests::file_menu_opens_and_renders_100k_entity_1m_link_case
+TMPDIR=/home/sysadmin/.cache/arch-notebook-case-stress /home/sysadmin/.cache/arch-notebook-validation-target/release/build/arch-notebook/61d7f5861b49ab99/out/arch_notebook-61d7f5861b49ab99 --ignored --exact --nocapture tests::file_menu_cancels_100k_entity_1m_link_case_load
 ```
 
-The complete test output is preserved in [the initial full-suite log](artifacts/PAIR-ROUTE-FULL-SUITE-INITIAL-20261215.log), [the passing full-suite rerun](artifacts/PAIR-ROUTE-FULL-SUITE-RERUN-20261215.log), [the three-run one-million stress log](artifacts/TOPOLOGY-PAIR-ROUTES-1M-20261215.log), and [the current-head 100k/1m quotient, hierarchy, and topology logs](artifacts/CURRENT-HEAD-TOPOLOGY-SCALE-20261215.log).
+The complete test output is preserved in [the initial full-suite log](artifacts/PAIR-ROUTE-FULL-SUITE-INITIAL-20261215.log), [the passing full-suite rerun](artifacts/PAIR-ROUTE-FULL-SUITE-RERUN-20261215.log), [the three-run one-million stress log](artifacts/TOPOLOGY-PAIR-ROUTES-1M-20261215.log), [the current-head 100k/1m quotient, hierarchy, and topology logs](artifacts/CURRENT-HEAD-TOPOLOGY-SCALE-20261215.log), [the File → Open 100k/1m log](artifacts/FILE-OPEN-100K-1M-CURRENT-HEAD-20261215.log), and [the large-load cancellation log](artifacts/FILE-OPEN-CANCEL-100K-1M-CURRENT-HEAD-20261215.log).
 
-SHA-256: initial full suite `677d8aed0ad8e02a708450de2db79e27a8a26c29dca2396bcc4aee9179003284`; passing rerun `8a67de4d266d842c997752eb579e6380c7fb7d05daaabb32b668c5c3dfcea5a2`; three-run parallel-record stress `4ee2bee8da257796019aa7b565aa62f109b30cc0fc36679b0f4aba397da3e972`; current-head 100k/1m topology stress `1ebc53dd5fb55ea512805c54fb699de9f04152b921f0e6474932a73b1b3ae5a7`.
+SHA-256: initial full suite `677d8aed0ad8e02a708450de2db79e27a8a26c29dca2396bcc4aee9179003284`; passing rerun `8a67de4d266d842c997752eb579e6380c7fb7d05daaabb32b668c5c3dfcea5a2`; three-run parallel-record stress `4ee2bee8da257796019aa7b565aa62f109b30cc0fc36679b0f4aba397da3e972`; current-head 100k/1m topology stress `1ebc53dd5fb55ea512805c54fb699de9f04152b921f0e6474932a73b1b3ae5a7`; File → Open stress `520f4e9f9dd55bad269838048b4b09f9605104d787f77ac94f9fb04257e465aa`; load cancellation `8ac03d1d9d487f338c1e4dcc8a3b244f62e51babcafd85f037ab92e2ceab14d2`.
 
 ## Acceptance and remaining checks
 
