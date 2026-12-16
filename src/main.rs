@@ -4288,6 +4288,7 @@ struct App {
     topology_navigator_overview_deferred: bool,
     community_graph_edge_offset: usize,
     show_all_topology_edges: bool,
+    preserve_topology_sccs: bool,
     chart_topology_focus: Option<HashSet<usize>>,
     topology_focus_min_level: Option<usize>,
     topology_focus_render_data: Option<std::sync::Arc<DenseTopologyFocusRenderData>>,
@@ -5074,6 +5075,7 @@ impl Default for App {
             topology_navigator_overview_deferred: false,
             community_graph_edge_offset: 0,
             show_all_topology_edges: false,
+            preserve_topology_sccs: false,
             chart_topology_focus: None,
             topology_focus_min_level: None,
             topology_focus_render_data: None,
@@ -10811,6 +10813,7 @@ impl App {
             topology_navigator_overview_deferred: false,
             community_graph_edge_offset: 0,
             show_all_topology_edges: false,
+            preserve_topology_sccs: false,
             chart_topology_focus: None,
             topology_focus_min_level: None,
             topology_focus_render_data: None,
@@ -34060,6 +34063,13 @@ impl eframe::App for App {
                                         analysis.groups.len(),
                                         analysis.cross_community_record_count,
                                     ));
+                                    ui.checkbox(
+                                        &mut self.preserve_topology_sccs,
+                                        "Preserve SCCs",
+                                    )
+                                    .on_hover_text(
+                                        "Prevents screen-space merges across directed strongly connected components. The overview may show more nodes when that is required to preserve reachability groups.",
+                                    );
                                     let edge_count = self.chart_topology_focus.as_ref().map_or(
                                         analysis.interactions.len(),
                                         |_| {
@@ -34578,7 +34588,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge prefers same-SCC ties, then positive directed modularity gain · multi-SCC marks disclose reachability aggregation · hover conductance = boundary / smaller-side volume · hover reports whether exact 2-edge classification completed · amber bridge = edge removal disconnects this level · violet tie = detected 2-edge cut pair member · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies".to_owned()
+                                format!("TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · {} · hover conductance = boundary / smaller-side volume · hover reports whether exact 2-edge classification completed · amber bridge = edge removal disconnects this level · violet tie = detected 2-edge cut pair member · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies", if self.preserve_topology_sccs { "SCC-preserving screen merges · cross-SCC reachability groups stay separate" } else { "screen merge prefers same-SCC ties, then positive directed modularity gain · mixed-SCC marks disclose reachability aggregation" })
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -34629,7 +34639,7 @@ impl eframe::App for App {
                                         && self.topology_focus_render_data.is_none()
                                         && hierarchy_vertex_count > 600
                                     {
-                                        deferred_async_dense_community_graph_overview(
+                                        deferred_async_dense_community_graph_overview_with_scc_policy(
                                             &mut self.topology_graph_overview_cache,
                                             &mut self.topology_graph_overview_worker,
                                             ctx,
@@ -34639,6 +34649,7 @@ impl eframe::App for App {
                                             self.chart_pan,
                                             self.community_graph_edge_offset,
                                             hierarchy_level,
+                                            self.preserve_topology_sccs,
                                         )
                                         .unwrap_or_else(|| {
                                             topology_overview_pending = true;
@@ -34649,7 +34660,7 @@ impl eframe::App for App {
                                     } else if self.chart_topology_focus.is_none()
                                         && self.topology_focus_render_data.is_none()
                                     {
-                                        cached_dense_community_graph_overview(
+                                        cached_dense_community_graph_overview_with_scc_policy(
                                             &mut self.topology_graph_overview_cache,
                                             &analysis,
                                             rect,
@@ -34657,10 +34668,11 @@ impl eframe::App for App {
                                             self.chart_pan,
                                             self.community_graph_edge_offset,
                                             hierarchy_level,
+                                            self.preserve_topology_sccs,
                                         )
                                     } else {
                                         std::sync::Arc::new(
-                                            dense_community_graph_overview_with_focus_render_data(
+                                            dense_community_graph_overview_with_focus_render_data_policy(
                                                 &analysis,
                                                 rect,
                                                 self.chart_zoom,
@@ -34669,6 +34681,7 @@ impl eframe::App for App {
                                                 hierarchy_level,
                                                 self.chart_topology_focus.as_ref(),
                                                 self.topology_focus_render_data.as_deref(),
+                                                self.preserve_topology_sccs,
                                             ),
                                         )
                                     }
@@ -35874,7 +35887,7 @@ impl eframe::App for App {
                                     || self.topology_focus_render_data.is_some()
                                 {
                                     Some(std::sync::Arc::new(
-                                        dense_community_graph_overview_with_focus_render_data(
+                                        dense_community_graph_overview_with_focus_render_data_policy(
                                             &analysis,
                                             navigator_map,
                                             1.0,
@@ -35883,10 +35896,11 @@ impl eframe::App for App {
                                             hierarchy_level,
                                             self.chart_topology_focus.as_ref(),
                                             self.topology_focus_render_data.as_deref(),
+                                            self.preserve_topology_sccs,
                                         ),
                                     ))
                                 } else {
-                                    deferred_dense_community_graph_overview(
+                                    deferred_dense_community_graph_overview_with_scc_policy(
                                         &mut self.topology_navigator_graph_overview_cache,
                                         &mut self.topology_navigator_overview_deferred,
                                         &analysis,
@@ -35895,6 +35909,7 @@ impl eframe::App for App {
                                         egui::Vec2::ZERO,
                                         self.community_graph_edge_offset,
                                         hierarchy_level,
+                                        self.preserve_topology_sccs,
                                     )
                                 }
                             })
@@ -42507,6 +42522,7 @@ struct DenseCommunityGraphOverviewCacheKey {
     pan_bits: [u32; 2],
     edge_offset: usize,
     hierarchy_level: usize,
+    preserve_sccs: bool,
 }
 
 impl DenseCommunityGraphOverviewCacheKey {
@@ -42517,6 +42533,26 @@ impl DenseCommunityGraphOverviewCacheKey {
         pan: egui::Vec2,
         edge_offset: usize,
         hierarchy_level: usize,
+    ) -> Self {
+        Self::new_with_scc_policy(
+            analysis,
+            rect,
+            zoom,
+            pan,
+            edge_offset,
+            hierarchy_level,
+            false,
+        )
+    }
+
+    fn new_with_scc_policy(
+        analysis: &std::sync::Arc<CommunityAnalysis>,
+        rect: egui::Rect,
+        zoom: f32,
+        pan: egui::Vec2,
+        edge_offset: usize,
+        hierarchy_level: usize,
+        preserve_sccs: bool,
     ) -> Self {
         Self {
             analysis: std::sync::Arc::downgrade(analysis),
@@ -42530,6 +42566,7 @@ impl DenseCommunityGraphOverviewCacheKey {
             pan_bits: [pan.x.to_bits(), pan.y.to_bits()],
             edge_offset,
             hierarchy_level,
+            preserve_sccs,
         }
     }
 
@@ -42540,6 +42577,7 @@ impl DenseCommunityGraphOverviewCacheKey {
             && self.pan_bits == other.pan_bits
             && self.edge_offset == other.edge_offset
             && self.hierarchy_level == other.hierarchy_level
+            && self.preserve_sccs == other.preserve_sccs
     }
 }
 
@@ -42562,13 +42600,36 @@ fn cached_dense_community_graph_overview(
     edge_offset: usize,
     hierarchy_level: usize,
 ) -> std::sync::Arc<DenseCommunityGraphOverview> {
-    let key = DenseCommunityGraphOverviewCacheKey::new(
+    cached_dense_community_graph_overview_with_scc_policy(
+        cache,
         analysis,
         rect,
         zoom,
         pan,
         edge_offset,
         hierarchy_level,
+        false,
+    )
+}
+
+fn cached_dense_community_graph_overview_with_scc_policy(
+    cache: &mut Option<DenseCommunityGraphOverviewCache>,
+    analysis: &std::sync::Arc<CommunityAnalysis>,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    edge_offset: usize,
+    hierarchy_level: usize,
+    preserve_sccs: bool,
+) -> std::sync::Arc<DenseCommunityGraphOverview> {
+    let key = DenseCommunityGraphOverviewCacheKey::new_with_scc_policy(
+        analysis,
+        rect,
+        zoom,
+        pan,
+        edge_offset,
+        hierarchy_level,
+        preserve_sccs,
     );
     if let Some(entry) = cache.as_ref()
         && entry.key.matches(&key)
@@ -42576,13 +42637,14 @@ fn cached_dense_community_graph_overview(
         return std::sync::Arc::clone(&entry.overview);
     }
 
-    let overview = std::sync::Arc::new(dense_community_graph_overview(
+    let overview = std::sync::Arc::new(dense_community_graph_overview_with_scc_policy(
         analysis,
         rect,
         zoom,
         pan,
         edge_offset,
         hierarchy_level,
+        preserve_sccs,
     ));
     *cache = Some(DenseCommunityGraphOverviewCache {
         key,
@@ -42602,13 +42664,40 @@ fn deferred_async_dense_community_graph_overview(
     edge_offset: usize,
     hierarchy_level: usize,
 ) -> Option<std::sync::Arc<DenseCommunityGraphOverview>> {
-    let key = DenseCommunityGraphOverviewCacheKey::new(
+    deferred_async_dense_community_graph_overview_with_scc_policy(
+        cache,
+        worker,
+        ctx,
         analysis,
         rect,
         zoom,
         pan,
         edge_offset,
         hierarchy_level,
+        false,
+    )
+}
+
+fn deferred_async_dense_community_graph_overview_with_scc_policy(
+    cache: &mut Option<DenseCommunityGraphOverviewCache>,
+    worker: &mut Option<Receiver<DenseCommunityGraphOverviewWorkerResult>>,
+    ctx: &egui::Context,
+    analysis: &std::sync::Arc<CommunityAnalysis>,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    edge_offset: usize,
+    hierarchy_level: usize,
+    preserve_sccs: bool,
+) -> Option<std::sync::Arc<DenseCommunityGraphOverview>> {
+    let key = DenseCommunityGraphOverviewCacheKey::new_with_scc_policy(
+        analysis,
+        rect,
+        zoom,
+        pan,
+        edge_offset,
+        hierarchy_level,
+        preserve_sccs,
     );
     if let Some(entry) = cache.as_ref()
         && entry.key.matches(&key)
@@ -42640,13 +42729,14 @@ fn deferred_async_dense_community_graph_overview(
     let worker_key = key.clone();
     let worker_analysis = std::sync::Arc::clone(analysis);
     std::thread::spawn(move || {
-        let overview = std::sync::Arc::new(dense_community_graph_overview(
+        let overview = std::sync::Arc::new(dense_community_graph_overview_with_scc_policy(
             &worker_analysis,
             rect,
             zoom,
             pan,
             edge_offset,
             hierarchy_level,
+            preserve_sccs,
         ));
         let _ = sender.send(DenseCommunityGraphOverviewWorkerResult {
             key: worker_key,
@@ -42668,13 +42758,38 @@ fn deferred_dense_community_graph_overview(
     edge_offset: usize,
     hierarchy_level: usize,
 ) -> Option<std::sync::Arc<DenseCommunityGraphOverview>> {
-    let key = DenseCommunityGraphOverviewCacheKey::new(
+    deferred_dense_community_graph_overview_with_scc_policy(
+        cache,
+        deferred,
         analysis,
         rect,
         zoom,
         pan,
         edge_offset,
         hierarchy_level,
+        false,
+    )
+}
+
+fn deferred_dense_community_graph_overview_with_scc_policy(
+    cache: &mut Option<DenseCommunityGraphOverviewCache>,
+    deferred: &mut bool,
+    analysis: &std::sync::Arc<CommunityAnalysis>,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    edge_offset: usize,
+    hierarchy_level: usize,
+    preserve_sccs: bool,
+) -> Option<std::sync::Arc<DenseCommunityGraphOverview>> {
+    let key = DenseCommunityGraphOverviewCacheKey::new_with_scc_policy(
+        analysis,
+        rect,
+        zoom,
+        pan,
+        edge_offset,
+        hierarchy_level,
+        preserve_sccs,
     );
     if let Some(entry) = cache.as_ref()
         && entry.key.matches(&key)
@@ -42687,7 +42802,7 @@ fn deferred_dense_community_graph_overview(
         return None;
     }
     *deferred = false;
-    Some(cached_dense_community_graph_overview(
+    Some(cached_dense_community_graph_overview_with_scc_policy(
         cache,
         analysis,
         rect,
@@ -42695,6 +42810,7 @@ fn deferred_dense_community_graph_overview(
         pan,
         edge_offset,
         hierarchy_level,
+        preserve_sccs,
     ))
 }
 
@@ -43485,6 +43601,28 @@ fn directed_quotient_screen_component_roots_with_scc(
     edges: &[(usize, usize, usize, usize, bool)],
     strong_component_by_vertex: Option<&[usize]>,
 ) -> DirectedScreenCompression {
+    directed_quotient_screen_component_roots_with_scc_policy(
+        vertex_count,
+        visible_cells,
+        protected_vertices,
+        internal_out_volumes,
+        internal_in_volumes,
+        edges,
+        strong_component_by_vertex,
+        false,
+    )
+}
+
+fn directed_quotient_screen_component_roots_with_scc_policy(
+    vertex_count: usize,
+    visible_cells: &[Option<(i32, i32)>],
+    protected_vertices: &[bool],
+    internal_out_volumes: &[usize],
+    internal_in_volumes: &[usize],
+    edges: &[(usize, usize, usize, usize, bool)],
+    strong_component_by_vertex: Option<&[usize]>,
+    preserve_sccs: bool,
+) -> DirectedScreenCompression {
     let mut parent: Vec<_> = (0..vertex_count).collect();
     let mut out_volume: Vec<_> = (0..vertex_count)
         .map(|vertex| internal_out_volumes.get(vertex).copied().unwrap_or(0))
@@ -43583,12 +43721,16 @@ fn directed_quotient_screen_component_roots_with_scc(
         // Keep non-positive ties in the worklist too: contracting another
         // neighbor can aggregate parallel cross arcs and make their live
         // quotient edge profitable even when each original tie was not.
-        let same_strong_component = strong_component_by_vertex.is_none_or(|components| {
-            components
-                .get(first)
-                .zip(components.get(second))
-                .is_some_and(|(first, second)| first == second)
-        });
+        let same_strong_component =
+            strong_component_by_vertex.map_or(!preserve_sccs, |components| {
+                components
+                    .get(first)
+                    .zip(components.get(second))
+                    .is_some_and(|(first, second)| first == second)
+            });
+        if preserve_sccs && !same_strong_component {
+            continue;
+        }
         candidates.push((!same_strong_component, gain, first, second, cross_weight));
     }
     candidates.sort_unstable_by(
@@ -43728,7 +43870,7 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; screen compression tries same-SCC neighbors first, then may merge across SCCs to keep the overview bounded; every merge still requires positive directed modularity gain and non-worsening conductance. A node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, the non-trivial k-core, weak ties, and uniquely paired two-edge cuts also constrain merges. Counts for folded ties and records remain available in node details. For a directed acyclic overview, the dense edge view uses a transitive reduction that preserves reachability between displayed nodes, plus certified two-edge-cut ties; for cyclic or oversized views it falls back to an undirected maximum spanning forest. Screen-node merges can still overstate reachability, and summaries do not preserve every cycle, shortest path, or centrality value. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs to keep the overview bounded. Preserve SCCs prevents screen merges across directed strongly connected components and may leave more visible nodes. Every merge still requires positive directed modularity gain and non-worsening conductance. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, the non-trivial k-core, weak ties, and uniquely paired two-edge cuts also constrain merges. Counts for folded ties and records remain available in node details. For a directed acyclic overview, the dense edge view uses a transitive reduction that preserves reachability between displayed nodes, plus certified two-edge-cut ties; for cyclic or oversized views it falls back to an undirected maximum spanning forest. Bounded screen-node merges can still overstate reachability, and summaries do not preserve every cycle, shortest path, or centrality value. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_node_hover_text_with_proxy_anchor(
@@ -43861,7 +44003,27 @@ fn dense_community_graph_overview(
     edge_offset: usize,
     hierarchy_level: usize,
 ) -> DenseCommunityGraphOverview {
-    dense_community_graph_overview_with_focus(
+    dense_community_graph_overview_with_scc_policy(
+        analysis,
+        rect,
+        zoom,
+        pan,
+        edge_offset,
+        hierarchy_level,
+        false,
+    )
+}
+
+fn dense_community_graph_overview_with_scc_policy(
+    analysis: &CommunityAnalysis,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    edge_offset: usize,
+    hierarchy_level: usize,
+    preserve_sccs: bool,
+) -> DenseCommunityGraphOverview {
+    dense_community_graph_overview_with_focus_policy(
         analysis,
         rect,
         zoom,
@@ -43869,6 +44031,7 @@ fn dense_community_graph_overview(
         edge_offset,
         hierarchy_level,
         None,
+        preserve_sccs,
     )
 }
 
@@ -43881,10 +44044,32 @@ fn dense_community_graph_overview_with_focus(
     hierarchy_level: usize,
     focus_communities: Option<&HashSet<usize>>,
 ) -> DenseCommunityGraphOverview {
+    dense_community_graph_overview_with_focus_policy(
+        analysis,
+        rect,
+        zoom,
+        pan,
+        edge_offset,
+        hierarchy_level,
+        focus_communities,
+        false,
+    )
+}
+
+fn dense_community_graph_overview_with_focus_policy(
+    analysis: &CommunityAnalysis,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    edge_offset: usize,
+    hierarchy_level: usize,
+    focus_communities: Option<&HashSet<usize>>,
+    preserve_sccs: bool,
+) -> DenseCommunityGraphOverview {
     let focus_render_data = focus_communities
         .cloned()
         .map(|communities| dense_topology_focus_render_data(analysis, communities));
-    dense_community_graph_overview_with_focus_render_data(
+    dense_community_graph_overview_with_focus_render_data_policy(
         analysis,
         rect,
         zoom,
@@ -43893,6 +44078,7 @@ fn dense_community_graph_overview_with_focus(
         hierarchy_level,
         focus_communities,
         focus_render_data.as_ref(),
+        preserve_sccs,
     )
 }
 
@@ -43905,6 +44091,30 @@ fn dense_community_graph_overview_with_focus_render_data(
     hierarchy_level: usize,
     focus_communities: Option<&HashSet<usize>>,
     focus_render_data: Option<&DenseTopologyFocusRenderData>,
+) -> DenseCommunityGraphOverview {
+    dense_community_graph_overview_with_focus_render_data_policy(
+        analysis,
+        rect,
+        zoom,
+        pan,
+        edge_offset,
+        hierarchy_level,
+        focus_communities,
+        focus_render_data,
+        false,
+    )
+}
+
+fn dense_community_graph_overview_with_focus_render_data_policy(
+    analysis: &CommunityAnalysis,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+    edge_offset: usize,
+    hierarchy_level: usize,
+    focus_communities: Option<&HashSet<usize>>,
+    focus_render_data: Option<&DenseTopologyFocusRenderData>,
+    preserve_sccs: bool,
 ) -> DenseCommunityGraphOverview {
     let hierarchy_level_count = analysis.hierarchy_levels.len().max(1);
     let hierarchy_level = hierarchy_level.min(hierarchy_level_count - 1);
@@ -44471,7 +44681,7 @@ fn dense_community_graph_overview_with_focus_render_data(
         .collect();
     let strong_component_by_vertex =
         quotient_strongly_connected_components(topology_community_count, &quotient_arcs);
-    let mut screen_compression = directed_quotient_screen_component_roots_with_scc(
+    let mut screen_compression = directed_quotient_screen_component_roots_with_scc_policy(
         topology_community_count,
         &visible_cells,
         &protected_hierarchy_vertices,
@@ -44479,6 +44689,7 @@ fn dense_community_graph_overview_with_focus_render_data(
         &screen_internal_in_volumes,
         &quotient_edges,
         Some(&strong_component_by_vertex),
+        preserve_sccs,
     );
     let mut cell_groups = BTreeMap::<(i32, i32, usize), Vec<(usize, egui::Pos2)>>::new();
     let grouped_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
@@ -62086,6 +62297,20 @@ mod tests {
             compression.roots[0], compression.roots[1],
             "a bounded overview may aggregate SCCs when directed modularity and conductance allow it"
         );
+        let scc_preserving = super::directed_quotient_screen_component_roots_with_scc_policy(
+            3,
+            &cells,
+            &unprotected,
+            &internal,
+            &internal,
+            &one_way_edge,
+            Some(&components),
+            true,
+        );
+        assert_ne!(
+            scc_preserving.roots[0], scc_preserving.roots[1],
+            "SCC-preserving mode must not contract a one-way edge across SCCs"
+        );
 
         let same_component = [4, 4, 12];
         let reciprocal_edge = [(0, 1, 1, 1, false)];
@@ -62102,6 +62327,17 @@ mod tests {
             compression.roots[0], compression.roots[1],
             "SCC-aware compression can still merge vertices within one SCC"
         );
+        let scc_preserving = super::directed_quotient_screen_component_roots_with_scc_policy(
+            3,
+            &cells,
+            &unprotected,
+            &internal,
+            &internal,
+            &reciprocal_edge,
+            Some(&same_component),
+            true,
+        );
+        assert_eq!(scc_preserving.roots[0], scc_preserving.roots[1]);
     }
 
     #[test]
@@ -70020,8 +70256,8 @@ mod tests {
             texts
                 .iter()
                 .any(|text| text.contains("edge width = distinct entity pairs")
-                    && text.contains("merge prefers same-SCC ties")
-                    && text.contains("multi-SCC marks disclose reachability aggregation")
+                    && text.contains("screen merge prefers same-SCC ties")
+                    && text.contains("mixed-SCC marks disclose reachability aggregation")
                     && text.contains("hover conductance = boundary / smaller-side volume")),
             "the dense topology legend distinguishes visual pair width from directed compression weight"
         );
@@ -73980,12 +74216,113 @@ mod tests {
     }
 
     #[test]
+    fn production_overview_scc_policy_keeps_cross_component_nodes_separate() {
+        let analysis = std::sync::Arc::new(super::CommunityAnalysis {
+            groups: (0..3)
+                .map(|index| vec![Uuid::from_u128(50_000 + index)])
+                .collect(),
+            hierarchy_levels: vec![vec![vec![0], vec![1], vec![2]]],
+            quotient_positions: vec![(32_768, 32_768); 3],
+            hierarchy_internal_volumes: vec![vec![0, 0, 10]],
+            hierarchy_internal_out_volumes: vec![vec![0, 0, 10]],
+            hierarchy_internal_in_volumes: vec![vec![0, 0, 10]],
+            interactions: vec![super::CommunityInteraction {
+                first_community: 0,
+                second_community: 1,
+                relationship_record_count: 1,
+                first_to_second_record_count: 1,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+        let bounded =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+        let preserving = super::dense_community_graph_overview_with_scc_policy(
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+            true,
+        );
+        assert_eq!(
+            bounded.community_to_node[0], bounded.community_to_node[1],
+            "bounded mode may contract a profitable one-way quotient edge"
+        );
+        assert_ne!(
+            preserving.community_to_node[0], preserving.community_to_node[1],
+            "strict mode keeps distinct SCCs in separate rendered screen nodes"
+        );
+        assert!(
+            preserving
+                .nodes
+                .iter()
+                .all(|node| node.quotient_strong_component_count <= 1)
+        );
+        let bounded_key = super::DenseCommunityGraphOverviewCacheKey::new(
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+        );
+        let preserving_key = super::DenseCommunityGraphOverviewCacheKey::new_with_scc_policy(
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+            true,
+        );
+        assert!(!bounded_key.matches(&preserving_key));
+        let mut navigator_cache = None;
+        let mut navigator_deferred = false;
+        assert!(
+            super::deferred_dense_community_graph_overview_with_scc_policy(
+                &mut navigator_cache,
+                &mut navigator_deferred,
+                &analysis,
+                rect,
+                1.0,
+                egui::Vec2::ZERO,
+                0,
+                0,
+                true,
+            )
+            .is_none()
+        );
+        let strict_navigator = super::deferred_dense_community_graph_overview_with_scc_policy(
+            &mut navigator_cache,
+            &mut navigator_deferred,
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+            true,
+        )
+        .expect("navigator builds the requested strict quotient after deferral");
+        assert_ne!(
+            strict_navigator.community_to_node[0],
+            strict_navigator.community_to_node[1]
+        );
+    }
+
+    #[test]
     fn topology_compression_help_explains_graph_invariants_and_summary_limits() {
         let help = super::dense_topology_compression_help_text();
         for phrase in [
             "directed modularity",
             "tries same-SCC neighbors first",
             "may merge across SCCs",
+            "Preserve SCCs prevents screen merges across directed strongly connected components",
             "non-worsening conductance",
             "Bridges, articulation vertices",
             "non-trivial k-core",
@@ -74047,6 +74384,31 @@ mod tests {
                     .collect();
                 let labels =
                     super::quotient_strongly_connected_components(node_count, &included_arcs);
+                if node_count == 4 {
+                    let strict_edges: Vec<_> = included_arcs
+                        .iter()
+                        .map(|&(source, target)| (source, target, 1, 0, false))
+                        .collect();
+                    let strict = super::directed_quotient_screen_component_roots_with_scc_policy(
+                        node_count,
+                        &[Some((0, 0)); 4],
+                        &[false; 4],
+                        &[0; 4],
+                        &[0; 4],
+                        &strict_edges,
+                        Some(&labels),
+                        true,
+                    );
+                    for first in 0..node_count {
+                        for second in 0..node_count {
+                            assert!(
+                                strict.roots[first] != strict.roots[second]
+                                    || labels[first] == labels[second],
+                                "SCC-preserving contraction crossed SCCs for four-vertex arc mask {mask:#x}, pair {first}->{second}"
+                            );
+                        }
+                    }
+                }
                 let mut reachable = vec![vec![false; node_count]; node_count];
                 for (vertex, row) in reachable.iter_mut().enumerate() {
                     row[vertex] = true;
