@@ -61923,6 +61923,120 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "opt-in production topology overview stress for 10k one-way SCCs and 100k arcs"]
+    fn production_quotient_overview_condenses_one_way_sccs_and_discloses_mixed_groups() {
+        use std::time::Instant;
+
+        const VERTEX_COUNT: usize = 10_000;
+        let mut interactions = Vec::with_capacity(100_000);
+        for first in 0..VERTEX_COUNT {
+            for offset in 1..=10 {
+                let second = first + offset;
+                if second < VERTEX_COUNT {
+                    interactions.push(super::CommunityInteraction {
+                        first_community: first,
+                        second_community: second,
+                        relationship_record_count: 1,
+                        first_to_second_record_count: 1,
+                        distinct_endpoint_pair_count: 1,
+                        distinct_first_to_second_arc_count: 1,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        for second in 11..=65 {
+            interactions.push(super::CommunityInteraction {
+                first_community: 0,
+                second_community: second,
+                relationship_record_count: 1,
+                first_to_second_record_count: 1,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            });
+        }
+        assert_eq!(interactions.len(), 100_000);
+
+        let groups: Vec<_> = (0..VERTEX_COUNT)
+            .map(|index| vec![Uuid::from_u128(index as u128 + 1)])
+            .collect();
+        let hierarchy_levels = vec![(0..VERTEX_COUNT).map(|vertex| vec![vertex]).collect()];
+        let (hierarchy_interactions, hierarchy_neighbors) =
+            super::build_hierarchy_interactions(&interactions, &hierarchy_levels, VERTEX_COUNT);
+        let analysis = super::CommunityAnalysis {
+            groups,
+            interactions,
+            hierarchy_levels,
+            hierarchy_interactions,
+            hierarchy_neighbors,
+            quotient_positions: vec![(32_768, 32_768); VERTEX_COUNT],
+            hierarchy_positions: vec![vec![(32_768, 32_768); VERTEX_COUNT]],
+            proxy_counts_by_community: vec![0; VERTEX_COUNT],
+            articulation_counts_by_community: vec![0; VERTEX_COUNT],
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_440.0, 900.0));
+        let started = Instant::now();
+        let overview =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        let represented_vertices: usize = overview
+            .nodes
+            .iter()
+            .map(|node| node.quotient_vertex_count)
+            .sum();
+        let represented_sccs: usize = overview
+            .nodes
+            .iter()
+            .map(|node| node.quotient_strong_component_count)
+            .sum();
+        let maximum_sccs_in_node = overview
+            .nodes
+            .iter()
+            .map(|node| node.quotient_strong_component_count)
+            .max()
+            .unwrap_or(0);
+        let folded_pairs: usize = overview
+            .nodes
+            .iter()
+            .map(|node| node.internal_distinct_endpoint_pair_count)
+            .sum();
+        let visible_pairs: usize = overview
+            .edges
+            .iter()
+            .map(|edge| edge.distinct_endpoint_pair_count)
+            .sum();
+        let folded_records: usize = overview
+            .nodes
+            .iter()
+            .map(|node| node.internal_record_count)
+            .sum();
+        let visible_records: usize = overview
+            .edges
+            .iter()
+            .map(|edge| edge.relationship_record_count)
+            .sum();
+        println!(
+            "PRODUCTION_DAG_OVERVIEW vertices={VERTEX_COUNT} arcs=100000 sccs={represented_sccs} screen_nodes={} maximum_sccs_per_node={maximum_sccs_in_node} aggregate_edges={} folded_pairs={folded_pairs} visible_pairs={visible_pairs} folded_records={folded_records} visible_records={visible_records} elapsed_ms={elapsed_ms:.3}",
+            overview.nodes.len(),
+            overview.edges.len()
+        );
+        assert_eq!(overview.topology_community_count, VERTEX_COUNT);
+        assert_eq!(represented_vertices, VERTEX_COUNT);
+        assert_eq!(represented_sccs, VERTEX_COUNT);
+        assert!(overview.nodes.len() < VERTEX_COUNT / 10);
+        assert!(maximum_sccs_in_node > 1);
+        assert!(overview.aggregate_edges_complete);
+        assert_eq!(folded_pairs + visible_pairs, 100_000);
+        assert_eq!(folded_records + visible_records, 100_000);
+        assert!(overview.nodes.iter().any(|node| {
+            super::dense_community_graph_node_hover_text(node)
+                .contains("compression may overstate reachability")
+        }));
+    }
+
+    #[test]
     fn directed_screen_compression_keeps_protected_quotient_bridges_separate() {
         let roots = super::directed_quotient_screen_component_roots(
             4,
