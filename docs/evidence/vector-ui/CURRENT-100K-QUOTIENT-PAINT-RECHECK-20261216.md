@@ -6,7 +6,7 @@
 
 ## Current branch debug recheck
 
-**Source:** `7db174bec630e40eeaaac858e52878fbdf1ce0b1` plus the test-only label correction recorded in this follow-up. The opt-in test initially failed because it still expected the old `DETECTED COMMUNITIES · … groups` text. Rendered UI evidence showed the current label is `10000 communities · 0 cross-community links`; the actual topology frame was present with 10,000 topology groups, 112 on-screen nodes, and 183 aggregate ties. The assertion now checks the current label and prints rendered labels if it regresses.
+**Source:** `ceb9f0be59f3b22d6e2ebf5fb8d5cad18c8dfc61` (includes the test-only label correction). The opt-in test initially failed because it still expected the old `DETECTED COMMUNITIES · … groups` text. Rendered UI evidence showed the current label is `10000 communities · 0 cross-community links`; the actual topology frame was present with 10,000 topology groups, 112 on-screen nodes, and 183 aggregate ties. The assertion now checks the current label and prints rendered labels if it regresses.
 
 | Command / check | Result |
 |---|---|
