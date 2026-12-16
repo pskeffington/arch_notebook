@@ -22998,6 +22998,68 @@ fn quotient_directed_core_numbers(
     (in_core, out_core)
 }
 
+/// Label directed strongly connected components with iterative Kosaraju
+/// passes, avoiding recursion on deep imported quotient graphs.
+fn quotient_strongly_connected_components(
+    node_count: usize,
+    arcs: &[(usize, usize)],
+) -> Vec<usize> {
+    let mut outgoing = vec![Vec::new(); node_count];
+    let mut incoming = vec![Vec::new(); node_count];
+    for &(source, target) in arcs {
+        if source < node_count && target < node_count && source != target {
+            outgoing[source].push(target);
+            incoming[target].push(source);
+        }
+    }
+    for neighbors in outgoing.iter_mut().chain(incoming.iter_mut()) {
+        neighbors.sort_unstable();
+        neighbors.dedup();
+    }
+
+    let mut visited = vec![false; node_count];
+    let mut finish_order = Vec::with_capacity(node_count);
+    for start in 0..node_count {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        let mut stack = vec![(start, 0usize)];
+        while let Some((vertex, next_neighbor)) = stack.last_mut() {
+            if let Some(&neighbor) = outgoing[*vertex].get(*next_neighbor) {
+                *next_neighbor += 1;
+                if !visited[neighbor] {
+                    visited[neighbor] = true;
+                    stack.push((neighbor, 0));
+                }
+            } else {
+                let (finished, _) = stack.pop().expect("DFS stack is nonempty");
+                finish_order.push(finished);
+            }
+        }
+    }
+
+    let mut component_by_vertex = vec![usize::MAX; node_count];
+    let mut component = 0usize;
+    for start in finish_order.into_iter().rev() {
+        if component_by_vertex[start] != usize::MAX {
+            continue;
+        }
+        component_by_vertex[start] = component;
+        let mut stack = vec![start];
+        while let Some(vertex) = stack.pop() {
+            for &neighbor in &incoming[vertex] {
+                if component_by_vertex[neighbor] == usize::MAX {
+                    component_by_vertex[neighbor] = component;
+                    stack.push(neighbor);
+                }
+            }
+        }
+        component = component.saturating_add(1);
+    }
+    component_by_vertex
+}
+
 /// Decompose a directed in-core or out-core. `degree_neighbors` defines the
 /// degree threshold; removing a vertex reduces the degree of its dependent
 /// neighbors. Bucket peeling keeps this O(V + E), including large quotients.
@@ -42032,6 +42094,8 @@ struct DenseCommunityGraphNode {
     /// Direction-aware in-core and out-core ranges on distinct quotient arcs.
     quotient_in_core_range: Option<(usize, usize)>,
     quotient_out_core_range: Option<(usize, usize)>,
+    /// Directed strongly connected components represented at this screen LOD.
+    quotient_strong_component_count: usize,
     /// Conductance of this screen-compressed vertex in the full active
     /// directed-record quotient, symmetrized by in+out degree volume.
     conductance: Option<f64>,
@@ -43397,6 +43461,13 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         || "symmetrized conductance n/a".to_owned(),
         |value| format!("symmetrized conductance {value:.3}"),
     );
+    let strong_component_summary = match node.quotient_strong_component_count {
+        0 => "directed SCC count unavailable".to_owned(),
+        1 => "one directed SCC represented".to_owned(),
+        count => {
+            format!("{count} directed SCCs represented; compression may overstate reachability")
+        }
+    };
     let proxy_anchor = match (proxy_anchor_name, node.proxy_anchor_betweenness_nano) {
         (Some(name), Some((directed, undirected))) => format!(
             " · top-ranked proxy anchor {name} · B→ {:.4} / B↔ {:.4}",
@@ -43413,8 +43484,9 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
     };
     let compression_summary = if node.quotient_vertex_count > 1 {
         format!(
-            "compression: {} connected quotient vertices represented; internal screen ties={} distinct endpoint pairs / {} records ({} members of detected 2-edge cut pairs); hierarchy-internal ties={} endpoint pairs / {} records; merge rule=positive directed modularity gain with non-worsening conductance while retaining bridges, weak ties, and uniquely paired 2-edge separators",
+            "compression: {} connected quotient vertices represented; {}; internal screen ties={} distinct endpoint pairs / {} records ({} members of detected 2-edge cut pairs); hierarchy-internal ties={} endpoint pairs / {} records; merge rule=positive directed modularity gain with non-worsening conductance while retaining bridges, weak ties, and uniquely paired 2-edge separators",
             node.quotient_vertex_count,
+            strong_component_summary,
             node.internal_distinct_endpoint_pair_count,
             node.internal_record_count,
             node.internal_two_edge_cut_interaction_count,
@@ -43424,7 +43496,8 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         )
     } else {
         format!(
-            "compression: one quotient vertex at this screen resolution; hierarchy-internal ties={} endpoint pairs / {} records",
+            "compression: one quotient vertex at this screen resolution; {}; hierarchy-internal ties={} endpoint pairs / {} records",
+            strong_component_summary,
             node.within_hierarchy_distinct_pair_count,
             node.within_hierarchy_directed_record_count
                 + node.within_hierarchy_undirected_record_count,
@@ -44055,6 +44128,21 @@ fn dense_community_graph_overview_with_focus_render_data(
             }
         }
     }
+    let quotient_arcs: Vec<_> = quotient_edges
+        .iter()
+        .flat_map(|&(first, second, forward, reverse, _)| {
+            let mut arcs = Vec::with_capacity(2);
+            if forward > 0 {
+                arcs.push((first, second));
+            }
+            if reverse > 0 {
+                arcs.push((second, first));
+            }
+            arcs
+        })
+        .collect();
+    let strong_component_by_vertex =
+        quotient_strongly_connected_components(topology_community_count, &quotient_arcs);
     let mut screen_compression = directed_quotient_screen_component_roots(
         topology_community_count,
         &visible_cells,
@@ -44102,9 +44190,13 @@ fn dense_community_graph_overview_with_focus_render_data(
         let mut x = 0.0;
         let mut y = 0.0;
         let mut component_root = None;
+        let mut represented_strong_components = HashSet::new();
         let member_count = members.len() as f32;
         for (hierarchy_community, position) in members {
             node.quotient_vertex_count += 1;
+            if let Some(&component) = strong_component_by_vertex.get(hierarchy_community) {
+                represented_strong_components.insert(component);
+            }
             node.within_hierarchy_distinct_pair_count =
                 node.within_hierarchy_distinct_pair_count.saturating_add(
                     analysis
@@ -44205,6 +44297,7 @@ fn dense_community_graph_overview_with_focus_render_data(
             x += position.x;
             y += position.y;
         }
+        node.quotient_strong_component_count = represented_strong_components.len();
         node.center = egui::pos2(x / member_count, y / member_count);
         node.conductance = component_root
             .and_then(|root| directed_screen_component_conductance(&screen_compression, root));
@@ -72337,6 +72430,10 @@ mod tests {
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
                 .contains("compression: 2 connected quotient vertices represented")
         );
+        assert!(
+            super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
+                .contains("one directed SCC represented")
+        );
         let compression_hover =
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first]);
         assert!(
@@ -72442,6 +72539,31 @@ mod tests {
         ] {
             assert!(help.contains(phrase), "missing {phrase:?} in: {help}");
         }
+    }
+
+    #[test]
+    fn quotient_strong_components_follow_direction_and_keep_isolates() {
+        let components = super::quotient_strongly_connected_components(
+            5,
+            &[(0, 1), (1, 0), (1, 2), (2, 3), (3, 2), (4, 9)],
+        );
+        assert_eq!(components[0], components[1]);
+        assert_ne!(components[1], components[2]);
+        assert_eq!(components[2], components[3]);
+        assert_ne!(components[3], components[4]);
+
+        let mut mixed_node = super::DenseCommunityGraphNode {
+            quotient_strong_component_count: 2,
+            ..Default::default()
+        };
+        let hover = super::dense_community_graph_node_hover_text(&mixed_node);
+        assert!(hover.contains("2 directed SCCs represented"), "{hover}");
+        assert!(hover.contains("may overstate reachability"), "{hover}");
+        mixed_node.quotient_strong_component_count = 0;
+        assert!(
+            super::dense_community_graph_node_hover_text(&mixed_node)
+                .contains("directed SCC count unavailable")
+        );
     }
 
     #[test]
