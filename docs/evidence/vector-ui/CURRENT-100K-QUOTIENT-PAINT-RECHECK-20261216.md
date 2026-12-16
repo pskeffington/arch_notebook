@@ -17,6 +17,16 @@
 
 The current debug stress rendered 111/111 selected backbone edges and all 183 detail ties. Forced 10k-cycle screen folding reduced 10,000 groups to 3 nodes / 3 aggregate edges, accounting for all 100,000 distinct endpoint pairs and 50,005,000 records (99,970 pairs / 49,989,999 records folded; 30 pairs / 15,001 records visible). The maximum first-render preparation frame was 30.587 ms; the maximum warmed frame was 10.337 ms. These are debug CPU timings; the earlier optimized release measurements above remain the performance reference. Native GPU and Clinton-corpus review remain open.
 
+## Current branch optimized scale recheck
+
+**Source commit:** `699d3fdd407ee13dcd257a8e5a22127e3c596aea` (current feature-branch tree; graph code is in source commit `ceb9f0be59f3b22d6e2ebf5fb8d5cad18c8dfc61`).
+
+| Command / check | Result |
+|---|---|
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` | **PASS**, 1 passed, 0 failed, 3.33 s |
+
+The optimized 100k-entity / 1m-link run built the 10k-community quotient and painted all 111 selected backbone ties plus all 183 detail ties. It condensed the forced 10k-group ring to 3 nodes / 3 edges, conserving 100,000 distinct endpoint pairs and 50,005,000 records. Maximum first preparation frame: **5.752 ms**; maximum warmed update: **1.368 ms**; 113 selected quotient edges had 113 center-matched painted segments among 208 rendered line segments. This is headless CPU timing, not native GPU utilization. The native host renderer/window check is documented separately.
+
 ## Finding and correction
 
 The prior stress test replaced the interaction list and cleared the topology overview cache, then sampled only a fixed 20 frames. The replacement graph is prepared asynchronously. The test could therefore inspect an empty cache while its diagnostic still printed the original graph's `GRAPH LOD` label; a permissive assertion passed through a nonzero displayed-interaction count. The zero endpoint match did not mean the renderer omitted all edges.
