@@ -42241,8 +42241,15 @@ fn dense_community_graph_overview_edge_selection(
     // unlike an undirected spanning forest, it removes redundant ties while
     // preserving every directed path between displayed nodes.
     if let Some(mut reduction) = directed_dag_transitive_reduction_edge_indices(node_count, edges) {
+        let mut selected = vec![false; edges.len()];
+        for &index in &reduction {
+            if let Some(slot) = selected.get_mut(index) {
+                *slot = true;
+            }
+        }
         for (index, edge) in edges.iter().enumerate() {
-            if edge.is_quotient_two_edge_cut && !reduction.contains(&index) {
+            if edge.is_quotient_two_edge_cut && !selected[index] {
+                selected[index] = true;
                 reduction.push(index);
             }
         }
@@ -72902,6 +72909,23 @@ mod tests {
             edge.second_node == edge.first_node + 1
         }));
 
+        let mut certified_cut_edges = edges.clone();
+        certified_cut_edges[1].is_quotient_two_edge_cut = true;
+        let (with_certified_cut, used_dag_reduction) =
+            super::dense_community_graph_overview_edge_selection(5, &certified_cut_edges);
+        assert!(used_dag_reduction);
+        assert_eq!(with_certified_cut.len(), 5);
+        assert!(with_certified_cut.contains(&1));
+        assert_eq!(
+            with_certified_cut
+                .iter()
+                .copied()
+                .collect::<HashSet<_>>()
+                .len(),
+            with_certified_cut.len(),
+            "a certified cut tie is restored once even when DAG reduction omits it"
+        );
+
         let reachable = |indices: &[usize]| {
             (0..5)
                 .map(|start| {
@@ -73161,6 +73185,37 @@ mod tests {
             "DAG_LAYERED_REDUCTION vertices={LAYERED_NODE_COUNT} input_arcs={} retained_arcs={} elapsed_ms={:.3}",
             layered_edges.len(),
             layered_reduction.len(),
+            started.elapsed().as_secs_f64() * 1_000.0,
+        );
+
+        const CUT_LAYER_WIDTH: usize = 354;
+        const CUT_NODE_COUNT: usize = CUT_LAYER_WIDTH * 2;
+        let mut certified_cut_edges = Vec::with_capacity(CUT_LAYER_WIDTH * CUT_LAYER_WIDTH);
+        for first_node in 0..CUT_LAYER_WIDTH {
+            for second_node in CUT_LAYER_WIDTH..CUT_NODE_COUNT {
+                certified_cut_edges.push(super::DenseCommunityGraphEdge {
+                    first_node,
+                    second_node,
+                    relationship_record_count: 1,
+                    first_to_second_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    is_quotient_two_edge_cut: true,
+                    ..Default::default()
+                });
+            }
+        }
+        let started = std::time::Instant::now();
+        let (cut_retained, uses_dag_reduction) =
+            super::dense_community_graph_overview_edge_selection(
+                CUT_NODE_COUNT,
+                &certified_cut_edges,
+            );
+        assert!(uses_dag_reduction);
+        assert_eq!(cut_retained.len(), certified_cut_edges.len());
+        println!(
+            "DAG_CERTIFIED_CUT_STRESS vertices={CUT_NODE_COUNT} input_arcs={} retained_arcs={} elapsed_ms={:.3}",
+            certified_cut_edges.len(),
+            cut_retained.len(),
             started.elapsed().as_secs_f64() * 1_000.0,
         );
     }
