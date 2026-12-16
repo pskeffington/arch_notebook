@@ -72570,6 +72570,66 @@ mod tests {
     }
 
     #[test]
+    fn quotient_strong_components_match_mutual_reachability_for_all_graphs_through_four_vertices() {
+        for node_count in 0..=4 {
+            let arcs: Vec<_> = (0..node_count)
+                .flat_map(|source| {
+                    (0..node_count)
+                        .filter(move |&target| source != target)
+                        .map(move |target| (source, target))
+                })
+                .collect();
+            for mask in 0..(1usize << arcs.len()) {
+                let included_arcs: Vec<_> = arcs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, &arc)| ((mask >> index) & 1 == 1).then_some(arc))
+                    .collect();
+                let labels =
+                    super::quotient_strongly_connected_components(node_count, &included_arcs);
+                let mut reachable = vec![vec![false; node_count]; node_count];
+                for (vertex, row) in reachable.iter_mut().enumerate() {
+                    row[vertex] = true;
+                }
+                for &(source, target) in &included_arcs {
+                    reachable[source][target] = true;
+                }
+                for pivot in 0..node_count {
+                    for source in 0..node_count {
+                        for target in 0..node_count {
+                            reachable[source][target] |=
+                                reachable[source][pivot] && reachable[pivot][target];
+                        }
+                    }
+                }
+                for first in 0..node_count {
+                    for second in 0..node_count {
+                        assert_eq!(
+                            labels[first] == labels[second],
+                            reachable[first][second] && reachable[second][first],
+                            "SCC mismatch for {node_count} vertices and arc mask {mask:#x}, pair {first}->{second}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quotient_strong_components_handle_a_hundred_thousand_vertex_chain_iteratively() {
+        const NODE_COUNT: usize = 100_000;
+        let arcs: Vec<_> = (0..NODE_COUNT - 1)
+            .map(|vertex| (vertex, vertex + 1))
+            .collect();
+        let labels = super::quotient_strongly_connected_components(NODE_COUNT, &arcs);
+        assert_eq!(labels.len(), NODE_COUNT);
+        assert_eq!(
+            labels.iter().copied().collect::<HashSet<_>>().len(),
+            NODE_COUNT
+        );
+    }
+
+    #[test]
     fn topology_parent_focus_index_is_prepared_on_worker_and_reused_for_rendering() {
         let groups: Vec<_> = (0..4)
             .map(|index| vec![Uuid::from_u128(index + 1)])
