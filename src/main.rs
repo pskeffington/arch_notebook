@@ -62222,6 +62222,16 @@ mod tests {
             .iter()
             .map(|edge| edge.relationship_record_count)
             .sum();
+        let folded_directed_records: usize = overview
+            .nodes
+            .iter()
+            .map(|node| node.internal_directed_record_count)
+            .sum();
+        let visible_directed_records: usize = overview
+            .edges
+            .iter()
+            .map(|edge| edge.first_to_second_record_count + edge.second_to_first_record_count)
+            .sum();
         println!(
             "PRODUCTION_DAG_OVERVIEW vertices={VERTEX_COUNT} arcs=100000 sccs={represented_sccs} screen_nodes={} maximum_sccs_per_node={maximum_sccs_in_node} aggregate_edges={} folded_pairs={folded_pairs} visible_pairs={visible_pairs} folded_records={folded_records} visible_records={visible_records} elapsed_ms={elapsed_ms:.3}",
             overview.nodes.len(),
@@ -62235,6 +62245,7 @@ mod tests {
         assert!(overview.aggregate_edges_complete);
         assert_eq!(folded_pairs + visible_pairs, 100_000);
         assert_eq!(folded_records + visible_records, 100_000);
+        assert_eq!(folded_directed_records + visible_directed_records, 100_000);
         assert!(overview.nodes.iter().any(|node| {
             super::dense_community_graph_node_hover_text(node)
                 .contains("compression may overstate reachability")
@@ -62324,6 +62335,51 @@ mod tests {
             .map(|node| node.center)
             .collect();
         assert_eq!(cached_nodes.len(), 4);
+        assert_eq!(
+            cached_overview.overview_edge_indices.len(),
+            cached_overview.edges.len()
+        );
+        fn count_expected_quotient_edges(
+            shape: &egui::Shape,
+            expected_segments: &[(egui::Pos2, egui::Pos2)],
+        ) -> usize {
+            match shape {
+                egui::Shape::LineSegment { points, .. }
+                    if expected_segments.iter().any(|(first, second)| {
+                        (points[0].distance_sq(*first) <= 0.0001
+                            && points[1].distance_sq(*second) <= 0.0001)
+                            || (points[0].distance_sq(*second) <= 0.0001
+                                && points[1].distance_sq(*first) <= 0.0001)
+                    }) =>
+                {
+                    1
+                }
+                egui::Shape::Vec(shapes) => shapes
+                    .iter()
+                    .map(|shape| count_expected_quotient_edges(shape, expected_segments))
+                    .sum(),
+                _ => 0,
+            }
+        }
+        let expected_edge_segments: Vec<_> = cached_overview
+            .overview_edge_indices
+            .iter()
+            .filter_map(|&index| cached_overview.edges.get(index))
+            .filter_map(|edge| {
+                Some((
+                    cached_overview.nodes.get(edge.first_node)?.center,
+                    cached_overview.nodes.get(edge.second_node)?.center,
+                ))
+            })
+            .collect();
+        let painted_edge_segments: usize = first_complete_frame
+            .iter()
+            .map(|clipped| count_expected_quotient_edges(&clipped.shape, &expected_edge_segments))
+            .sum();
+        assert_eq!(
+            painted_edge_segments,
+            cached_overview.overview_edge_indices.len()
+        );
         let hover_center = cached_nodes[0];
         time += 1.0;
         let hover_started = Instant::now();
