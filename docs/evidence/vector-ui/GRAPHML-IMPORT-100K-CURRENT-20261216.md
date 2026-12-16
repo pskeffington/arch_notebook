@@ -51,3 +51,22 @@ These release-profile tests also passed on the same executable:
 | `tests::xml_xslt_import_worker_reports_source_validation_errors_with_target_chart` | **PASS**, 1 passed | DTD-bearing XML is rejected and the worker returns the target chart ID with the validation error |
 
 Each command used `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline <filter> -- --exact --nocapture --test-threads=1` and exited 0.
+
+## Recheck against current Rust source
+
+The two opt-in 100k-item tests were rerun on 2026-12-16 against Rust source commit `70ac65370b7f65a5f7ee90d2f9c9c2352a3abdc2`; intervening branch commits through `c24b93288ea6345b4f210493cea9b0d119d4d3d5` changed documentation only. The release test executable SHA-256 remained `a50d916b268bba80ab000a1171bbbf43c49503670c56e41f8ea468ac54bdeec0`.
+
+The worker test passed: 1 passed, 0 failed, 0 ignored, 315 filtered; 5.55 seconds total.
+
+```text
+GRAPHML_100K_SCALE input_bytes=5066856 csv_bytes=25048288 items=100000 worker_elapsed_ms=5496
+```
+
+The UI import test passed: 1 passed, 0 failed, 0 ignored, 315 filtered; 6.34 seconds total. UI application completed in 6.297 seconds over 2,516 frames; the maximum measured frame was 9.078 ms.
+
+```text
+GRAPHML_UI_100K_PHASES max_frame=9.077978 max_frame_number=2516 update_ms=9.033 state_prepare_ms=2.338 central_panel_ms=6.692 chart_canvas_ms=1.000 chart_analysis_ms=0.765
+GRAPHML_UI_100K input_bytes=5066856 entities=10000 links=90000 elapsed_ms=6297 ui_frames=2516 max_ui_frame_ms=9.078
+```
+
+The UI import rerun stayed under the 16.7 ms optimized frame target. Results remain generated-data, headless CPU checks and do not establish native interaction, IBM GraphML interoperability, or the absent Clinton-corpus path.
