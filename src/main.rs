@@ -1938,7 +1938,8 @@ type LinkedEntityPanelRows = Vec<(Uuid, String, String, usize, Vec<(usize, Strin
 type SelectedItemLinkedRows = Vec<(Uuid, String, String, Vec<usize>)>;
 
 const LINKED_ENTITY_SCAN_BATCH: usize = 1_024;
-const LINKED_ENTITY_SCAN_FRAME_BUDGET: Duration = Duration::from_millis(2);
+const LINKED_ENTITY_SCAN_FRAME_BUDGET: Duration = Duration::from_millis(1);
+const LINKED_ENTITY_RECORD_CHUNK_SIZE: usize = 512;
 
 #[derive(Clone, PartialEq, Eq)]
 struct LinkedEntityRowsBuildKey {
@@ -1950,7 +1951,7 @@ struct LinkedEntityRowsBuildKey {
 struct LinkedEntityRowsProgress {
     key: LinkedEntityRowsBuildKey,
     next_link: usize,
-    links_by_entity: HashMap<Uuid, Vec<LinkedEntityRowRecord>>,
+    links_by_entity: HashMap<Uuid, LinkedEntityRecordChunks>,
     next_entity: usize,
     entity_details: HashMap<Uuid, (String, String)>,
     last_advanced_frame: Option<u64>,
@@ -1961,6 +1962,38 @@ struct LinkedEntityRowRecord {
     date: String,
     label: String,
     connection_id: String,
+}
+
+#[derive(Default)]
+struct LinkedEntityRecordChunks {
+    chunks: Vec<Vec<LinkedEntityRowRecord>>,
+    record_count: usize,
+}
+
+impl LinkedEntityRecordChunks {
+    fn push(&mut self, record: LinkedEntityRowRecord) {
+        if self
+            .chunks
+            .last()
+            .is_none_or(|chunk| chunk.len() == LINKED_ENTITY_RECORD_CHUNK_SIZE)
+        {
+            self.chunks
+                .push(Vec::with_capacity(LINKED_ENTITY_RECORD_CHUNK_SIZE));
+        }
+        self.chunks
+            .last_mut()
+            .expect("record chunk was initialized")
+            .push(record);
+        self.record_count += 1;
+    }
+
+    fn into_records(self) -> Vec<LinkedEntityRowRecord> {
+        let mut records = Vec::with_capacity(self.record_count);
+        for mut chunk in self.chunks {
+            records.append(&mut chunk);
+        }
+        records
+    }
 }
 
 struct LinkedEntityRowsWorkerResult {
@@ -21265,16 +21298,17 @@ fn linked_entities_for(
 
 fn build_linked_entity_rows_worker_result(
     key: LinkedEntityRowsBuildKey,
-    links_by_entity: HashMap<Uuid, Vec<LinkedEntityRowRecord>>,
+    links_by_entity: HashMap<Uuid, LinkedEntityRecordChunks>,
     entity_details: HashMap<Uuid, (String, String)>,
     cancel: &AtomicBool,
 ) -> Option<LinkedEntityRowsWorkerResult> {
     let mut panel_rows = Vec::new();
     let mut selected_rows = Vec::with_capacity(links_by_entity.len());
-    for (counterpart_id, mut records) in links_by_entity {
+    for (counterpart_id, record_chunks) in links_by_entity {
         if cancel.load(Ordering::Acquire) {
             return None;
         }
+        let mut records = record_chunks.into_records();
         let details = entity_details.get(&counterpart_id);
         let (name, kind) = details
             .cloned()
@@ -33873,7 +33907,7 @@ impl eframe::App for App {
                             self.case.labels.len(),
                         );
                         let route_sample_started = Instant::now();
-                        let visible_link_indices = if topology_source_bypass {
+                        let mut visible_link_indices = if topology_source_bypass {
                             Vec::new()
                         } else if dense_chart_mode && !dense_chart_detail_mode {
                             chart_dense_relationship_view_indices(
@@ -33885,6 +33919,13 @@ impl eframe::App for App {
                         } else {
                             (0..self.case.links.len()).collect()
                         };
+                        if dense_chart_mode && !dense_chart_detail_mode && !topology_source_bypass {
+                            visible_link_indices = chart_distinct_topology_route_indices(
+                                &self.case,
+                                &visible_link_indices,
+                                self.selected_link,
+                            );
+                        }
                         record_chart_diagnostic(
                             "chart_dense_route_sample",
                             route_sample_started.elapsed(),
@@ -34192,12 +34233,12 @@ impl eframe::App for App {
                                     )
                                 }
                             } else if !focused_route_indices.is_empty() {
-                                "DENSE CHART · focused route sample shown · all records remain in Connections"
+                                "DENSE CHART · repeated endpoint pairs collapse to one tie · all records remain in Connections"
                                     .to_owned()
                             } else if self.show_all_relationship_labels {
-                                "DENSE CHART · label override applies to the visible route sample · all records remain in Connections".to_owned()
+                                "DENSE CHART · label override applies to the visible route sample · repeated endpoint pairs collapse to one tie · all records remain in Connections".to_owned()
                             } else {
-                                "DENSE CHART · route sample shown; select or zoom for detail · all records remain in Connections".to_owned()
+                                "DENSE CHART · sampled ties collapse repeated endpoint pairs · select or zoom for detail · all records remain in Connections".to_owned()
                             };
                             p.text(
                                 rect.left_top() + egui::vec2(16.0, 30.0),
@@ -35652,13 +35693,22 @@ impl eframe::App for App {
                                 }
                             }
                         } else {
-                            let navigator_link_indices = if dense_chart_mode {
+                            let navigator_sample = if dense_chart_mode {
                                 chart_dense_relationship_sample_indices(
                                     self.case.links.len(),
                                     chart_zoom,
                                 )
                             } else {
                                 (0..self.case.links.len()).collect()
+                            };
+                            let navigator_link_indices = if dense_chart_mode {
+                                chart_distinct_topology_route_indices(
+                                    &self.case,
+                                    &navigator_sample,
+                                    self.selected_link,
+                                )
+                            } else {
+                                navigator_sample
                             };
                             for link_index in navigator_link_indices {
                                 let Some(link) = self.case.links.get(link_index) else {
@@ -41625,6 +41675,7 @@ const DENSE_ENTITY_MARKER_LARGE_CELL_SIZE: f32 = 256.0;
 const DENSE_ENTITY_COMMUNITY_MARKERS_PER_CELL: usize = 4;
 const DENSE_ENTITY_COUNT_LABEL_THRESHOLD: usize = 8;
 const DENSE_CHART_COMMUNITY_EDGE_LIMIT: usize = 240;
+const CHART_LABEL_COLLISION_CELL_SIZE: f32 = 128.0;
 
 fn chart_should_condense_focused_group(
     group_entity_count: usize,
@@ -44279,6 +44330,42 @@ fn chart_dense_relationship_view_indices(
     routes
 }
 
+/// Collapse sampled records that describe the same directed topological tie.
+/// Undirected links use a canonical endpoint order; directed links retain
+/// their orientation. The selected record replaces the sampled representative
+/// for its tie so canvas selection still resolves to the exact source record.
+/// Full record multiplicity and metadata remain available in Connections.
+fn chart_distinct_topology_route_indices(
+    case: &CaseFile,
+    sampled_indices: &[usize],
+    selected_link: Option<usize>,
+) -> Vec<usize> {
+    let mut representative_by_tie = HashMap::<(Uuid, Uuid, bool), usize>::new();
+    let mut distinct = Vec::with_capacity(sampled_indices.len());
+    for &index in sampled_indices {
+        let Some(link) = case.links.get(index) else {
+            continue;
+        };
+        let (from, to) = if !link.directed && link.to < link.from {
+            (link.to, link.from)
+        } else {
+            (link.from, link.to)
+        };
+        let tie = (from, to, link.directed);
+        if let Some(&representative_index) = representative_by_tie.get(&tie) {
+            if selected_link == Some(index) {
+                if let Some(slot) = distinct.get_mut(representative_index) {
+                    *slot = index;
+                }
+            }
+        } else {
+            representative_by_tie.insert(tie, distinct.len());
+            distinct.push(index);
+        }
+    }
+    distinct
+}
+
 fn chart_simplifies_relationship_route(
     link_count: usize,
     is_selected: bool,
@@ -44296,14 +44383,52 @@ fn chart_non_overlapping_relationship_labels(
 ) -> Vec<(usize, egui::Pos2, egui::Rect)> {
     candidates.sort_unstable_by_key(|(priority, link_index, _, _)| (*priority, *link_index));
     let mut accepted = Vec::<(usize, egui::Pos2, egui::Rect)>::with_capacity(candidates.len());
-    for (_, link_index, center, bounds) in candidates {
-        if accepted
-            .iter()
-            .any(|(_, _, accepted_bounds)| accepted_bounds.expand(2.0).intersects(bounds))
-        {
+    let mut accepted_by_cell = HashMap::<(i32, i32), Vec<usize>>::new();
+    let mut last_checked_at = Vec::<usize>::with_capacity(candidates.len());
+    let cell_range = |bounds: egui::Rect| {
+        let cell = CHART_LABEL_COLLISION_CELL_SIZE;
+        (
+            (bounds.min.x / cell).floor() as i32,
+            (bounds.max.x / cell).floor() as i32,
+            (bounds.min.y / cell).floor() as i32,
+            (bounds.max.y / cell).floor() as i32,
+        )
+    };
+    for (candidate_index, (_, link_index, center, bounds)) in candidates.into_iter().enumerate() {
+        let (min_x, max_x, min_y, max_y) = cell_range(bounds);
+        let mut collides = false;
+        'candidate_cells: for cell_y in min_y..=max_y {
+            for cell_x in min_x..=max_x {
+                let Some(indices) = accepted_by_cell.get(&(cell_x, cell_y)) else {
+                    continue;
+                };
+                for &accepted_index in indices {
+                    if last_checked_at[accepted_index] == candidate_index {
+                        continue;
+                    }
+                    last_checked_at[accepted_index] = candidate_index;
+                    if accepted[accepted_index].2.expand(2.0).intersects(bounds) {
+                        collides = true;
+                        break 'candidate_cells;
+                    }
+                }
+            }
+        }
+        if collides {
             continue;
         }
+        let accepted_index = accepted.len();
         accepted.push((link_index, center, bounds));
+        last_checked_at.push(usize::MAX);
+        let (min_x, max_x, min_y, max_y) = cell_range(bounds.expand(2.0));
+        for cell_y in min_y..=max_y {
+            for cell_x in min_x..=max_x {
+                accepted_by_cell
+                    .entry((cell_x, cell_y))
+                    .or_default()
+                    .push(accepted_index);
+            }
+        }
     }
     accepted
 }
@@ -64215,19 +64340,24 @@ mod tests {
             .chart_entity_position_cache
             .as_ref()
             .expect("million-record chart publishes its sampled route cache");
-        let sampled_routes = super::chart_dense_relationship_view_indices(
+        let sampled_indices = super::chart_dense_relationship_view_indices(
             app.case.links.len(),
             app.chart_zoom,
             &[],
             app.selected_link,
         );
+        let sampled_routes = super::chart_distinct_topology_route_indices(
+            &app.case,
+            &sampled_indices,
+            app.selected_link,
+        );
         assert_eq!(
-            sampled_routes.len(),
+            sampled_indices.len(),
             super::chart_dense_relationship_sample_indices(app.case.links.len(), app.chart_zoom)
                 .len(),
-            "the production chart respects its zoom-adjusted dense-route budget"
+            "the raw sample respects its zoom-adjusted route budget before topology aggregation"
         );
-        assert!(sampled_routes.len() <= super::DENSE_CHART_ROUTE_SAMPLE_MAX);
+        assert_eq!(sampled_routes.len(), 1);
         assert_eq!(chart_cache.included_link_indices, sampled_routes);
         assert_eq!(chart_cache.route_lanes.len(), 1_000_000);
         assert!(
@@ -64315,13 +64445,19 @@ mod tests {
         );
         let max_zoom_shapes =
             render_until_dense_chart_geometry_ready(&context, &mut app, &mut frame, &mut time);
-        let max_zoom_routes = super::chart_dense_relationship_view_indices(
+        let max_zoom_sample = super::chart_dense_relationship_view_indices(
             app.case.links.len(),
             app.chart_zoom,
             &[],
             app.selected_link,
         );
-        assert_eq!(max_zoom_routes.len(), super::DENSE_CHART_ROUTE_SAMPLE_MAX);
+        let max_zoom_routes = super::chart_distinct_topology_route_indices(
+            &app.case,
+            &max_zoom_sample,
+            app.selected_link,
+        );
+        assert_eq!(max_zoom_sample.len(), super::DENSE_CHART_ROUTE_SAMPLE_MAX);
+        assert_eq!(max_zoom_routes.len(), 1);
         let max_zoom_cache = app
             .chart_entity_position_cache
             .as_ref()
@@ -64417,6 +64553,8 @@ mod tests {
         let deadline = Instant::now() + std::time::Duration::from_secs(60);
         let mut progress_frames = 0usize;
         let mut max_frame_ns = 0u128;
+        let mut max_frame_number = 0usize;
+        let mut max_frame_phases = super::AppUpdatePhaseSample::default();
         while app.linked_entity_panel_cache.is_none()
             || app.selected_item_linked_records_cache.is_none()
         {
@@ -64425,6 +64563,7 @@ mod tests {
                 "million parallel records finish building"
             );
             time += 1.0 / 60.0;
+            super::clear_app_update_phase_sample();
             let frame_started = Instant::now();
             render_headless_app_frame_at(
                 &context,
@@ -64435,7 +64574,13 @@ mod tests {
                 viewport,
             );
             progress_frames += 1;
-            max_frame_ns = max_frame_ns.max(frame_started.elapsed().as_nanos());
+            let frame_ns = frame_started.elapsed().as_nanos();
+            let frame_phases = super::take_app_update_phase_sample().unwrap_or_default();
+            if frame_ns > max_frame_ns {
+                max_frame_ns = frame_ns;
+                max_frame_number = progress_frames;
+                max_frame_phases = frame_phases;
+            }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let panel = app.linked_entity_panel_cache.as_ref().unwrap();
@@ -64445,14 +64590,8 @@ mod tests {
         assert_eq!(panel.rows[0].4.len(), 1);
         assert_eq!(selected.rows.len(), 1);
         assert_eq!(selected.rows[0].3.len(), 1_000_000);
-        if !cfg!(debug_assertions) {
-            assert!(
-                max_frame_ns < 16_700_000,
-                "million-edge frame took {max_frame_ns} ns"
-            );
-        }
         println!(
-            "CHART_AND_LINKED_ROWS_1M_PARALLEL initial_frame_ms={:.3} pending_chart_disclosed={} settled_frame_ms={:.3} sampled_routes={} selected_record={} max_zoom_initial_ms={:.3} max_zoom_settled_ms={:.3} max_zoom_routes={} all_labels_initial_ms={:.3} all_labels_settled_ms={:.3} expansion_ms={:.3} progress_frames={} max_progress_frame_ms={:.3} neighbors=1 records=1000000",
+            "CHART_AND_LINKED_ROWS_1M_PARALLEL initial_frame_ms={:.3} pending_chart_disclosed={} settled_frame_ms={:.3} sampled_routes={} selected_record={} max_zoom_initial_ms={:.3} max_zoom_settled_ms={:.3} max_zoom_routes={} all_labels_initial_ms={:.3} all_labels_settled_ms={:.3} expansion_ms={:.3} progress_frames={} max_progress_frame={} max_progress_frame_ms={:.3} max_frame_update_ms={:.3} central_panel_ms={:.3} chart_canvas_ms={:.3} analysis_panel_ms={:.3} state_prepare_ms={:.3} max_frame_phases={:?} neighbors=1 records=1000000",
             initial_frame_ns as f64 / 1_000_000.0,
             pending_chart_disclosed,
             settled_frame_ns as f64 / 1_000_000.0,
@@ -64465,8 +64604,21 @@ mod tests {
             all_labels_settled_ns as f64 / 1_000_000.0,
             started.elapsed().as_secs_f64() * 1_000.0,
             progress_frames,
+            max_frame_number,
             max_frame_ns as f64 / 1_000_000.0,
+            max_frame_phases.total_ns as f64 / 1_000_000.0,
+            max_frame_phases.central_panel_ns as f64 / 1_000_000.0,
+            max_frame_phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
+            max_frame_phases.chart_analysis_panel_ns as f64 / 1_000_000.0,
+            max_frame_phases.state_prepare_ns as f64 / 1_000_000.0,
+            max_frame_phases,
         );
+        if !cfg!(debug_assertions) {
+            assert!(
+                max_frame_ns < 16_700_000,
+                "million-edge frame took {max_frame_ns} ns at progress frame {max_frame_number}"
+            );
+        }
     }
 
     fn find_headless_text_point(
@@ -73451,6 +73603,56 @@ mod tests {
     }
 
     #[test]
+    fn dense_topology_route_sample_collapses_parallel_records_by_direction() {
+        let mut case = super::demo_case();
+        let template = case.links[0].clone();
+        let left = Uuid::from_u128(981_001);
+        let right = Uuid::from_u128(981_002);
+        case.links = vec![
+            super::Link {
+                from: left,
+                to: right,
+                directed: false,
+                ..template.clone()
+            },
+            super::Link {
+                from: right,
+                to: left,
+                directed: false,
+                ..template.clone()
+            },
+            super::Link {
+                from: left,
+                to: right,
+                directed: true,
+                ..template.clone()
+            },
+            super::Link {
+                from: left,
+                to: right,
+                directed: true,
+                ..template.clone()
+            },
+            super::Link {
+                from: right,
+                to: left,
+                directed: true,
+                ..template
+            },
+        ];
+        assert_eq!(
+            super::chart_distinct_topology_route_indices(&case, &[0, 1, 2, 3, 4], None),
+            vec![0, 2, 4],
+            "undirected parallel ties collapse; opposite directed arcs stay distinct"
+        );
+        assert_eq!(
+            super::chart_distinct_topology_route_indices(&case, &[0, 1, 2], Some(1)),
+            vec![1, 2],
+            "selection keeps the exact selected source record as its tie representative"
+        );
+    }
+
+    #[test]
     fn dense_chart_auto_relationship_labels_preserve_routes_and_picking() {
         fn count_relationship_labels(shapes: &[egui::epaint::ClippedShape]) -> usize {
             fn count(shape: &egui::epaint::Shape) -> usize {
@@ -73791,6 +73993,24 @@ mod tests {
 
     #[test]
     fn dense_relationship_labels_avoid_collisions_and_keep_priority() {
+        fn quadratic_reference(
+            mut candidates: Vec<(u8, usize, egui::Pos2, egui::Rect)>,
+        ) -> Vec<(usize, egui::Pos2, egui::Rect)> {
+            candidates
+                .sort_unstable_by_key(|(priority, link_index, _, _)| (*priority, *link_index));
+            let mut accepted = Vec::<(usize, egui::Pos2, egui::Rect)>::new();
+            for (_, link_index, center, bounds) in candidates {
+                if accepted
+                    .iter()
+                    .any(|(_, _, accepted_bounds)| accepted_bounds.expand(2.0).intersects(bounds))
+                {
+                    continue;
+                }
+                accepted.push((link_index, center, bounds));
+            }
+            accepted
+        }
+
         let label = |priority, link_index, center| {
             (
                 priority,
@@ -73820,6 +74040,40 @@ mod tests {
                     .all(|(_, _, second)| !first.expand(2.0).intersects(*second))
             );
         }
+
+        let sparse_max_zoom = (0..600)
+            .map(|index| {
+                let center = egui::pos2((index % 30) as f32 * 600.0, (index / 30) as f32 * 120.0);
+                (
+                    (index % 4) as u8,
+                    index,
+                    center,
+                    egui::Rect::from_center_size(center, egui::vec2(550.0, 90.0)),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            super::chart_non_overlapping_relationship_labels(sparse_max_zoom.clone()),
+            quadratic_reference(sparse_max_zoom),
+            "the spatial collision index must preserve all 600 non-overlapping maximum-zoom labels"
+        );
+
+        let clustered_max_zoom = (0..600)
+            .map(|index| {
+                let center = egui::pos2((index % 30) as f32 * 14.0, (index / 30) as f32 * 14.0);
+                (
+                    (index % 4) as u8,
+                    index,
+                    center,
+                    egui::Rect::from_center_size(center, egui::vec2(550.0, 90.0)),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            super::chart_non_overlapping_relationship_labels(clustered_max_zoom.clone()),
+            quadratic_reference(clustered_max_zoom),
+            "the spatial collision index must preserve the prior priority result for dense overlaps"
+        );
     }
 
     #[test]
