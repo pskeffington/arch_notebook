@@ -1290,6 +1290,17 @@ struct HierarchyInteractionSummary {
     is_low_relative_strength: bool,
     /// This quotient edge is one member of a detected two-edge cut pair.
     is_two_edge_cut: bool,
+    two_edge_cut_scan_status: TwoEdgeCutScanStatus,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TwoEdgeCutScanStatus {
+    #[default]
+    NotComputed,
+    Complete,
+    SkippedVertexLimit,
+    SkippedEdgeLimit,
+    SkippedCandidateLimit,
 }
 
 fn build_hierarchy_interactions(
@@ -1387,10 +1398,13 @@ fn build_hierarchy_interactions(
             .filter(|summary| summary.is_low_relative_strength)
             .map(|summary| (summary.first_community, summary.second_community))
             .collect();
+        let scan_status =
+            quotient_graph_two_edge_cut_scan_status(&neighbors, weak_candidates.len());
         let two_edge_cut_edges = quotient_graph_two_edge_cut_edges(&neighbors, &weak_candidates);
         for summary in &mut level_summaries {
             summary.is_two_edge_cut =
                 two_edge_cut_edges.contains(&(summary.first_community, summary.second_community));
+            summary.two_edge_cut_scan_status = scan_status;
         }
         for adjacent in &mut neighbors {
             adjacent.sort_unstable();
@@ -23108,18 +23122,32 @@ fn quotient_graph_bridges(neighbors: &[Vec<usize>]) -> HashSet<(usize, usize)> {
 /// in turn and recomputing bridges. Any newly bridged edge is its exact cut
 /// partner. The bounded O(C·(V+E)) scan avoids expensive candidate-pair work
 /// on large quotients; bridge and low-strength checks remain active there.
+const QUOTIENT_TWO_EDGE_CUT_MAX_NODES: usize = 2_048;
+const QUOTIENT_TWO_EDGE_CUT_MAX_EDGES: usize = 10_000;
+const QUOTIENT_TWO_EDGE_CUT_MAX_CANDIDATES: usize = 512;
+
+fn quotient_graph_two_edge_cut_scan_status(
+    neighbors: &[Vec<usize>],
+    candidate_count: usize,
+) -> TwoEdgeCutScanStatus {
+    let edge_count = neighbors.iter().map(Vec::len).sum::<usize>() / 2;
+    if neighbors.len() > QUOTIENT_TWO_EDGE_CUT_MAX_NODES {
+        TwoEdgeCutScanStatus::SkippedVertexLimit
+    } else if edge_count > QUOTIENT_TWO_EDGE_CUT_MAX_EDGES {
+        TwoEdgeCutScanStatus::SkippedEdgeLimit
+    } else if candidate_count > QUOTIENT_TWO_EDGE_CUT_MAX_CANDIDATES {
+        TwoEdgeCutScanStatus::SkippedCandidateLimit
+    } else {
+        TwoEdgeCutScanStatus::Complete
+    }
+}
+
 fn quotient_graph_two_edge_cut_edges(
     neighbors: &[Vec<usize>],
     candidate_edges: &[(usize, usize)],
 ) -> HashSet<(usize, usize)> {
-    const MAX_NODES: usize = 2_048;
-    const MAX_EDGES: usize = 10_000;
-    const MAX_CANDIDATES: usize = 512;
-
-    let edge_count = neighbors.iter().map(Vec::len).sum::<usize>() / 2;
-    if neighbors.len() > MAX_NODES
-        || edge_count > MAX_EDGES
-        || candidate_edges.len() > MAX_CANDIDATES
+    if quotient_graph_two_edge_cut_scan_status(neighbors, candidate_edges.len())
+        != TwoEdgeCutScanStatus::Complete
     {
         return HashSet::new();
     }
@@ -34433,7 +34461,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain · hover conductance = boundary / smaller-side volume · hover also shows undirected k-core and directed in-core/out-core · amber bridge = edge removal disconnects this level · violet tie = detected 2-edge cut pair member · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies".to_owned()
+                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain · hover conductance = boundary / smaller-side volume · hover reports whether the bounded 2-edge scan completed · amber bridge = edge removal disconnects this level · violet tie = detected 2-edge cut pair member · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -41998,6 +42026,7 @@ struct DenseCommunityGraphEdge {
     low_relative_strength_interaction_count: usize,
     is_quotient_bridge: bool,
     is_quotient_two_edge_cut: bool,
+    two_edge_cut_scan_status: Option<TwoEdgeCutScanStatus>,
 }
 
 fn dense_community_graph_edge_stroke(edge: &DenseCommunityGraphEdge) -> egui::Stroke {
@@ -42053,8 +42082,25 @@ fn dense_community_graph_edge_hover_text(
     } else {
         ""
     };
+    let scan_status_note = match edge.two_edge_cut_scan_status {
+        Some(TwoEdgeCutScanStatus::Complete) => {
+            " The bounded 2-edge scan completed for this quotient level; it tests pairs containing at least one low-strength candidate, so an unmarked edge is not certified as outside every cut pair."
+        }
+        Some(TwoEdgeCutScanStatus::SkippedVertexLimit) => {
+            " The 2-edge scan was skipped because this quotient level exceeds 2,048 vertices; violet pair markings are incomplete."
+        }
+        Some(TwoEdgeCutScanStatus::SkippedEdgeLimit) => {
+            " The 2-edge scan was skipped because this quotient level exceeds 10,000 edges; violet pair markings are incomplete."
+        }
+        Some(TwoEdgeCutScanStatus::SkippedCandidateLimit) => {
+            " The 2-edge scan was skipped because this quotient level has more than 512 low-strength candidates; violet pair markings are incomplete."
+        }
+        Some(TwoEdgeCutScanStatus::NotComputed) | None => {
+            " The 2-edge scan status is unavailable for this edge summary."
+        }
+    };
     format!(
-        "Graph node {} ↔ {}{}{}{} · {} source community-pair ties · {} relationship records · {} distinct entity pairs across these ties · {} forward / {} reverse / {} undirected. A quotient bridge is one edge whose removal disconnects this hierarchy-level component. A detected 2-edge quotient cut is a pair whose joint removal disconnects the quotient component; the bounded scan requires at least one low-relative-strength candidate. Low relative strength alone is a screening signal, not a certified graph cut. Exact records are available in Analysis.",
+        "Graph node {} ↔ {}{}{}{} · {} source community-pair ties · {} relationship records · {} distinct entity pairs across these ties · {} forward / {} reverse / {} undirected. A quotient bridge is one edge whose removal disconnects this hierarchy-level component. A detected 2-edge quotient cut is a pair whose joint removal disconnects the quotient component; the bounded scan requires at least one low-relative-strength candidate. Low relative strength alone is a screening signal, not a certified graph cut.{} Exact records are available in Analysis.",
         first_node + 1,
         second_node + 1,
         bridge_note,
@@ -42066,6 +42112,7 @@ fn dense_community_graph_edge_hover_text(
         edge.first_to_second_record_count,
         edge.second_to_first_record_count,
         edge.undirected_record_count,
+        scan_status_note,
     )
 }
 
@@ -42336,6 +42383,11 @@ fn dense_community_graph_add_edge_summary(
     }
     edge.is_quotient_bridge |= is_quotient_bridge;
     edge.is_quotient_two_edge_cut |= is_quotient_two_edge_cut;
+    edge.two_edge_cut_scan_status = match edge.two_edge_cut_scan_status {
+        None => Some(summary.two_edge_cut_scan_status),
+        Some(existing) if existing == summary.two_edge_cut_scan_status => Some(existing),
+        Some(_) => Some(TwoEdgeCutScanStatus::NotComputed),
+    };
 }
 
 #[derive(Debug, Default)]
@@ -42344,6 +42396,7 @@ struct DenseTopologyFocusRenderData {
     hierarchy_vertices_by_level: Vec<Vec<usize>>,
     focus_hierarchy_bridges_by_level: Vec<HashSet<(usize, usize)>>,
     focus_hierarchy_two_edge_cut_flags_by_level: Vec<Vec<bool>>,
+    focus_hierarchy_two_edge_cut_scan_status_by_level: Vec<TwoEdgeCutScanStatus>,
     focus_hierarchy_articulation_vertices_by_level: Vec<HashSet<usize>>,
     focus_hierarchy_core_numbers_by_level: Vec<Vec<usize>>,
     focus_hierarchy_in_core_numbers_by_level: Vec<Vec<usize>>,
@@ -42387,6 +42440,8 @@ fn dense_topology_focus_render_data(
         Vec::with_capacity(hierarchy_vertices_by_level.len());
     let mut focus_hierarchy_two_edge_cut_flags_by_level =
         Vec::with_capacity(hierarchy_vertices_by_level.len());
+    let mut focus_hierarchy_two_edge_cut_scan_status_by_level =
+        Vec::with_capacity(hierarchy_vertices_by_level.len());
     let mut focus_hierarchy_articulation_vertices_by_level =
         Vec::with_capacity(hierarchy_vertices_by_level.len());
     let mut focus_hierarchy_core_numbers_by_level =
@@ -42417,6 +42472,15 @@ fn dense_topology_focus_render_data(
                             .collect()
                     })
                     .unwrap_or_default(),
+            );
+            focus_hierarchy_two_edge_cut_scan_status_by_level.push(
+                analysis
+                    .hierarchy_interactions
+                    .get(level)
+                    .and_then(|summaries| summaries.first())
+                    .map_or(TwoEdgeCutScanStatus::NotComputed, |summary| {
+                        summary.two_edge_cut_scan_status
+                    }),
             );
             focus_hierarchy_articulation_vertices_by_level.push(
                 analysis
@@ -42622,6 +42686,9 @@ fn dense_topology_focus_render_data(
             .collect();
         let focus_cut_edges =
             quotient_graph_two_edge_cut_edges(&focused_neighbors, &focus_cut_candidates);
+        focus_hierarchy_two_edge_cut_scan_status_by_level.push(
+            quotient_graph_two_edge_cut_scan_status(&focused_neighbors, focus_cut_candidates.len()),
+        );
         let focus_cut_flags = analysis
             .hierarchy_interactions
             .get(level)
@@ -42655,6 +42722,7 @@ fn dense_topology_focus_render_data(
         hierarchy_vertices_by_level,
         focus_hierarchy_bridges_by_level,
         focus_hierarchy_two_edge_cut_flags_by_level,
+        focus_hierarchy_two_edge_cut_scan_status_by_level,
         focus_hierarchy_articulation_vertices_by_level,
         focus_hierarchy_core_numbers_by_level,
         focus_hierarchy_in_core_numbers_by_level,
@@ -43356,6 +43424,11 @@ fn dense_community_graph_overview_with_focus_render_data(
     let quotient_two_edge_cut_flags = focused_metrics.and_then(|data| {
         data.focus_hierarchy_two_edge_cut_flags_by_level
             .get(hierarchy_level)
+    });
+    let quotient_two_edge_cut_scan_status = focused_metrics.and_then(|data| {
+        data.focus_hierarchy_two_edge_cut_scan_status_by_level
+            .get(hierarchy_level)
+            .copied()
     });
     let quotient_articulation_vertices = focused_metrics
         .and_then(|data| {
@@ -44093,6 +44166,9 @@ fn dense_community_graph_overview_with_focus_render_data(
                     summary.is_two_edge_cut =
                         focus_flags.get(summary_index).copied().unwrap_or(false);
                 }
+                if let Some(scan_status) = quotient_two_edge_cut_scan_status {
+                    summary.two_edge_cut_scan_status = scan_status;
+                }
                 let Some(Some(second_node)) =
                     hierarchy_vertex_to_node.get(summary.second_community)
                 else {
@@ -44227,6 +44303,15 @@ fn dense_community_graph_overview_with_focus_render_data(
                         })
                 })
                 .unwrap_or(false);
+            let two_edge_cut_scan_status = quotient_two_edge_cut_scan_status.unwrap_or_else(|| {
+                analysis
+                    .hierarchy_interactions
+                    .get(hierarchy_level)
+                    .and_then(|summaries| summaries.first())
+                    .map_or(TwoEdgeCutScanStatus::NotComputed, |summary| {
+                        summary.two_edge_cut_scan_status
+                    })
+            });
             let summary = HierarchyInteractionSummary {
                 first_community,
                 second_community,
@@ -44240,6 +44325,7 @@ fn dense_community_graph_overview_with_focus_render_data(
                 source_interaction_count: 1,
                 is_low_relative_strength,
                 is_two_edge_cut,
+                two_edge_cut_scan_status,
             };
             let bridge = quotient_bridges
                 .is_some_and(|bridges| bridges.contains(&(first_community, second_community)));
@@ -71941,6 +72027,10 @@ mod tests {
         let render_data = super::dense_topology_focus_render_data(&analysis, focus.clone());
 
         assert!(!render_data.focus_hierarchy_low_relative_strength_by_level[0][weak_edge_index]);
+        assert_eq!(
+            render_data.focus_hierarchy_two_edge_cut_scan_status_by_level[0],
+            super::TwoEdgeCutScanStatus::Complete
+        );
         let overview = super::dense_community_graph_overview_with_focus_render_data(
             &analysis,
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0)),
@@ -71965,6 +72055,9 @@ mod tests {
                 .iter()
                 .all(|edge| edge.low_relative_strength_interaction_count == 0)
         );
+        assert!(overview.edges.iter().all(|edge| {
+            edge.two_edge_cut_scan_status == Some(super::TwoEdgeCutScanStatus::Complete)
+        }));
     }
 
     #[test]
@@ -73403,6 +73496,9 @@ mod tests {
                 .count(),
             expected_cut_ties
         );
+        assert!(hierarchy_interactions[0].iter().all(|summary| {
+            summary.two_edge_cut_scan_status == super::TwoEdgeCutScanStatus::Complete
+        }));
         super::prioritize_hierarchy_bridge_interactions(
             &mut interactions,
             &hierarchy_levels,
@@ -73467,6 +73563,9 @@ mod tests {
                 .iter()
                 .all(|edge| edge.is_quotient_two_edge_cut)
         );
+        assert!(overview.edges.iter().all(|edge| {
+            edge.two_edge_cut_scan_status == Some(super::TwoEdgeCutScanStatus::Complete)
+        }));
         assert!(!overview.aggregate_edges_complete);
 
         let mut paged_cut_ties = 0;
@@ -73539,10 +73638,83 @@ mod tests {
             super::quotient_graph_two_edge_cut_edges(&neighbors, &[(1, 4)]),
             HashSet::from([(1, 4), (2, 5)])
         );
+        assert_eq!(
+            super::quotient_graph_two_edge_cut_scan_status(&neighbors, 1),
+            super::TwoEdgeCutScanStatus::Complete
+        );
         assert!(super::quotient_graph_two_edge_cut_edges(&neighbors, &[]).is_empty());
         let too_many_candidates: Vec<_> = (0..513).map(|_| (1, 4)).collect();
         assert!(
             super::quotient_graph_two_edge_cut_edges(&neighbors, &too_many_candidates).is_empty()
+        );
+        assert_eq!(
+            super::quotient_graph_two_edge_cut_scan_status(&neighbors, too_many_candidates.len()),
+            super::TwoEdgeCutScanStatus::SkippedCandidateLimit
+        );
+
+        let too_many_vertices = vec![Vec::new(); 2_049];
+        assert_eq!(
+            super::quotient_graph_two_edge_cut_scan_status(&too_many_vertices, 0),
+            super::TwoEdgeCutScanStatus::SkippedVertexLimit
+        );
+        let mut too_many_edges = vec![Vec::new(); 143];
+        for first in 0..too_many_edges.len() {
+            for second in first + 1..too_many_edges.len() {
+                too_many_edges[first].push(second);
+                too_many_edges[second].push(first);
+            }
+        }
+        assert_eq!(
+            super::quotient_graph_two_edge_cut_scan_status(&too_many_edges, 0),
+            super::TwoEdgeCutScanStatus::SkippedEdgeLimit
+        );
+
+        let skipped_edge = super::DenseCommunityGraphEdge {
+            two_edge_cut_scan_status: Some(super::TwoEdgeCutScanStatus::SkippedVertexLimit),
+            ..Default::default()
+        };
+        assert!(
+            super::dense_community_graph_edge_hover_text(&skipped_edge, 0, 1)
+                .contains("exceeds 2,048 vertices; violet pair markings are incomplete")
+        );
+        let mut overview = super::DenseCommunityGraphOverview {
+            nodes: vec![Default::default(), Default::default()],
+            ..Default::default()
+        };
+        let mut edges = std::collections::BTreeMap::new();
+        super::dense_community_graph_add_edge_summary(
+            &mut overview,
+            &mut edges,
+            0,
+            1,
+            super::HierarchyInteractionSummary {
+                first_community: 0,
+                second_community: 1,
+                source_interaction_count: 1,
+                relationship_record_count: 1,
+                distinct_endpoint_pair_count: 1,
+                two_edge_cut_scan_status: super::TwoEdgeCutScanStatus::SkippedVertexLimit,
+                ..Default::default()
+            },
+            false,
+            false,
+        );
+        let compressed_edge = edges.values().next().expect("visible quotient edge");
+        assert_eq!(
+            compressed_edge.two_edge_cut_scan_status,
+            Some(super::TwoEdgeCutScanStatus::SkippedVertexLimit)
+        );
+        assert!(
+            super::dense_community_graph_edge_hover_text(compressed_edge, 0, 1)
+                .contains("violet pair markings are incomplete")
+        );
+        let completed_edge = super::DenseCommunityGraphEdge {
+            two_edge_cut_scan_status: Some(super::TwoEdgeCutScanStatus::Complete),
+            ..Default::default()
+        };
+        assert!(
+            super::dense_community_graph_edge_hover_text(&completed_edge, 0, 1)
+                .contains("an unmarked edge is not certified as outside every cut pair")
         );
     }
 
