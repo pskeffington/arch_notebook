@@ -4134,6 +4134,45 @@ struct InterchangeApplyMetadata {
 
 type DelimitedImportWorker = Receiver<DelimitedImportCompletion>;
 
+type InterchangeImportWorkerResult = (Uuid, &'static str, Result<InterchangeImportPayload, String>);
+
+struct InterchangeImportWorker {
+    receiver: Receiver<InterchangeImportWorkerResult>,
+    cancellation: Arc<AtomicBool>,
+}
+
+impl InterchangeImportWorker {
+    fn cancel(&self) {
+        self.cancellation.store(true, Ordering::Relaxed);
+    }
+
+    fn cancellation_requested(&self) -> bool {
+        self.cancellation.load(Ordering::Relaxed)
+    }
+
+    fn try_recv(&self) -> Result<InterchangeImportWorkerResult, mpsc::TryRecvError> {
+        self.receiver.try_recv()
+    }
+
+    #[cfg(test)]
+    fn recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<InterchangeImportWorkerResult, mpsc::RecvTimeoutError> {
+        self.receiver.recv_timeout(timeout)
+    }
+}
+
+const INTERCHANGE_IMPORT_CANCELLED: &str = "interchange import cancelled";
+
+fn check_interchange_import_cancelled(cancellation: Option<&AtomicBool>) -> Result<(), String> {
+    if cancellation.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+        Err(INTERCHANGE_IMPORT_CANCELLED.into())
+    } else {
+        Ok(())
+    }
+}
+
 type CaseLoadWorkerResult = (String, Result<(CaseFile, String, [u64; 2]), String>);
 type CaseOpenDirectoryResult = (PathBuf, Result<(Vec<(PathBuf, bool)>, bool), String>);
 
@@ -4288,8 +4327,7 @@ struct App {
     delimited_import_snapshot: Option<DelimitedImportSnapshot>,
     pending_interchange_metadata: Option<InterchangeApplyMetadata>,
     background_imports_enabled: bool,
-    interchange_import_worker:
-        Option<Receiver<(Uuid, &'static str, Result<InterchangeImportPayload, String>)>>,
+    interchange_import_worker: Option<InterchangeImportWorker>,
     anx_import_worker: Option<Receiver<(Uuid, Result<InterchangeImportPayload, String>)>>,
     xslt_import_worker: Option<Receiver<(Uuid, Result<InterchangeImportPayload, String>)>>,
     xslt_stylesheet_path: String,
@@ -27535,12 +27573,18 @@ impl eframe::App for App {
         if let Some(import_state) = self
             .interchange_import_worker
             .as_ref()
-            .map(Receiver::try_recv)
+            .map(InterchangeImportWorker::try_recv)
         {
             match import_state {
                 Ok((target_chart_id, format, Ok(payload))) => {
+                    let cancelled = self
+                        .interchange_import_worker
+                        .as_ref()
+                        .is_some_and(InterchangeImportWorker::cancellation_requested);
                     self.interchange_import_worker = None;
-                    if self.case.active_chart_id == target_chart_id {
+                    if cancelled {
+                        self.status = format!("{format} IMPORT CANCELLED · CASE WAS NOT CHANGED");
+                    } else if self.case.active_chart_id == target_chart_id {
                         self.import_interchange_payload(payload, format);
                     } else {
                         self.status = format!(
@@ -27549,8 +27593,16 @@ impl eframe::App for App {
                     }
                 }
                 Ok((_, format, Err(error))) => {
+                    let cancelled = self
+                        .interchange_import_worker
+                        .as_ref()
+                        .is_some_and(InterchangeImportWorker::cancellation_requested);
                     self.interchange_import_worker = None;
-                    self.status = format!("{format} IMPORT FAILED · {error}");
+                    self.status = if cancelled || error == INTERCHANGE_IMPORT_CANCELLED {
+                        format!("{format} IMPORT CANCELLED · CASE WAS NOT CHANGED")
+                    } else {
+                        format!("{format} IMPORT FAILED · {error}")
+                    };
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.interchange_import_worker = None;
@@ -28864,7 +28916,21 @@ impl eframe::App for App {
                         ui.label("Reading and validating ANX XML in background…");
                     }
                     if self.interchange_import_worker.is_some() {
-                        ui.label("Reading and validating GraphML/KML in background…");
+                        let cancellation_requested = self
+                            .interchange_import_worker
+                            .as_ref()
+                            .is_some_and(InterchangeImportWorker::cancellation_requested);
+                        ui.label(if cancellation_requested {
+                            "Cancelling GraphML/KML import…"
+                        } else {
+                            "Reading and validating GraphML/KML in background…"
+                        });
+                        if !cancellation_requested && ui.button("Cancel import").clicked() {
+                            if let Some(worker) = self.interchange_import_worker.as_ref() {
+                                worker.cancel();
+                            }
+                            self.status = "CANCELLING GRAPHML/KML IMPORT · CASE IS UNCHANGED".into();
+                        }
                     }
                     if self.xslt_import_worker.is_some() {
                         ui.label("Transforming XML and validating ANX in background…");
@@ -34512,7 +34578,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain · hover conductance = boundary / smaller-side volume · hover reports whether exact 2-edge classification completed · amber bridge = edge removal disconnects this level · violet tie = detected 2-edge cut pair member · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies".to_owned()
+                                "TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · merge = positive directed modularity gain within one SCC · hover conductance = boundary / smaller-side volume · hover reports whether exact 2-edge classification completed · amber bridge = edge removal disconnects this level · violet tie = detected 2-edge cut pair member · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -43185,6 +43251,29 @@ fn directed_quotient_screen_component_roots(
     internal_in_volumes: &[usize],
     edges: &[(usize, usize, usize, usize, bool)],
 ) -> DirectedScreenCompression {
+    directed_quotient_screen_component_roots_with_scc(
+        vertex_count,
+        visible_cells,
+        protected_vertices,
+        internal_out_volumes,
+        internal_in_volumes,
+        edges,
+        None,
+    )
+}
+
+/// SCC-aware screen contraction: SCC boundaries in the active hierarchy
+/// quotient remain explicit. This prevents a visual node from implying
+/// mutual reachability between distinct directed components.
+fn directed_quotient_screen_component_roots_with_scc(
+    vertex_count: usize,
+    visible_cells: &[Option<(i32, i32)>],
+    protected_vertices: &[bool],
+    internal_out_volumes: &[usize],
+    internal_in_volumes: &[usize],
+    edges: &[(usize, usize, usize, usize, bool)],
+    strong_component_by_vertex: Option<&[usize]>,
+) -> DirectedScreenCompression {
     let mut parent: Vec<_> = (0..vertex_count).collect();
     let mut out_volume: Vec<_> = (0..vertex_count)
         .map(|vertex| internal_out_volumes.get(vertex).copied().unwrap_or(0))
@@ -43222,7 +43311,14 @@ fn directed_quotient_screen_component_roots(
         }
         let same_cell = visible_cells.get(first).copied().flatten().is_some()
             && visible_cells.get(first) == visible_cells.get(second);
+        let same_strong_component = strong_component_by_vertex.is_none_or(|components| {
+            components
+                .get(first)
+                .zip(components.get(second))
+                .is_some_and(|(first, second)| first == second)
+        });
         let can_merge = same_cell
+            && same_strong_component
             && !protected_vertices.get(first).copied().unwrap_or(true)
             && !protected_vertices.get(second).copied().unwrap_or(true);
         if !can_merge {
@@ -43420,7 +43516,7 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; screen compression merges nearby quotient vertices only when directed modularity gain is positive and conductance does not worsen. Bridges, articulation vertices, the non-trivial k-core, weak ties, and uniquely paired two-edge cuts constrain merges. Counts for folded ties and records remain available in node details. The dense overview backbone is an undirected maximum spanning forest with certified two-edge-cut ties added back: it reduces clutter, but does not preserve directed reachability, every cycle, shortest paths, or all centrality values. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; screen compression merges nearby quotient vertices only within the same strongly connected component (SCC), with positive directed modularity gain and non-worsening conductance. This keeps distinct SCCs visibly separate at the selected hierarchy level. Bridges, articulation vertices, the non-trivial k-core, weak ties, and uniquely paired two-edge cuts also constrain merges. Counts for folded ties and records remain available in node details. The dense overview backbone is an undirected maximum spanning forest with certified two-edge-cut ties added back: it reduces clutter, but does not preserve directed reachability, every cycle, shortest paths, or all centrality values. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_node_hover_text_with_proxy_anchor(
@@ -43484,7 +43580,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
     };
     let compression_summary = if node.quotient_vertex_count > 1 {
         format!(
-            "compression: {} connected quotient vertices represented; {}; internal screen ties={} distinct endpoint pairs / {} records ({} members of detected 2-edge cut pairs); hierarchy-internal ties={} endpoint pairs / {} records; merge rule=positive directed modularity gain with non-worsening conductance while retaining bridges, weak ties, and uniquely paired 2-edge separators",
+            "compression: {} connected quotient vertices represented; {}; internal screen ties={} distinct endpoint pairs / {} records ({} members of detected 2-edge cut pairs); hierarchy-internal ties={} endpoint pairs / {} records; merge rule=same SCC, positive directed modularity gain, non-worsening conductance, and retained bridges, weak ties, and uniquely paired 2-edge separators",
             node.quotient_vertex_count,
             strong_component_summary,
             node.internal_distinct_endpoint_pair_count,
@@ -44151,13 +44247,14 @@ fn dense_community_graph_overview_with_focus_render_data(
         .collect();
     let strong_component_by_vertex =
         quotient_strongly_connected_components(topology_community_count, &quotient_arcs);
-    let mut screen_compression = directed_quotient_screen_component_roots(
+    let mut screen_compression = directed_quotient_screen_component_roots_with_scc(
         topology_community_count,
         &visible_cells,
         &protected_hierarchy_vertices,
         &screen_internal_out_volumes,
         &screen_internal_in_volumes,
         &quotient_edges,
+        Some(&strong_component_by_vertex),
     );
     let mut cell_groups = BTreeMap::<(i32, i32, usize), Vec<(usize, egui::Pos2)>>::new();
     let grouped_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
@@ -46991,7 +47088,10 @@ fn resolve_graphml_reference(reference: &str) -> Result<String, String> {
         .ok_or_else(|| format!("GraphML contains invalid XML character reference &{reference};"))
 }
 
-fn parse_graphml(path: &str) -> Result<GraphMlDocument, String> {
+fn parse_graphml_with_cancellation(
+    path: &str,
+    cancellation: Option<&AtomicBool>,
+) -> Result<GraphMlDocument, String> {
     if path.trim().is_empty() {
         return Err("GraphML import path cannot be empty".into());
     }
@@ -47013,6 +47113,7 @@ fn parse_graphml(path: &str) -> Result<GraphMlDocument, String> {
     let mut graphs: Vec<GraphMlGraphContext> = Vec::new();
     let mut buffer = Vec::new();
     loop {
+        check_interchange_import_cancelled(cancellation)?;
         let event = reader
             .read_event_into(&mut buffer)
             .map_err(|error| format!("invalid GraphML XML: {error}"))?;
@@ -47327,6 +47428,7 @@ fn parse_graphml(path: &str) -> Result<GraphMlDocument, String> {
     }
     let mut applied_defaults = HashMap::<(String, String), String>::new();
     for (key_id, value) in key_defaults {
+        check_interchange_import_cancelled(cancellation)?;
         let Some((scope, property)) = keys.get(&key_id) else {
             continue;
         };
@@ -47368,6 +47470,7 @@ fn parse_graphml(path: &str) -> Result<GraphMlDocument, String> {
             _ => continue,
         };
         for record in targets {
+            check_interchange_import_cancelled(cancellation)?;
             if !record
                 .data
                 .keys()
@@ -47405,7 +47508,10 @@ fn store_kml_data_value(
     Ok(())
 }
 
-fn parse_kml_placemarks(path: &str) -> Result<(Option<String>, Vec<KmlPlacemark>), String> {
+fn parse_kml_placemarks_with_cancellation(
+    path: &str,
+    cancellation: Option<&AtomicBool>,
+) -> Result<(Option<String>, Vec<KmlPlacemark>), String> {
     if path.trim().is_empty() {
         return Err("KML import path cannot be empty".into());
     }
@@ -47429,6 +47535,7 @@ fn parse_kml_placemarks(path: &str) -> Result<(Option<String>, Vec<KmlPlacemark>
     let mut document_name = None;
     let mut buffer = Vec::new();
     loop {
+        check_interchange_import_cancelled(cancellation)?;
         let event = reader
             .read_event_into(&mut buffer)
             .map_err(|error| format!("invalid KML XML: {error}"))?;
@@ -47715,40 +47822,43 @@ fn parse_kml_placemarks(path: &str) -> Result<(Option<String>, Vec<KmlPlacemark>
     Ok((document_name, placemarks))
 }
 
-fn parse_kml_coordinates(value: &str) -> Result<Vec<(f64, f64)>, String> {
-    value
-        .split_whitespace()
-        .map(|coordinate| {
-            let mut components = coordinate.split(',');
-            let longitude = components
-                .next()
-                .ok_or("KML coordinate is missing longitude")?
+fn parse_kml_coordinates(
+    value: &str,
+    cancellation: Option<&AtomicBool>,
+) -> Result<Vec<(f64, f64)>, String> {
+    let mut coordinates = Vec::new();
+    for coordinate in value.split_whitespace() {
+        check_interchange_import_cancelled(cancellation)?;
+        let mut components = coordinate.split(',');
+        let longitude = components
+            .next()
+            .ok_or("KML coordinate is missing longitude")?
+            .parse::<f64>()
+            .map_err(|error| format!("invalid KML longitude: {error}"))?;
+        let latitude = components
+            .next()
+            .ok_or("KML coordinate is missing latitude")?
+            .parse::<f64>()
+            .map_err(|error| format!("invalid KML latitude: {error}"))?;
+        if let Some(altitude) = components.next() {
+            let altitude = altitude
                 .parse::<f64>()
-                .map_err(|error| format!("invalid KML longitude: {error}"))?;
-            let latitude = components
-                .next()
-                .ok_or("KML coordinate is missing latitude")?
-                .parse::<f64>()
-                .map_err(|error| format!("invalid KML latitude: {error}"))?;
-            if let Some(altitude) = components.next() {
-                let altitude = altitude
-                    .parse::<f64>()
-                    .map_err(|error| format!("invalid KML altitude: {error}"))?;
-                if !altitude.is_finite() {
-                    return Err("KML altitude must be finite".into());
-                }
+                .map_err(|error| format!("invalid KML altitude: {error}"))?;
+            if !altitude.is_finite() {
+                return Err("KML altitude must be finite".into());
             }
-            if components.next().is_some()
-                || !longitude.is_finite()
-                || !latitude.is_finite()
-                || !(-180.0..=180.0).contains(&longitude)
-                || !(-90.0..=90.0).contains(&latitude)
-            {
-                return Err("KML coordinates must be finite longitude,latitude[,altitude] values within WGS84 bounds".into());
-            }
-            Ok((longitude, latitude))
-        })
-        .collect()
+        }
+        if components.next().is_some()
+            || !longitude.is_finite()
+            || !latitude.is_finite()
+            || !(-180.0..=180.0).contains(&longitude)
+            || !(-90.0..=90.0).contains(&latitude)
+        {
+            return Err("KML coordinates must be finite longitude,latitude[,altitude] values within WGS84 bounds".into());
+        }
+        coordinates.push((longitude, latitude));
+    }
+    Ok(coordinates)
 }
 
 fn kml_coordinate_key(coordinate: (f64, f64)) -> (i64, i64) {
@@ -47797,9 +47907,10 @@ fn kml_add_folder_path_attribute(attributes: &mut Vec<(String, String)>, folder_
     }
 }
 
-fn kml_to_graphml_document(
+fn kml_to_graphml_document_with_cancellation(
     placemarks: Vec<KmlPlacemark>,
     document_name: Option<String>,
+    cancellation: Option<&AtomicBool>,
 ) -> Result<GraphMlDocument, String> {
     let mut document = GraphMlDocument::default();
     if let Some(title) = document_name.filter(|title| !title.trim().is_empty()) {
@@ -47812,6 +47923,7 @@ fn kml_to_graphml_document(
     let mut line_placemarks = Vec::new();
 
     for (index, placemark) in placemarks.into_iter().enumerate() {
+        check_interchange_import_cancelled(cancellation)?;
         let point_count = placemark
             .geometries
             .iter()
@@ -47825,7 +47937,8 @@ fn kml_to_graphml_document(
         }
         let geometry_count = placemark.geometries.len();
         for (geometry_index, geometry) in placemark.geometries.iter().enumerate() {
-            let coordinates = parse_kml_coordinates(&geometry.coordinates)?;
+            check_interchange_import_cancelled(cancellation)?;
+            let coordinates = parse_kml_coordinates(&geometry.coordinates, cancellation)?;
             match geometry.kind {
                 KmlGeometry::Point => {
                     if coordinates.len() != 1 {
@@ -47949,6 +48062,7 @@ fn kml_to_graphml_document(
     for (index, (placemark, coordinates, geometry_index, geometry_count)) in
         line_placemarks.into_iter().enumerate()
     {
+        check_interchange_import_cancelled(cancellation)?;
         if coordinates.len() < 2 {
             return Err(format!(
                 "KML LineString placemark {} needs at least two coordinates",
@@ -48101,9 +48215,18 @@ fn kml_resolve_endpoint(
 }
 
 fn kml_import_payload(path: &str) -> Result<InterchangeImportPayload, String> {
-    let (document_name, placemarks) = parse_kml_placemarks(path)?;
-    let document = kml_to_graphml_document(placemarks, document_name)?;
-    interchange_import_payload(document, path, "kml")
+    kml_import_payload_with_cancellation(path, None)
+}
+
+fn kml_import_payload_with_cancellation(
+    path: &str,
+    cancellation: Option<&AtomicBool>,
+) -> Result<InterchangeImportPayload, String> {
+    check_interchange_import_cancelled(cancellation)?;
+    let (document_name, placemarks) = parse_kml_placemarks_with_cancellation(path, cancellation)?;
+    let document =
+        kml_to_graphml_document_with_cancellation(placemarks, document_name, cancellation)?;
+    interchange_import_payload_with_cancellation(document, path, "kml", cancellation)
 }
 
 fn graphml_edge_record(attributes: HashMap<String, String>) -> Result<GraphMlRecord, String> {
@@ -49262,8 +49385,10 @@ fn spawn_interchange_import_worker(
     source_path: String,
     target_chart_id: Uuid,
     format: &'static str,
-) -> Result<Receiver<(Uuid, &'static str, Result<InterchangeImportPayload, String>)>, String> {
+) -> Result<InterchangeImportWorker, String> {
     let (sender, receiver) = mpsc::channel();
+    let cancellation = Arc::new(AtomicBool::new(false));
+    let worker_cancellation = Arc::clone(&cancellation);
     thread::Builder::new()
         .name(format!(
             "arch-notebook-{}-import",
@@ -49271,14 +49396,27 @@ fn spawn_interchange_import_worker(
         ))
         .spawn(move || {
             let result = match format {
-                "GRAPHML" => graphml_import_payload(&source_path),
-                "KML" => kml_import_payload(&source_path),
+                "GRAPHML" => graphml_import_payload_with_cancellation(
+                    &source_path,
+                    Some(&worker_cancellation),
+                ),
+                "KML" => {
+                    kml_import_payload_with_cancellation(&source_path, Some(&worker_cancellation))
+                }
                 _ => Err(format!("unsupported interchange import format: {format}")),
+            };
+            let result = if worker_cancellation.load(Ordering::Relaxed) {
+                Err(INTERCHANGE_IMPORT_CANCELLED.into())
+            } else {
+                result
             };
             let _ = sender.send((target_chart_id, format, result));
         })
         .map_err(|error| format!("could not start worker: {error}"))?;
-    Ok(receiver)
+    Ok(InterchangeImportWorker {
+        receiver,
+        cancellation,
+    })
 }
 
 fn spawn_xml_xslt_import_worker(
@@ -49302,15 +49440,32 @@ fn spawn_xml_xslt_import_worker(
 }
 
 fn graphml_import_payload(path: &str) -> Result<InterchangeImportPayload, String> {
-    let document = parse_graphml(path)?;
-    interchange_import_payload(document, path, "graphml")
+    graphml_import_payload_with_cancellation(path, None)
+}
+
+fn graphml_import_payload_with_cancellation(
+    path: &str,
+    cancellation: Option<&AtomicBool>,
+) -> Result<InterchangeImportPayload, String> {
+    let document = parse_graphml_with_cancellation(path, cancellation)?;
+    interchange_import_payload_with_cancellation(document, path, "graphml", cancellation)
 }
 
 fn interchange_import_payload(
-    mut document: GraphMlDocument,
+    document: GraphMlDocument,
     path: &str,
     source_format: &str,
 ) -> Result<InterchangeImportPayload, String> {
+    interchange_import_payload_with_cancellation(document, path, source_format, None)
+}
+
+fn interchange_import_payload_with_cancellation(
+    mut document: GraphMlDocument,
+    path: &str,
+    source_format: &str,
+    cancellation: Option<&AtomicBool>,
+) -> Result<InterchangeImportPayload, String> {
+    check_interchange_import_cancelled(cancellation)?;
     let source_label = source_format.to_ascii_uppercase();
     let chart_labels = document
         .graph_data
@@ -49404,6 +49559,7 @@ fn interchange_import_payload(
     let mut positions = Vec::<(f32, f32)>::new();
 
     for node in &document.nodes {
+        check_interchange_import_cancelled(cancellation)?;
         if node.id.trim().is_empty() || !seen_ids.insert(node.id.clone()) {
             return Err(format!(
                 "GraphML node ID is empty or duplicated: {}",
@@ -49521,6 +49677,7 @@ fn interchange_import_payload(
     .collect::<Vec<_>>();
     let mut entity_attributes_by_id = HashMap::with_capacity(document.nodes.len());
     for node in &document.nodes {
+        check_interchange_import_cancelled(cancellation)?;
         let attributes = graphml_property(node, &["attributes_json"])
             .map(serde_json::from_str::<Vec<(String, String)>>)
             .transpose()
@@ -49586,6 +49743,7 @@ fn interchange_import_payload(
         headers.push(format!("target_attribute:{key}"));
     }
     for edge in &document.edges {
+        check_interchange_import_cancelled(cancellation)?;
         let Some(encoded) = graphml_property(edge, &["attributes_json"]) else {
             continue;
         };
@@ -49642,6 +49800,7 @@ fn interchange_import_payload(
         .write_record(&headers)
         .map_err(|error| error.to_string())?;
     for node in &document.nodes {
+        check_interchange_import_cancelled(cancellation)?;
         let name = graphml_property(node, &["label", "name", "entity_name"])
             .filter(|value| !value.is_empty())
             .unwrap_or(&node.id);
@@ -49748,6 +49907,7 @@ fn interchange_import_payload(
     let mut edge_ids = std::collections::HashSet::new();
     let mut generated_edge_id_occurrences = HashMap::<Vec<u8>, usize>::new();
     for edge in &mut document.edges {
+        check_interchange_import_cancelled(cancellation)?;
         if !edge.id.is_empty() && !edge_ids.insert(edge.id.clone()) {
             return Err(format!(
                 "{source_label} relationship ID is duplicated: {}",
@@ -61668,6 +61828,44 @@ mod tests {
     }
 
     #[test]
+    fn directed_screen_compression_keeps_distinct_sccs_separate() {
+        let cells = [Some((0, 0)); 3];
+        let unprotected = [false; 3];
+        let internal = [0, 0, 10];
+        let one_way_edge = [(0, 1, 1, 0, false)];
+        let components = [4, 9, 12];
+        let compression = super::directed_quotient_screen_component_roots_with_scc(
+            3,
+            &cells,
+            &unprotected,
+            &internal,
+            &internal,
+            &one_way_edge,
+            Some(&components),
+        );
+        assert_ne!(
+            compression.roots[0], compression.roots[1],
+            "screen compression must not visually imply mutual reachability across SCCs"
+        );
+
+        let same_component = [4, 4, 12];
+        let reciprocal_edge = [(0, 1, 1, 1, false)];
+        let compression = super::directed_quotient_screen_component_roots_with_scc(
+            3,
+            &cells,
+            &unprotected,
+            &internal,
+            &internal,
+            &reciprocal_edge,
+            Some(&same_component),
+        );
+        assert_eq!(
+            compression.roots[0], compression.roots[1],
+            "SCC-aware compression can still merge vertices within one SCC"
+        );
+    }
+
+    #[test]
     fn directed_screen_compression_keeps_protected_quotient_bridges_separate() {
         let roots = super::directed_quotient_screen_component_roots(
             4,
@@ -69022,7 +69220,7 @@ mod tests {
             texts
                 .iter()
                 .any(|text| text.contains("edge width = distinct entity pairs")
-                    && text.contains("merge = positive directed modularity gain")
+                    && text.contains("merge = positive directed modularity gain within one SCC")
                     && text.contains("hover conductance = boundary / smaller-side volume")),
             "the dense topology legend distinguishes visual pair width from directed compression weight"
         );
@@ -72451,10 +72649,9 @@ mod tests {
             "{compression_hover}"
         );
         assert!(compression_hover.contains("hierarchy-internal ties=0 endpoint pairs / 0 records"));
-        assert!(
-            compression_hover
-                .contains("positive directed modularity gain with non-worsening conductance")
-        );
+        assert!(compression_hover.contains(
+            "merge rule=same SCC, positive directed modularity gain, non-worsening conductance"
+        ));
 
         let focus = HashSet::from([0, 1]);
         let focused = super::dense_community_graph_overview_with_focus(
@@ -72535,7 +72732,8 @@ mod tests {
         let help = super::dense_topology_compression_help_text();
         for phrase in [
             "directed modularity",
-            "conductance does not worsen",
+            "only within the same strongly connected component (SCC)",
+            "non-worsening conductance",
             "Bridges, articulation vertices",
             "non-trivial k-core",
             "uniquely paired two-edge cuts",
@@ -86583,6 +86781,109 @@ mod tests {
         eprintln!(
             "GRAPHML_UI_100K input_bytes={input_bytes} entities={final_entity_count} links={final_link_count} elapsed_ms={} ui_frames={ui_frames} max_ui_frame_ms={:.3}",
             elapsed.as_millis(),
+            max_ui_frame_ns as f64 / 1_000_000.0
+        );
+    }
+
+    #[test]
+    fn desktop_graphml_cancel_keeps_active_chart_unchanged_at_100k_items() {
+        use std::io::Write as _;
+        use std::time::Instant;
+
+        let work_dir = std::env::temp_dir().join(format!(
+            "arch-notebook-graphml-cancel-ui-{}",
+            Uuid::new_v4()
+        ));
+        let _cleanup = TemporaryCaseDirectory(work_dir.clone());
+        std::fs::create_dir(&work_dir).expect("create GraphML cancellation directory");
+        let graphml_path = work_dir.join("100k-items.graphml");
+        let file = std::fs::File::create(&graphml_path).expect("create GraphML cancellation input");
+        let mut writer = std::io::BufWriter::new(file);
+        writer
+            .write_all(b"<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\"><key id=\"name\" for=\"node\" attr.name=\"name\" attr.type=\"string\"/><graph edgedefault=\"directed\">")
+            .expect("write GraphML header");
+        for index in 0..10_000usize {
+            writeln!(
+                writer,
+                "<node id=\"n{index}\"><data key=\"name\">Entity {index}</data></node>"
+            )
+            .expect("write GraphML entity");
+        }
+        for index in 0..90_000usize {
+            let source = index % 10_000;
+            let target = (index * 37 + 13) % 10_000;
+            writeln!(
+                writer,
+                "<edge id=\"e{index}\" source=\"n{source}\" target=\"n{target}\"/>"
+            )
+            .expect("write GraphML relationship");
+        }
+        writer
+            .write_all(b"</graph></graphml>")
+            .expect("write GraphML footer");
+        writer.flush().expect("flush GraphML input");
+        let input_bytes = std::fs::metadata(&graphml_path)
+            .expect("stat GraphML cancellation input")
+            .len();
+
+        let mut app =
+            App::automation_context(super::demo_case(), "/tmp/graphml-cancel-ui.case.json");
+        app.background_imports_enabled = true;
+        app.import_into_new_chart = true;
+        app.import_path = graphml_path.to_string_lossy().into_owned();
+        app.page = super::WorkspacePage::Data;
+        let original_chart_id = app.case.active_chart_id;
+        let original_entity_count = app.case.entities.len();
+        let original_link_count = app.case.links.len();
+        app.import_graphml();
+        assert!(app.interchange_import_worker.is_some());
+
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let shapes = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(find_headless_text_point(&shapes, "Cancel import").is_some());
+        let cancel_started = Instant::now();
+        let _cancel = click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &shapes,
+            "Cancel import",
+        );
+        assert!(
+            app.interchange_import_worker
+                .as_ref()
+                .is_some_and(super::InterchangeImportWorker::cancellation_requested),
+            "the UI button signals the interchange worker"
+        );
+
+        let deadline = cancel_started + std::time::Duration::from_secs(10);
+        let mut ui_frames = 0usize;
+        let mut max_ui_frame_ns = 0u128;
+        while app.interchange_import_worker.is_some() {
+            assert!(Instant::now() < deadline, "cancelled GraphML worker exits");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            time += 1.0 / 60.0;
+            let frame_started = Instant::now();
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+            max_ui_frame_ns = max_ui_frame_ns.max(frame_started.elapsed().as_nanos());
+            ui_frames += 1;
+        }
+        assert!(
+            app.status.starts_with("GRAPHML IMPORT CANCELLED ·"),
+            "{}",
+            app.status
+        );
+        assert_eq!(app.case.active_chart_id, original_chart_id);
+        assert_eq!(app.case.entities.len(), original_entity_count);
+        assert_eq!(app.case.links.len(), original_link_count);
+        let cancellation_ms = cancel_started.elapsed().as_millis();
+        assert!(cancellation_ms < 5_000, "cancel took {cancellation_ms} ms");
+        eprintln!(
+            "GRAPHML_CANCEL_100K input_bytes={input_bytes} cancellation_ms={cancellation_ms} ui_frames={ui_frames} max_ui_frame_ms={:.3} case_preserved=true",
             max_ui_frame_ns as f64 / 1_000_000.0
         );
     }
