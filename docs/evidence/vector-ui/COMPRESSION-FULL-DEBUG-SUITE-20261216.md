@@ -1,5 +1,19 @@
 # Full debug suite recheck — 2026-12-16
 
+## Latest current-source run
+
+**Branch / source commit:** `codex/ui-00-chart-nested-conditions` / `a04d9529245f858861ac44d5495838f713cac132`
+
+Command:
+
+```sh
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline
+```
+
+**PASS**, exit code 0. Result: **294 passed, 0 failed, 22 ignored**, 0 measured, 0 filtered; suite time 95.75 seconds. This run includes the SCC mutual-reachability oracle for all directed graphs through four vertices, the iterative 100k-vertex chain, quotient hierarchy fallback and page-invariance checks, and all other default debug tests. The 50k-entity / 500k-relationship case-open UI test passed.
+
+The 22 ignored tests remain opt-in or fixture-dependent. In particular, the locally retained Clinton corpus is absent, so fresh corpus processing was not part of this run. Native visual/GPU acceptance and opt-in release-scale gates remain separate.
+
 **Task / owner:** large-scale graph and UI regression QA / Codex orchestrator  
 **Branch / source commit:** `codex/ui-00-chart-nested-conditions` / `0ea1ab1c26f65af8555b2114f789a1c3075e9497`  
 **Scope:** complete default Rust test suite at the current source commit; serial execution to keep the large UI and graph cases isolated.
