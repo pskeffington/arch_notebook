@@ -68972,6 +68972,63 @@ mod tests {
         stress_analysis.interactions = stress_interactions;
         stress_analysis.hierarchy_interactions = stress_hierarchy_interactions;
 
+        // Force every vertex of this connected 10k-cycle into one screen
+        // cell to exercise real viewport contractions and their internal
+        // edge accounting at scale. Keep the normal renderer layout intact.
+        let spread_positions = std::mem::replace(
+            &mut stress_analysis.quotient_positions,
+            vec![(u16::MAX / 2, u16::MAX / 2); COMMUNITY_COUNT],
+        );
+        let compressed = super::dense_community_graph_overview(
+            stress_analysis,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_440.0, 900.0)),
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+        );
+        stress_analysis.quotient_positions = spread_positions;
+        let screen_folded_pairs: usize = compressed
+            .nodes
+            .iter()
+            .map(|node| node.internal_distinct_endpoint_pair_count)
+            .sum();
+        let visible_pairs: usize = compressed
+            .edges
+            .iter()
+            .map(|edge| edge.distinct_endpoint_pair_count)
+            .sum();
+        let screen_folded_records: usize = compressed
+            .nodes
+            .iter()
+            .map(|node| node.internal_record_count)
+            .sum();
+        let visible_records: usize = compressed
+            .edges
+            .iter()
+            .map(|edge| edge.relationship_record_count)
+            .sum();
+        let expected_pairs: usize = stress_analysis
+            .interactions
+            .iter()
+            .map(|interaction| interaction.distinct_endpoint_pair_count)
+            .sum();
+        let expected_records: usize = stress_analysis
+            .interactions
+            .iter()
+            .map(|interaction| interaction.relationship_record_count)
+            .sum();
+        assert!(compressed.nodes.len() < COMMUNITY_COUNT / 10);
+        assert!(screen_folded_pairs > 0, "test must fold real quotient ties");
+        assert!(compressed.aggregate_edges_complete);
+        assert_eq!(screen_folded_pairs + visible_pairs, expected_pairs);
+        assert_eq!(screen_folded_records + visible_records, expected_records);
+        eprintln!(
+            "DENSE_QUOTIENT_SCREEN_FOLD_10K groups={COMMUNITY_COUNT} nodes={} edges={} folded_pairs={screen_folded_pairs} visible_pairs={visible_pairs} folded_records={screen_folded_records} visible_records={visible_records}",
+            compressed.nodes.len(),
+            compressed.edges.len(),
+        );
+
         let mut max_warmed_frame_ns = 0u128;
         let mut max_warmed_dense_overview_ns = 0u128;
         let mut max_warmed_phases = super::AppUpdatePhaseSample::default();
