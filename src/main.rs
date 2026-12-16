@@ -72992,6 +72992,42 @@ mod tests {
     }
 
     #[test]
+    fn dag_reduction_respects_workspace_bound_and_falls_back_for_large_views() {
+        const NODE_COUNT: usize = 16_385;
+        const DENSE_EDGE_COUNT: usize = 25_000;
+        let mut edges = Vec::with_capacity(DENSE_EDGE_COUNT);
+        for first_node in 0..NODE_COUNT - 1 {
+            edges.push(super::DenseCommunityGraphEdge {
+                first_node,
+                second_node: first_node + 1,
+                relationship_record_count: 1,
+                first_to_second_record_count: 1,
+                distinct_endpoint_pair_count: 1,
+                ..Default::default()
+            });
+        }
+        for first_node in 0..(DENSE_EDGE_COUNT - edges.len()) {
+            edges.push(super::DenseCommunityGraphEdge {
+                first_node,
+                second_node: first_node + 2,
+                relationship_record_count: 1,
+                first_to_second_record_count: 1,
+                distinct_endpoint_pair_count: 1,
+                ..Default::default()
+            });
+        }
+        assert_eq!(edges.len(), DENSE_EDGE_COUNT);
+        assert!(
+            super::directed_dag_transitive_reduction_edge_indices(NODE_COUNT, &edges).is_none(),
+            "the reducer declines graphs beyond its bounded reachability workspace"
+        );
+        let (selected, uses_dag_reduction) =
+            super::dense_community_graph_overview_edge_selection(NODE_COUNT, &edges);
+        assert!(!uses_dag_reduction);
+        assert_eq!(selected.len(), NODE_COUNT - 1);
+    }
+
+    #[test]
     #[ignore = "opt-in transitive-reduction scale check for a 10k-node directed DAG"]
     fn dense_dag_transitive_reduction_scales_and_preserves_chain_reachability() {
         const NODE_COUNT: usize = 10_000;
