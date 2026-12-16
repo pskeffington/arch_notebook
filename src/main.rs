@@ -43462,11 +43462,11 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         |value| format!("symmetrized conductance {value:.3}"),
     );
     let strong_component_summary = match node.quotient_strong_component_count {
-        0 => "directed SCC count unavailable".to_owned(),
-        1 => "one directed SCC represented".to_owned(),
-        count => {
-            format!("{count} directed SCCs represented; compression may overstate reachability")
-        }
+        0 => "directed SCC count at this level unavailable".to_owned(),
+        1 => "one directed SCC at this level represented".to_owned(),
+        count => format!(
+            "{count} directed SCCs at this level represented; compression may overstate reachability"
+        ),
     };
     let proxy_anchor = match (proxy_anchor_name, node.proxy_anchor_betweenness_nano) {
         (Some(name), Some((directed, undirected))) => format!(
@@ -72432,7 +72432,7 @@ mod tests {
         );
         assert!(
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
-                .contains("one directed SCC represented")
+                .contains("one directed SCC at this level represented")
         );
         let compression_hover =
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first]);
@@ -72557,12 +72557,15 @@ mod tests {
             ..Default::default()
         };
         let hover = super::dense_community_graph_node_hover_text(&mixed_node);
-        assert!(hover.contains("2 directed SCCs represented"), "{hover}");
+        assert!(
+            hover.contains("2 directed SCCs at this level represented"),
+            "{hover}"
+        );
         assert!(hover.contains("may overstate reachability"), "{hover}");
         mixed_node.quotient_strong_component_count = 0;
         assert!(
             super::dense_community_graph_node_hover_text(&mixed_node)
-                .contains("directed SCC count unavailable")
+                .contains("directed SCC count at this level unavailable")
         );
     }
 
@@ -74705,6 +74708,19 @@ mod tests {
         assert!(first_page.nodes.len() > 1);
         assert_eq!(second_page.nodes.len(), first_page.nodes.len());
         assert_eq!(first_page.community_to_node, second_page.community_to_node);
+        assert_eq!(
+            first_page
+                .nodes
+                .iter()
+                .map(|node| node.quotient_strong_component_count)
+                .collect::<Vec<_>>(),
+            second_page
+                .nodes
+                .iter()
+                .map(|node| node.quotient_strong_component_count)
+                .collect::<Vec<_>>(),
+            "SCC diagnostics use complete quotient arcs and do not change with edge paging"
+        );
         for overview in [&first_page, &second_page] {
             assert!(overview.aggregate_edges_complete);
             assert_eq!(
