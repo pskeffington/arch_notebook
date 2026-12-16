@@ -20,6 +20,10 @@ Cross-community proxy ranking now combines undirected normalized betweenness wit
 
 The proxy score now includes normalized directed Brandes betweenness on distinct directed arcs, with the existing undirected betweenness retained as a second score and tie-break. The panel labels them B→ and B↔ and explains their path semantics; the packet report includes both. A one-way chain broker outranks an outward hub by directed betweenness even though their undirected scores match. The full suite passes (282/0/22 ignored). The production 100k/1m hierarchy worker and focus pass in 14.663 s with a 9.524 ms cold / 3.371 ms warm quotient frame and peak RSS of about 1.30 GiB. A separate 100-hub / 900k-duplicate-record stress passes in 1.484 s with 8.389/2.619 ms cold/warm frames. See [directed brokerage centrality evidence](docs/evidence/vector-ui/DIRECTED-BROKERAGE-CENTRALITY-01-20261215.md). This is sampled deterministic Brandes above 64 entities, remains structural rather than causal, and does not establish Clinton-corpus or native GPU behavior.
 
+## Centrality in compressed-node details — 2026-12-15
+
+Compressed screen nodes now keep the directed/undirected betweenness values of their highlighted top-ranked proxy anchor and include them in hover details. The synthetic Clinton-scale production quotient check renders 33 nodes from 1,253 quotient vertices while retaining 2,813 entities, 2,092 proxy counts, four bridges, and the anchor scores. See [compressed proxy centrality evidence](docs/evidence/vector-ui/COMPRESSED-PROXY-CENTRALITY-01-20261215.md). This does not replace native visual/GPU or corpus acceptance.
+
 ## Release readiness — 2026-11-25
 
 - Current Cargo version: 0.1.0.

@@ -41692,6 +41692,8 @@ struct DenseCommunityGraphNode {
     /// Identity of the highest-ranked proxy anchored to this screen node.
     /// Other proxy entities may still be included in `proxy_count`.
     proxy_anchor_entity_id: Option<Uuid>,
+    /// Directed and undirected betweenness for the visible proxy anchor.
+    proxy_anchor_betweenness_nano: Option<(u32, u32)>,
     articulation_count: usize,
     quotient_articulation_count: usize,
     /// Minimum and maximum k-core values among represented hierarchy vertices.
@@ -42866,9 +42868,20 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         || "symmetrized conductance n/a".to_owned(),
         |value| format!("symmetrized conductance {value:.3}"),
     );
-    let proxy_anchor = proxy_anchor_name
-        .map(|name| format!(" · top-ranked proxy anchor {name}"))
-        .unwrap_or_default();
+    let proxy_anchor = match (proxy_anchor_name, node.proxy_anchor_betweenness_nano) {
+        (Some(name), Some((directed, undirected))) => format!(
+            " · top-ranked proxy anchor {name} · B→ {:.4} / B↔ {:.4}",
+            f64::from(directed) / BETWEENNESS_NANO_SCALE,
+            f64::from(undirected) / BETWEENNESS_NANO_SCALE,
+        ),
+        (Some(name), None) => format!(" · top-ranked proxy anchor {name}"),
+        (None, Some((directed, undirected))) => format!(
+            " · proxy anchor B→ {:.4} / B↔ {:.4}",
+            f64::from(directed) / BETWEENNESS_NANO_SCALE,
+            f64::from(undirected) / BETWEENNESS_NANO_SCALE,
+        ),
+        (None, None) => String::new(),
+    };
     let compression_summary = if node.quotient_vertex_count > 1 {
         format!(
             "screen-compressed from {} connected quotient vertices; merges require positive directed modularity gain and non-worsening conductance",
@@ -43541,10 +43554,11 @@ fn dense_community_graph_overview_with_focus_render_data(
             if let Some((proxy_rank, representative)) = cell_proxy_representative
                 && representative == hierarchy_community
             {
-                node.proxy_anchor_entity_id = analysis
-                    .proxies
-                    .get(proxy_rank)
-                    .map(|proxy| proxy.entity_id);
+                if let Some(proxy) = analysis.proxies.get(proxy_rank) {
+                    node.proxy_anchor_entity_id = Some(proxy.entity_id);
+                    node.proxy_anchor_betweenness_nano =
+                        Some((proxy.directed_betweenness_nano, proxy.betweenness_nano));
+                }
             }
             hierarchy_vertex_to_node[hierarchy_community] = Some(node_id);
             component_root = Some(quotient_screen_component_root(
@@ -61064,6 +61078,14 @@ mod tests {
             Some(analysis.proxies[0].entity_id),
             "the standalone anchor retains the identity of its key proxy"
         );
+        assert_eq!(
+            rendered.nodes[top_proxy_node].proxy_anchor_betweenness_nano,
+            Some((
+                analysis.proxies[0].directed_betweenness_nano,
+                analysis.proxies[0].betweenness_nano,
+            )),
+            "the compressed graph carries both centrality scores for its visible anchor"
+        );
         let proxy_name = entities
             .iter()
             .find(|(entity_id, _)| *entity_id == analysis.proxies[0].entity_id)
@@ -61076,6 +61098,12 @@ mod tests {
             )
             .contains(&format!("top-ranked proxy anchor {proxy_name}"))
         );
+        let anchor_hover = super::dense_community_graph_node_hover_text_with_proxy_anchor(
+            &rendered.nodes[top_proxy_node],
+            Some(proxy_name),
+        );
+        assert!(anchor_hover.contains("B→"));
+        assert!(anchor_hover.contains("B↔"));
         assert_eq!(
             visible_bridge_count,
             analysis.hierarchy_bridges[hierarchy_level].len(),
@@ -68143,6 +68171,18 @@ mod tests {
         assert!(
             find_headless_text_point(&hovered_proxy, &proxy_anchor_name).is_some(),
             "hovering the visible proxy anchor resolves its entity name"
+        );
+        time += 1.0;
+        let hovered_proxy =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        let hovered_proxy_text = collect_headless_texts(&hovered_proxy);
+        assert!(
+            hovered_proxy_text.iter().any(|text| text.contains("B→")),
+            "proxy anchor hover exposes directed centrality: {hovered_proxy_text:?}"
+        );
+        assert!(
+            hovered_proxy_text.iter().any(|text| text.contains("B↔")),
+            "proxy anchor hover exposes undirected centrality: {hovered_proxy_text:?}"
         );
         fn has_articulation_ring(shape: &egui::Shape) -> bool {
             match shape {
@@ -75861,6 +75901,7 @@ mod tests {
     fn quotient_proxy_anchors_are_distinct_from_aggregated_proxy_counts() {
         let mut node = super::DenseCommunityGraphNode {
             proxy_count: 7,
+            proxy_anchor_betweenness_nano: Some((500_000_000, 750_000_000)),
             ..Default::default()
         };
         let aggregated_stroke = super::dense_community_graph_proxy_ring_stroke(&node)
@@ -75879,7 +75920,7 @@ mod tests {
                 &node,
                 Some("Synthetic key broker"),
             )
-            .contains("top-ranked proxy anchor Synthetic key broker")
+            .contains("top-ranked proxy anchor Synthetic key broker · B→ 0.5000 / B↔ 0.7500")
         );
         assert!(super::dense_community_graph_node_hover_text(&node).contains("7 proxy entities"));
     }
