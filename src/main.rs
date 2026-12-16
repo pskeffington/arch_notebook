@@ -84710,6 +84710,8 @@ mod tests {
         let deadline = started + std::time::Duration::from_secs(180);
         let mut ui_frames = 0usize;
         let mut max_ui_frame_ns = 0u128;
+        let mut max_ui_frame_number = 0usize;
+        let mut max_ui_frame_phases = super::AppUpdatePhaseSample::default();
         while app.interchange_import_worker.is_some()
             || app.delimited_import_worker.is_some()
             || app.delimited_import_snapshot.is_some()
@@ -84720,10 +84722,17 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(2));
             time += 1.0 / 60.0;
+            super::clear_app_update_phase_sample();
             let frame_started = Instant::now();
             render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
             ui_frames += 1;
-            max_ui_frame_ns = max_ui_frame_ns.max(frame_started.elapsed().as_nanos());
+            let frame_ns = frame_started.elapsed().as_nanos();
+            let phases = super::take_app_update_phase_sample().unwrap_or_default();
+            if frame_ns > max_ui_frame_ns {
+                max_ui_frame_ns = frame_ns;
+                max_ui_frame_number = ui_frames;
+                max_ui_frame_phases = phases;
+            }
         }
         let elapsed = started.elapsed();
         let final_entity_count = app.case.entities.len();
@@ -84738,6 +84747,17 @@ mod tests {
         assert!(
             final_status.starts_with("GRAPHML IMPORT ·"),
             "{final_status}"
+        );
+        eprintln!(
+            "GRAPHML_UI_100K_PHASES max_frame={} max_frame_number={} update_ms={:.3} state_prepare_ms={:.3} central_panel_ms={:.3} chart_canvas_ms={:.3} chart_analysis_ms={:.3} phases={:?}",
+            max_ui_frame_ns as f64 / 1_000_000.0,
+            max_ui_frame_number,
+            max_ui_frame_phases.total_ns as f64 / 1_000_000.0,
+            max_ui_frame_phases.state_prepare_ns as f64 / 1_000_000.0,
+            max_ui_frame_phases.central_panel_ns as f64 / 1_000_000.0,
+            max_ui_frame_phases.chart_canvas_panel_ns as f64 / 1_000_000.0,
+            max_ui_frame_phases.chart_analysis_panel_ns as f64 / 1_000_000.0,
+            max_ui_frame_phases,
         );
         assert!(
             max_ui_frame_ns < 16_700_000,

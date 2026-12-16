@@ -1,0 +1,7 @@
+
+running 1 test
+GRAPHML_UI_100K_PHASES max_frame=7.557161 max_frame_number=1 update_ms=3.240 state_prepare_ms=0.043 central_panel_ms=3.173 chart_canvas_ms=0.594 chart_analysis_ms=1.483 phases=AppUpdatePhaseSample { early_worker_poll_ns: 14147, relationship_type_batch_ns: 0, background_worker_poll_ns: 7396, community_layout_poll_ns: 171, community_analysis_poll_ns: 5718, path_analysis_poll_ns: 244, external_case_update_poll_ns: 485, state_prepare_ns: 43115, chart_state_snapshot_ns: 339, chart_tab_toolbar_ns: 101268, chart_left_panel_ns: 438676, chart_analysis_panel_ns: 1482642, chart_prepare_ns: 0, chart_scene_setup_ns: 0, chart_dense_overview_ns: 0, chart_canvas_pre_scene_ns: 0, chart_canvas_render_ns: 0, chart_canvas_post_entity_ns: 0, chart_canvas_post_navigator_ns: 0, chart_canvas_panel_ns: 593648, chart_most_connected_ns: 394550, chart_most_connected_rank_request_ns: 38854, chart_most_connected_relationship_filter_ns: 29346, chart_navigator_ns: 0, chart_relationship_paint_ns: 0, chart_entity_paint_ns: 0, central_panel_ns: 3173097, topology_poll_ns: 425, total_ns: 3239630 }
+GRAPHML_UI_100K input_bytes=5066856 entities=10000 links=90000 elapsed_ms=5744 ui_frames=2309 max_ui_frame_ms=7.557
+test tests::graphml_import_applies_100k_items_without_blocking_the_ui ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 304 filtered out; finished in 5.82s

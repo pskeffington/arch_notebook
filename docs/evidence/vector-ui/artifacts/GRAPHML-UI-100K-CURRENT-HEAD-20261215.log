@@ -1,0 +1,14 @@
+
+running 1 test
+
+thread 'tests::graphml_import_applies_100k_items_without_blocking_the_ui' (10) panicked at src/main.rs:84742:9:
+GraphML import UI frame took 21760401 ns
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test tests::graphml_import_applies_100k_items_without_blocking_the_ui ... FAILED
+
+failures:
+
+failures:
+    tests::graphml_import_applies_100k_items_without_blocking_the_ui
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 304 filtered out; finished in 5.88s
