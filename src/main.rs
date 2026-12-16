@@ -72001,6 +72001,50 @@ mod tests {
             (0..5).collect::<Vec<_>>(),
             "sparse topology keeps every aggregate tie visible"
         );
+
+        let mut two_module_edges = Vec::new();
+        for module_start in [0, 4] {
+            for first_node in module_start..module_start + 4 {
+                for second_node in first_node + 1..module_start + 4 {
+                    two_module_edges.push(super::DenseCommunityGraphEdge {
+                        first_node,
+                        second_node,
+                        distinct_endpoint_pair_count: 20,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        two_module_edges.extend([
+            super::DenseCommunityGraphEdge {
+                first_node: 2,
+                second_node: 5,
+                distinct_endpoint_pair_count: 1,
+                is_quotient_two_edge_cut: true,
+                ..Default::default()
+            },
+            super::DenseCommunityGraphEdge {
+                first_node: 3,
+                second_node: 4,
+                distinct_endpoint_pair_count: 1,
+                is_quotient_two_edge_cut: true,
+                ..Default::default()
+            },
+        ]);
+        let module_backbone =
+            super::dense_community_graph_overview_edge_indices(8, &two_module_edges);
+        assert_eq!(
+            module_backbone.len(),
+            8,
+            "spanning forest plus both cut ties"
+        );
+        assert!(
+            two_module_edges
+                .iter()
+                .enumerate()
+                .filter(|(_, edge)| edge.is_quotient_two_edge_cut)
+                .all(|(index, _)| module_backbone.contains(&index))
+        );
     }
 
     #[test]
