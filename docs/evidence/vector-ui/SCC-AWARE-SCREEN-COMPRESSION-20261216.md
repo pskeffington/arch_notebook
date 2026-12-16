@@ -2,7 +2,7 @@
 
 **Task / owner:** Integrate directed reachability structure into topology screen compression / Codex
 **Baseline:** `5eeb2ce67f0049ca10c035b7e20122ffe5732a1c`
-**Candidate:** `ab0d1d5ac28d36de48e940aa38cf2d2f6db925d5`
+**Candidate:** `787a31c7df7fc1e450993dbf7c0723109ca1b6f0`
 **Scope:** Use strongly connected component (SCC) membership to prioritize screen-space merges while retaining large-graph condensation and disclosing reachability aggregation.
 
 ## Change
@@ -21,13 +21,14 @@ The same source commit also includes cancellable GraphML/KML import: cancellatio
 | `git diff --check` | **PASS**, exit 0 |
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::directed_screen_compression_uses_sccs_as_a_merge_priority -- --exact` | **PASS**, 1 passed; directed cross-SCC condensation remains eligible and same-SCC ties are handled |
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::topology_compression_help_explains_graph_invariants_and_summary_limits -- --exact` | **PASS**, 1 passed |
-| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1` | **PASS**, 296 passed, 0 failed, 23 ignored; test run 33.10 s |
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1` | **PASS**, 296 passed, 0 failed, 24 ignored; test run 35.21 s |
 | `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::directed_scc_screen_compression_condenses_one_way_100k_node_band -- --ignored --exact --nocapture --test-threads=1` | **PASS**, 1 passed; 100k vertices, 1m forward arcs, 100k SCCs condensed to 4 screen groups (25,000:1); SCC labeling plus compression took 1,040.942 ms |
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::production_quotient_overview_condenses_one_way_sccs_and_discloses_mixed_groups -- --ignored --exact --nocapture --test-threads=1` | **PASS**, 1 passed; production quotient overview condensed 10k one-way SCCs / 100k arcs to 4 screen nodes; maximum 5k SCCs per node, hover disclosed reachability risk, all 100k endpoint pairs and records conserved (99,835 folded + 165 visible); overview computation 145.948 ms |
 | `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` | **PASS**, 1 passed; 100k entities / 1m reciprocal links retained the 112-node overview; maximum preparation frame 7.084 ms. The 10k-cycle fold conserved 99,970 folded and 30 visible distinct pairs plus 49,989,999 folded and 15,001 visible records |
 
 ## Limits / next action
 
-These are generated headless CPU cases. The forward-band stress verifies large SCC fragmentation can condense, but does not include the production hierarchy builder, real-world proxy distribution, or edge-cut classification across its generated arcs. Clinton-corpus QA remains unavailable on this host, and native visual/GPU review remains open. Next run the actual imported corpus through the current hierarchy and SCC-prioritized overview, then inspect multi-SCC hover warnings and cut visibility in a native session.
+These are generated headless CPU cases. The forward-band and production-overview fixtures are synthetic and force quotient positions into one screen cell to isolate screen compression; they do not run the community hierarchy builder or model real-world proxy distribution. The one-way production fixture does not include edge-cut classification across its generated arcs. The overview computation is measured, but its one-way canvas frame has not been measured separately. Clinton-corpus QA remains unavailable on this host, and native visual/GPU review remains open. Next run the actual imported corpus through the current hierarchy and SCC-prioritized overview, then inspect multi-SCC hover warnings and cut visibility in a native session.
 
 **Changed paths:** `src/main.rs`
-**Status:** **PASS** for the SCC-priority implementation, full optimized suite, 100k/1m forward-DAG condensation, and reciprocal 100k/1m overview frame gate. **OPEN** for real-corpus and native rendering acceptance.
+**Status:** **PASS** for the SCC-priority implementation, full optimized suite, 100k/1m forward-DAG helper stress, production 10k/100k one-way quotient overview with count conservation, and reciprocal 100k/1m overview frame gate. **OPEN** for real-corpus and native rendering acceptance.
