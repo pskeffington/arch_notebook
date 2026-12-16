@@ -79351,7 +79351,7 @@ mod tests {
         case.links.push(make_link(ids[3], ids[4]));
         case.links.push(make_link(ids[3], ids[8]));
 
-        let analysis = super::detected_community_analysis(&case);
+        let mut analysis = super::detected_community_analysis(&case);
         assert_eq!(
             analysis.groups.iter().map(Vec::len).collect::<Vec<_>>(),
             [4, 4, 4]
@@ -79370,6 +79370,47 @@ mod tests {
         assert!(proxy.directed_betweenness_nano > 0);
         assert_eq!(proxy.relationship_record_count, 5);
         assert_eq!(analysis.betweenness_source_count, case.entities.len());
+
+        // The production analysis worker prepares graph coordinates before
+        // handing the snapshot to the quotient renderer. Mirror that stage
+        // here so this assertion exercises the complete detected-analysis
+        // to compressed-node path rather than an unrenderable bare snapshot.
+        analysis.quotient_positions = super::community_quotient_layout(&analysis);
+        analysis.hierarchy_positions = super::community_hierarchy_quotient_layout(&analysis);
+
+        let quotient = super::dense_community_graph_overview(
+            &analysis,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_440.0, 900.0)),
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+        );
+        let proxy_node = quotient
+            .nodes
+            .iter()
+            .find(|node| node.proxy_anchor_entity_id == Some(proxy.entity_id))
+            .expect("detected broker survives into the compressed topology graph");
+        assert_eq!(
+            proxy_node.proxy_anchor_contacts,
+            Some(super::ProxyAnchorContactSummary {
+                distinct_neighbor_entities: proxy.distinct_neighbor_entities,
+                distinct_out_neighbor_entities: proxy.distinct_out_neighbor_entities,
+                distinct_in_neighbor_entities: proxy.distinct_in_neighbor_entities,
+                distinct_community_contacts: proxy.distinct_community_contacts,
+                distinct_out_community_contacts: proxy.distinct_out_community_contacts,
+                distinct_in_community_contacts: proxy.distinct_in_community_contacts,
+            }),
+            "the graph node retains computed distinct proxy contacts"
+        );
+        assert!(
+            super::dense_community_graph_node_hover_text_with_proxy_anchor(
+                proxy_node,
+                Some("Group member 3"),
+            )
+            .contains("proxy distinct contacts: 5 entities (5 out / 5 in) across 2 communities (2 out / 2 in)"),
+            "the graph hover preserves the detected broker's directed contact counts"
+        );
 
         let mut repeated_records_case = case.clone();
         let repeated_link = repeated_records_case
