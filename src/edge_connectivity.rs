@@ -5,12 +5,23 @@
 //! at its bridges, then applies the linear-time detector independently to
 //! every resulting block.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Default)]
+pub(crate) struct TwoEdgeCutClassification {
+    /// Every edge that participates in at least one two-edge cut.
+    pub(crate) cut_edges: HashSet<(usize, usize)>,
+    /// Members of cut pairs where each edge has exactly one cut-pair partner.
+    /// These sparse separators can safely constrain screen-space contraction;
+    /// broad cut classes such as a cycle remain visible as cut metadata without
+    /// freezing every vertex in the layout.
+    pub(crate) unique_partner_cut_edges: HashSet<(usize, usize)>,
+}
 
 /// Return every edge that belongs to any two-edge cut in an undirected simple
 /// graph. Adjacency must be symmetric and deduplicated. `None` means a
 /// bridgeless-block invariant required by the DFS classification did not hold.
-pub(crate) fn all_two_edge_cut_edges(neighbors: &[Vec<usize>]) -> Option<HashSet<(usize, usize)>> {
+pub(crate) fn classify_two_edge_cuts(neighbors: &[Vec<usize>]) -> Option<TwoEdgeCutClassification> {
     let bridges = bridges(neighbors);
     let mut block_by_vertex = vec![usize::MAX; neighbors.len()];
     let mut blocks = Vec::<Vec<usize>>::new();
@@ -41,7 +52,7 @@ pub(crate) fn all_two_edge_cut_edges(neighbors: &[Vec<usize>]) -> Option<HashSet
     }
 
     let mut local_index = vec![usize::MAX; neighbors.len()];
-    let mut result = HashSet::new();
+    let mut result = TwoEdgeCutClassification::default();
     for (block_id, vertices) in blocks.iter().enumerate() {
         if vertices.len() < 2 {
             continue;
@@ -61,11 +72,20 @@ pub(crate) fn all_two_edge_cut_edges(neighbors: &[Vec<usize>]) -> Option<HashSet
                 }
             }
         }
-        let local_cut_edges = bridgeless_two_edge_cut_edges(&local_neighbors)?;
-        for (first, second) in local_cut_edges {
+        let local_classification = bridgeless_two_edge_cut_edges(&local_neighbors)?;
+        for (first, second) in local_classification.cut_edges {
             let first = vertices[first];
             let second = vertices[second];
-            result.insert((first.min(second), first.max(second)));
+            result
+                .cut_edges
+                .insert((first.min(second), first.max(second)));
+        }
+        for (first, second) in local_classification.unique_partner_cut_edges {
+            let first = vertices[first];
+            let second = vertices[second];
+            result
+                .unique_partner_cut_edges
+                .insert((first.min(second), first.max(second)));
         }
         for &vertex in vertices {
             local_index[vertex] = usize::MAX;
@@ -76,7 +96,7 @@ pub(crate) fn all_two_edge_cut_edges(neighbors: &[Vec<usize>]) -> Option<HashSet
 
 /// GK-2E-S: classify back-edge/tree-edge pairs by `b_count == 1`, and
 /// tree-edge/tree-edge pairs by equal `M` and `b_count` within an `M` bucket.
-fn bridgeless_two_edge_cut_edges(neighbors: &[Vec<usize>]) -> Option<HashSet<(usize, usize)>> {
+fn bridgeless_two_edge_cut_edges(neighbors: &[Vec<usize>]) -> Option<TwoEdgeCutClassification> {
     let node_count = neighbors.len();
     let mut discovery = vec![usize::MAX; node_count];
     let mut vertex_by_discovery = vec![usize::MAX; node_count];
@@ -219,7 +239,9 @@ fn bridgeless_two_edge_cut_edges(neighbors: &[Vec<usize>]) -> Option<HashSet<(us
         }
     }
 
-    let mut cut_edges = HashSet::new();
+    let mut classification = TwoEdgeCutClassification::default();
+    let mut back_edge_pairs = Vec::new();
+    let mut cut_pair_partner_counts = HashMap::<(usize, usize), usize>::new();
     for vertex in 0..node_count {
         if parent[vertex].is_some() && b_count[vertex] == 1 {
             let tree_parent = parent[vertex]?;
@@ -231,12 +253,19 @@ fn bridgeless_two_edge_cut_edges(neighbors: &[Vec<usize>]) -> Option<HashSet<(us
             if !neighbors[back_edge_descendant].contains(&back_edge_ancestor) {
                 return None;
             }
-            cut_edges.insert((vertex.min(tree_parent), vertex.max(tree_parent)));
-            cut_edges.insert((
+            let tree_edge = (vertex.min(tree_parent), vertex.max(tree_parent));
+            let back_edge = (
                 back_edge_descendant.min(back_edge_ancestor),
                 back_edge_descendant.max(back_edge_ancestor),
-            ));
+            );
+            classification.cut_edges.insert(tree_edge);
+            classification.cut_edges.insert(back_edge);
+            back_edge_pairs.push((tree_edge, back_edge));
         }
+    }
+    for (tree_edge, back_edge) in back_edge_pairs {
+        *cut_pair_partner_counts.entry(tree_edge).or_default() += 1;
+        *cut_pair_partner_counts.entry(back_edge).or_default() += 1;
     }
 
     // `M^{-1}(m)` is visited in decreasing DFS order. Equal b_count within an
@@ -256,15 +285,22 @@ fn bridgeless_two_edge_cut_edges(neighbors: &[Vec<usize>]) -> Option<HashSet<(us
                 end += 1;
             }
             if end - start >= 2 {
+                let partner_count = end - start - 1;
                 for &vertex in &bucket[start..end] {
                     let tree_parent = parent[vertex]?;
-                    cut_edges.insert((vertex.min(tree_parent), vertex.max(tree_parent)));
+                    let edge = (vertex.min(tree_parent), vertex.max(tree_parent));
+                    classification.cut_edges.insert(edge);
+                    *cut_pair_partner_counts.entry(edge).or_default() += partner_count;
                 }
             }
             start = end;
         }
     }
-    Some(cut_edges)
+    classification.unique_partner_cut_edges = cut_pair_partner_counts
+        .into_iter()
+        .filter_map(|(edge, partners)| (partners == 1).then_some(edge))
+        .collect();
+    Some(classification)
 }
 
 fn bridges(neighbors: &[Vec<usize>]) -> HashSet<(usize, usize)> {
