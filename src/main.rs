@@ -33920,7 +33920,8 @@ impl eframe::App for App {
                         }
                         if topology_toolbar {
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("TOPOLOGY COMPRESSION").small().strong().color(cyan));
+                                ui.label(egui::RichText::new("TOPOLOGY COMPRESSION").small().strong().color(cyan))
+                                    .on_hover_text(dense_topology_compression_help_text());
                                 if let Some(analysis) = self.community_analysis.as_deref() {
                                     let has_topology_interactions = analysis
                                         .hierarchy_interactions
@@ -43352,6 +43353,10 @@ fn directed_quotient_screen_component_roots(
 
 fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> String {
     dense_community_graph_node_hover_text_with_proxy_anchor(node, None)
+}
+
+fn dense_topology_compression_help_text() -> &'static str {
+    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; screen compression merges nearby quotient vertices only when directed modularity gain is positive and conductance does not worsen. Bridges, articulation vertices, the non-trivial k-core, weak ties, and uniquely paired two-edge cuts constrain merges. Counts for folded ties and records remain available in node details. The dense overview backbone is an undirected maximum spanning forest with certified two-edge-cut ties added back: it reduces clutter, but does not preserve directed reachability, every cycle, shortest paths, or all centrality values. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_node_hover_text_with_proxy_anchor(
@@ -72418,6 +72423,25 @@ mod tests {
         assert_eq!(super::dense_topology_hierarchy_level(3, 0.5), 1);
         assert_eq!(super::dense_topology_hierarchy_level(3, 0.25), 2);
         assert_eq!(super::dense_topology_hierarchy_level(8, 0.25), 7);
+    }
+
+    #[test]
+    fn topology_compression_help_explains_graph_invariants_and_summary_limits() {
+        let help = super::dense_topology_compression_help_text();
+        for phrase in [
+            "directed modularity",
+            "conductance does not worsen",
+            "Bridges, articulation vertices",
+            "non-trivial k-core",
+            "uniquely paired two-edge cuts",
+            "Counts for folded ties and records remain available",
+            "undirected maximum spanning forest",
+            "does not preserve directed reachability",
+            "every cycle",
+            "Zoom or click a group",
+        ] {
+            assert!(help.contains(phrase), "missing {phrase:?} in: {help}");
+        }
     }
 
     #[test]
