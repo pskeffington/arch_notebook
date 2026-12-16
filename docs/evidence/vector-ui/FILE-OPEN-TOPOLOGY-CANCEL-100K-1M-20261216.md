@@ -47,4 +47,20 @@ FILE_OPEN_CANCEL_MILLION bytes=455593839 entities=100000 links=1000000 cancellat
 
 The interrupted million-link load was cancelled and the replacement case loaded with all 8 entities and 8 links.
 
+## Large malformed-input failure
+
+Command:
+
+```sh
+/tmp/arch-notebook-target/release/build/arch-notebook/61d7f5861b49ab99/out/arch_notebook-61d7f5861b49ab99 --ignored --exact --nocapture --test-threads=1 tests::large_malformed_case_load_keeps_active_case_and_ui_responsive
+```
+
+**PASS**, exit code 0; 1 passed, 0 failed, 0 ignored; 0.25 seconds.
+
+```text
+CASE_OPEN_MALFORMED_LARGE bytes=67108912 payload_bytes=67108864 elapsed_ms=118 ui_frames=51 max_ui_frame_ns=922573 case_preserved=true
+```
+
+The 64 MiB JSON string followed by invalid trailing data triggered a late parse failure. The active case remained intact while the app rendered 51 UI frames; the slowest measured frame was 0.923 ms.
+
 Both checks use generated data and headless UI frames. They do not validate the absent real Clinton corpus, native pointer interaction, or GPU/compositor rendering. The large fixture is test-owned and its temporary directory is removed by the test cleanup guard.
