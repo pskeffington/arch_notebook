@@ -1,0 +1,8 @@
+
+running 1 test
+test tests::selected_hub_panel_handles_hundred_thousand_records_and_pages_all_neighbors ... dense selected-hub frame: 10266570 ns for 10k entities, 100k records, 9,999 unique neighbors
+LINKED_ROWS_10K_100K total_ms=384.289 progress_frames=90 max_progress_frame_ms=6.435
+dense selected-hub cached frame median: 4102638 ns
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 303 filtered out; finished in 1.07s
