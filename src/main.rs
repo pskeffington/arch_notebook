@@ -1008,6 +1008,10 @@ struct CommunityAnalysis {
     /// Each unique undirected pair contributes two, matching modularity's
     /// self-loop degree convention.
     hierarchy_internal_volumes: Vec<Vec<usize>>,
+    /// Source relationship record counts already internal to each hierarchy
+    /// vertex, split by directed and undirected records. These are distinct
+    /// from cross-vertex ties later folded by screen-space compression.
+    hierarchy_internal_record_counts: Vec<Vec<(usize, usize)>>,
     /// Directed out-strength for relationship records internal to each
     /// quotient vertex. Used by directed modularity screen contractions.
     hierarchy_internal_out_volumes: Vec<Vec<usize>>,
@@ -22690,6 +22694,45 @@ fn detected_community_analysis_snapshot(
         .into_iter()
         .map(|(_, in_volumes)| in_volumes)
         .collect();
+    let hierarchy_internal_record_counts: Vec<Vec<(usize, usize)>> = hierarchy_levels
+        .iter()
+        .map(|level_groups| {
+            let mut base_to_hierarchy = vec![usize::MAX; groups.len()];
+            for (hierarchy_vertex, base_communities) in level_groups.iter().enumerate() {
+                for &base_community in base_communities {
+                    if let Some(slot) = base_to_hierarchy.get_mut(base_community) {
+                        *slot = hierarchy_vertex;
+                    }
+                }
+            }
+            let mut counts = vec![(0_usize, 0_usize); level_groups.len()];
+            for &(from, to, directed) in links {
+                if from == to {
+                    continue;
+                }
+                let (Some(&from_base), Some(&to_base)) =
+                    (community_by_entity.get(&from), community_by_entity.get(&to))
+                else {
+                    continue;
+                };
+                let (Some(&from_vertex), Some(&to_vertex)) = (
+                    base_to_hierarchy.get(from_base),
+                    base_to_hierarchy.get(to_base),
+                ) else {
+                    continue;
+                };
+                if from_vertex == to_vertex {
+                    let count = &mut counts[from_vertex];
+                    if directed {
+                        count.0 = count.0.saturating_add(1);
+                    } else {
+                        count.1 = count.1.saturating_add(1);
+                    }
+                }
+            }
+            counts
+        })
+        .collect();
     let hierarchy_bridges: Vec<HashSet<(usize, usize)>> = hierarchy_neighbors
         .iter()
         .map(|neighbors| quotient_graph_bridges(neighbors))
@@ -22722,6 +22765,7 @@ fn detected_community_analysis_snapshot(
         hierarchy_neighbors,
         hierarchy_interactions,
         hierarchy_internal_volumes,
+        hierarchy_internal_record_counts,
         hierarchy_internal_out_volumes,
         hierarchy_internal_in_volumes,
         hierarchy_core_numbers,
@@ -41801,6 +41845,11 @@ struct DenseCommunityGraphNode {
     internal_distinct_endpoint_pair_count: usize,
     internal_directed_record_count: usize,
     internal_undirected_record_count: usize,
+    /// Distinct source endpoint pairs already internal to represented
+    /// hierarchy vertices, before any screen-space node merging.
+    within_hierarchy_distinct_pair_count: usize,
+    within_hierarchy_directed_record_count: usize,
+    within_hierarchy_undirected_record_count: usize,
 }
 
 #[derive(Debug, Default)]
@@ -42983,7 +43032,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         "one quotient vertex at this screen resolution".to_owned()
     };
     format!(
-        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} external records in / {} out / {} undirected · {} proxy entities{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} · {} · {} internal community ties / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · {} external records in / {} out / {} undirected · {} proxy entities{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} · {} · {} ties folded by screen compression / {} endpoint pairs / {} records ({} directed, {} undirected) · {} ties already within hierarchy groups / {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
         node.communities.len(),
         node.entity_count,
         node.distinct_neighbor_node_count,
@@ -43004,6 +43053,11 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         node.internal_record_count,
         node.internal_directed_record_count,
         node.internal_undirected_record_count,
+        node.within_hierarchy_distinct_pair_count,
+        node.within_hierarchy_distinct_pair_count,
+        node.within_hierarchy_directed_record_count + node.within_hierarchy_undirected_record_count,
+        node.within_hierarchy_directed_record_count,
+        node.within_hierarchy_undirected_record_count,
     )
 }
 
@@ -43631,6 +43685,29 @@ fn dense_community_graph_overview_with_focus_render_data(
         let member_count = members.len() as f32;
         for (hierarchy_community, position) in members {
             node.quotient_vertex_count += 1;
+            node.within_hierarchy_distinct_pair_count =
+                node.within_hierarchy_distinct_pair_count.saturating_add(
+                    analysis
+                        .hierarchy_internal_volumes
+                        .get(hierarchy_level)
+                        .and_then(|volumes| volumes.get(hierarchy_community))
+                        .copied()
+                        .unwrap_or(0)
+                        / 2,
+                );
+            if let Some((directed_records, undirected_records)) = analysis
+                .hierarchy_internal_record_counts
+                .get(hierarchy_level)
+                .and_then(|counts| counts.get(hierarchy_community))
+                .copied()
+            {
+                node.within_hierarchy_directed_record_count = node
+                    .within_hierarchy_directed_record_count
+                    .saturating_add(directed_records);
+                node.within_hierarchy_undirected_record_count = node
+                    .within_hierarchy_undirected_record_count
+                    .saturating_add(undirected_records);
+            }
             if let Some((proxy_rank, representative)) = cell_proxy_representative
                 && representative == hierarchy_community
             {
@@ -75607,6 +75684,39 @@ mod tests {
             .sum();
         assert_eq!(quotient_edge_pairs, HUB_COUNT);
         assert_eq!(quotient_edge_records, HUB_COUNT);
+        let internal_hierarchy_pairs: usize = quotient
+            .nodes
+            .iter()
+            .map(|node| node.within_hierarchy_distinct_pair_count)
+            .sum();
+        let screen_folded_pairs: usize = quotient
+            .nodes
+            .iter()
+            .map(|node| node.internal_distinct_endpoint_pair_count)
+            .sum();
+        assert_eq!(
+            internal_hierarchy_pairs + screen_folded_pairs + quotient_edge_pairs,
+            UNIQUE_PAIRS,
+            "unique source endpoint pairs must be accounted for as hierarchy-internal, screen-folded, or visible edges"
+        );
+        let internal_hierarchy_records: usize = quotient
+            .nodes
+            .iter()
+            .map(|node| {
+                node.within_hierarchy_directed_record_count
+                    + node.within_hierarchy_undirected_record_count
+            })
+            .sum();
+        let screen_folded_records: usize = quotient
+            .nodes
+            .iter()
+            .map(|node| node.internal_record_count)
+            .sum();
+        assert_eq!(
+            internal_hierarchy_records + screen_folded_records + quotient_edge_records,
+            LINK_COUNT,
+            "source relationship records must be accounted for as hierarchy-internal, screen-folded, or visible edges"
+        );
         app.page = super::WorkspacePage::Chart;
         let render_context = egui::Context::default();
         let mut render_frame = eframe::Frame::_new_kittest();
@@ -75660,7 +75770,7 @@ mod tests {
             );
         }
         println!(
-            "COMMUNITY_HUB_SKEW_100K entities={ENTITY_COUNT} links={LINK_COUNT} unique_pairs={UNIQUE_PAIRS} duplicate_records={DUPLICATE_RECORD_COUNT} hubs={HUB_COUNT} hub_unique_neighbors={hub_neighbor_count} base_communities={} hierarchy_levels={} proxy_entities={} articulation_entities={} quotient_nodes={} quotient_edges={} quotient_edge_pairs={quotient_edge_pairs} quotient_edge_records={quotient_edge_records} quotient_entities={} cold_graph_frame_ms={:.3} warm_graph_frame_ms={:.3} elapsed_ms={} peak_rss_before_kib={:?} peak_rss_after_kib={:?}",
+            "COMMUNITY_HUB_SKEW_100K entities={ENTITY_COUNT} links={LINK_COUNT} unique_pairs={UNIQUE_PAIRS} duplicate_records={DUPLICATE_RECORD_COUNT} hubs={HUB_COUNT} hub_unique_neighbors={hub_neighbor_count} base_communities={} hierarchy_levels={} proxy_entities={} articulation_entities={} quotient_nodes={} quotient_edges={} quotient_edge_pairs={quotient_edge_pairs} quotient_edge_records={quotient_edge_records} hierarchy_internal_pairs={internal_hierarchy_pairs} screen_folded_pairs={screen_folded_pairs} hierarchy_internal_records={internal_hierarchy_records} screen_folded_records={screen_folded_records} quotient_entities={} cold_graph_frame_ms={:.3} warm_graph_frame_ms={:.3} elapsed_ms={} peak_rss_before_kib={:?} peak_rss_after_kib={:?}",
             analysis.groups.len(),
             analysis.hierarchy_levels.len(),
             analysis.proxies.len(),
