@@ -4,6 +4,19 @@
 **Baseline:** `108ba33ca0a8dddda1d597c01f78de9807b94950`
 **Scope:** Correct the opt-in 100k-entity / 1m-link quotient stress harness so its warm-frame edge checks use the current graph after it swaps to the 10k-community ring fixture.
 
+## Current branch debug recheck
+
+**Source:** `7db174bec630e40eeaaac858e52878fbdf1ce0b1` plus the test-only label correction recorded in this follow-up. The opt-in test initially failed because it still expected the old `DETECTED COMMUNITIES · … groups` text. Rendered UI evidence showed the current label is `10000 communities · 0 cross-community links`; the actual topology frame was present with 10,000 topology groups, 112 on-screen nodes, and 183 aggregate ties. The assertion now checks the current label and prints rendered labels if it regresses.
+
+| Command / check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | **PASS**, exit 0 |
+| `git diff --check` | **PASS**, exit 0 |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline dense_ -- --test-threads=1` | **PASS**, 47 passed, 0 failed, 4 ignored, 13.88 s |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` | **PASS**, 1 passed, 0 failed, 45.73 s |
+
+The current debug stress rendered 111/111 selected backbone edges and all 183 detail ties. Forced 10k-cycle screen folding reduced 10,000 groups to 3 nodes / 3 aggregate edges, accounting for all 100,000 distinct endpoint pairs and 50,005,000 records (99,970 pairs / 49,989,999 records folded; 30 pairs / 15,001 records visible). The maximum first-render preparation frame was 30.587 ms; the maximum warmed frame was 10.337 ms. These are debug CPU timings; the earlier optimized release measurements above remain the performance reference. Native GPU and Clinton-corpus review remain open.
+
 ## Finding and correction
 
 The prior stress test replaced the interaction list and cleared the topology overview cache, then sampled only a fixed 20 frames. The replacement graph is prepared asynchronously. The test could therefore inspect an empty cache while its diagnostic still printed the original graph's `GRAPH LOD` label; a permissive assertion passed through a nonzero displayed-interaction count. The zero endpoint match did not mean the renderer omitted all edges.
