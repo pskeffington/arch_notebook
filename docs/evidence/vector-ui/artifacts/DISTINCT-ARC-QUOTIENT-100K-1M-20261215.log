@@ -1,0 +1,6 @@
+
+running 1 test
+test tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 305 filtered out; finished in 2.58s
+

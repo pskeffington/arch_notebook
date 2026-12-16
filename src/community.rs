@@ -3,10 +3,11 @@
 //! Dependency-free deterministic modularity heuristics for chart exploration.
 //! The communication hierarchy uses directed modularity with separate
 //! in/out strengths, preserves distinct arc direction through quotient levels,
-//! and treats undirected links as reciprocal arcs. It is not Louvain or Leiden:
-//! it uses local moves, resolution `gamma = 1.0`, UUID-ordered traversal, and
-//! at most 50 sweeps. Each relationship record contributes one unit of weight
-//! to its directed arc; undirected records contribute to both directions.
+//! and treats undirected links as reciprocal arcs. Repeated records on the
+//! same ordered endpoint pair collapse to one structural arc. It is not
+//! Louvain or Leiden: it uses local moves, resolution `gamma = 1.0`,
+//! UUID-ordered traversal, and at most 50 sweeps. Record frequency remains
+//! available to activity summaries but does not change structural membership.
 //! Dates, confidence, and relationship type do not affect membership. The
 //! legacy simple-graph partition helper remains for undirected analyses.
 //! Disconnected fragments sharing a provisional label are split by weak
@@ -310,11 +311,9 @@ where
         if from == to {
             continue;
         }
-        let weight = arcs.entry((from, to)).or_default();
-        *weight = weight.saturating_add(1);
+        arcs.entry((from, to)).or_insert(1);
         if !directed {
-            let weight = arcs.entry((to, from)).or_default();
-            *weight = weight.saturating_add(1);
+            arcs.entry((to, from)).or_insert(1);
         }
     }
     let weighted_arcs: Vec<_> = arcs
@@ -766,6 +765,34 @@ mod tests {
             hierarchy,
             "arc insertion order does not perturb the result"
         );
+    }
+
+    #[test]
+    fn directed_hierarchy_uses_distinct_arcs_not_record_frequency() {
+        let nodes: Vec<_> = (1..=8).map(|index| (id(index), "entity")).collect();
+        let mut unique_arcs = Vec::new();
+        for module_start in [1, 5] {
+            for from in module_start..module_start + 4 {
+                for to in module_start..module_start + 4 {
+                    if from != to {
+                        unique_arcs.push((id(from), id(to), true));
+                    }
+                }
+            }
+        }
+        unique_arcs.push((id(4), id(5), true));
+        let baseline = detected_directed_community_hierarchy(
+            nodes.iter().map(|(entity, name)| (*entity, *name)),
+            unique_arcs.iter().copied(),
+        );
+        let mut duplicate_heavy = unique_arcs.clone();
+        duplicate_heavy.extend(std::iter::repeat_n((id(4), id(5), true), 100));
+        let repeated = detected_directed_community_hierarchy(
+            nodes.iter().map(|(entity, name)| (*entity, *name)),
+            duplicate_heavy,
+        );
+        assert_eq!(baseline, repeated);
+        assert_eq!(baseline[0].len(), 2, "the two dense modules stay distinct");
     }
 
     #[test]

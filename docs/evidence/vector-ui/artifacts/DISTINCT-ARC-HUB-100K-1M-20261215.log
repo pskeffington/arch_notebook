@@ -1,0 +1,7 @@
+
+running 1 test
+test tests::hub_skew_and_parallel_records_preserve_structural_topology_at_scale ... COMMUNITY_HUB_SKEW_100K entities=100000 links=1000000 unique_pairs=100000 duplicate_records=900000 hubs=100 hub_unique_neighbors=1001 base_communities=100 hierarchy_levels=1 proxy_entities=100 articulation_entities=100 quotient_nodes=100 quotient_edges=100 quotient_edge_pairs=100 quotient_edge_records=100 quotient_entities=100000 cold_graph_frame_ms=14.162 warm_graph_frame_ms=3.603 elapsed_ms=1353 peak_rss_before_kib=Some(644720) peak_rss_after_kib=Some(801600)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 305 filtered out; finished in 3.99s
+

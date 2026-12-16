@@ -1,5 +1,7 @@
 # Directed modularity in community and screen compression
 
+> **Historical semantics:** this report records the earlier record-weighted model. On 2026-12-15, structural community detection and screen compression changed to distinct ordered-arc weights while retaining record counts as activity totals. See [distinct-arc topology evidence](DISTINCT-ARC-TOPOLOGY-01-20261215.md) for the current model and validation.
+
 ## Follow-up: exact aggregate cross-edge gain (2026-12-13)
 
 Screen-cell contractions now store each live quotient pair's directional arc totals and update them through a neighbor index when components merge. Each candidate is scored with the sum of all arcs between its current roots and their current directed in/out volumes. Initially non-positive eligible ties are retained in the deterministic candidate sequence: after another merge, multiple source ties can become one positive-gain quotient edge. The regression `directed_screen_compression_uses_aggregated_cross_arcs_after_merge` demonstrates this with reciprocal A↔B weight 10 and A↔C, B↔C weights 3: A↔B merges first, after which the aggregated tie to C becomes positive and contracts.

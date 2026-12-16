@@ -1257,6 +1257,10 @@ struct CommunityInteraction {
     second_to_first_record_count: usize,
     undirected_record_count: usize,
     distinct_endpoint_pair_count: usize,
+    /// Unique directed arcs, including reciprocal arcs induced by undirected
+    /// records, oriented from `first_community` toward `second_community`.
+    distinct_first_to_second_arc_count: usize,
+    distinct_second_to_first_arc_count: usize,
     link_indices: Vec<usize>,
 }
 
@@ -1269,6 +1273,10 @@ struct HierarchyInteractionSummary {
     second_to_first_record_count: usize,
     undirected_record_count: usize,
     distinct_endpoint_pair_count: usize,
+    /// Unique ordered arcs in this hierarchy direction, with undirected
+    /// reciprocal arcs included and duplicate records collapsed.
+    distinct_first_to_second_arc_count: usize,
+    distinct_second_to_first_arc_count: usize,
     source_interaction_count: usize,
     /// Distinct-pair weight is below the mean incident tie weight at both ends.
     is_low_relative_strength: bool,
@@ -1328,6 +1336,10 @@ fn build_hierarchy_interactions(
             summary.second_to_first_record_count += second_to_first;
             summary.undirected_record_count += interaction.undirected_record_count;
             summary.distinct_endpoint_pair_count += interaction.distinct_endpoint_pair_count;
+            summary.distinct_first_to_second_arc_count +=
+                interaction.distinct_first_to_second_arc_count;
+            summary.distinct_second_to_first_arc_count +=
+                interaction.distinct_second_to_first_arc_count;
             summary.source_interaction_count += 1;
         }
 
@@ -22314,6 +22326,9 @@ fn detected_community_analysis_snapshot(
     // Every normalized endpoint pair belongs to exactly one community pair,
     // so one flat set avoids allocating a separate HashSet per interaction.
     let mut endpoint_pairs = HashSet::<(Uuid, Uuid)>::new();
+    // Structural modularity uses unique ordered arcs. Undirected records add
+    // both orientations; record frequency is retained separately below.
+    let mut distinct_arcs = HashSet::<(Uuid, Uuid)>::new();
     let mut neighbors_by_entity: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
     let mut communities_by_entity: HashMap<Uuid, HashSet<usize>> = HashMap::new();
     let mut directional_neighbor_arcs = Vec::<(usize, usize)>::with_capacity(links.len());
@@ -22381,6 +22396,32 @@ fn detected_community_analysis_snapshot(
         let endpoint_pair = if from < to { (from, to) } else { (to, from) };
         if endpoint_pairs.insert(endpoint_pair) {
             interaction.distinct_endpoint_pair_count += 1;
+        }
+        if directed {
+            if distinct_arcs.insert((from, to)) {
+                if from_community == first_community {
+                    interaction.distinct_first_to_second_arc_count += 1;
+                } else {
+                    interaction.distinct_second_to_first_arc_count += 1;
+                }
+            }
+        } else {
+            // Count each undirected pair once while representing it as one
+            // structural arc in each direction.
+            if distinct_arcs.insert((from, to)) {
+                if from_community == first_community {
+                    interaction.distinct_first_to_second_arc_count += 1;
+                } else {
+                    interaction.distinct_second_to_first_arc_count += 1;
+                }
+            }
+            if distinct_arcs.insert((to, from)) {
+                if from_community == first_community {
+                    interaction.distinct_second_to_first_arc_count += 1;
+                } else {
+                    interaction.distinct_first_to_second_arc_count += 1;
+                }
+            }
         }
     }
 
@@ -22612,29 +22653,30 @@ fn detected_community_analysis_snapshot(
             }
             let mut out_volumes = vec![0_usize; level_groups.len()];
             let mut in_volumes = vec![0_usize; level_groups.len()];
-            for &(from, to, directed) in links {
-                if from == to {
-                    continue;
-                }
-                let (Some(&from_base), Some(&to_base)) =
-                    (community_by_entity.get(&from), community_by_entity.get(&to))
-                else {
+            for (from_index, neighbors) in directed_neighbors.iter().enumerate() {
+                let Some(&from) = ordered_entity_ids.get(from_index) else {
                     continue;
                 };
-                let (Some(&from_vertex), Some(&to_vertex)) = (
-                    base_to_hierarchy.get(from_base),
-                    base_to_hierarchy.get(to_base),
-                ) else {
-                    continue;
-                };
-                if from_vertex != to_vertex {
-                    continue;
-                }
-                out_volumes[from_vertex] = out_volumes[from_vertex].saturating_add(1);
-                in_volumes[to_vertex] = in_volumes[to_vertex].saturating_add(1);
-                if !directed {
-                    out_volumes[to_vertex] = out_volumes[to_vertex].saturating_add(1);
-                    in_volumes[from_vertex] = in_volumes[from_vertex].saturating_add(1);
+                for &to_index in neighbors {
+                    let Some(&to) = ordered_entity_ids.get(to_index) else {
+                        continue;
+                    };
+                    let (Some(&from_base), Some(&to_base)) =
+                        (community_by_entity.get(&from), community_by_entity.get(&to))
+                    else {
+                        continue;
+                    };
+                    let (Some(&from_vertex), Some(&to_vertex)) = (
+                        base_to_hierarchy.get(from_base),
+                        base_to_hierarchy.get(to_base),
+                    ) else {
+                        continue;
+                    };
+                    if from_vertex != to_vertex {
+                        continue;
+                    }
+                    out_volumes[from_vertex] = out_volumes[from_vertex].saturating_add(1);
+                    in_volumes[to_vertex] = in_volumes[to_vertex].saturating_add(1);
                 }
             }
             (out_volumes, in_volumes)
@@ -23070,7 +23112,7 @@ fn network_analysis_method_card_text(
          Endpoint pairs: {} unique unordered pairs with both endpoints present (direction ignored; self-pairs included); {} additional complete-endpoint records on repeated pairs; {} records have at least one endpoint missing from the chart.\n\
          Dates: {} recognized by the chart timeline parser; {} blank; {} not recognized.\n\
          Components and articulation points: direction, relationship type, date, and confidence are ignored; self-links and records with missing endpoints are ignored; parallel records collapse to one neighboring entity for topology. Component analysis includes singleton entities, though the sidebar lists only groups with more than one entity.\n\
-         Detected communities: deterministic directed greedy modularity local moves at resolution 1 with at most 50 sweeps and UUID-ordered traversal; each relationship record adds one unit to its directed arc, while undirected records add reciprocal arcs; direction and repeated-record volume affect grouping; relationship type, date, and confidence are ignored; self-links and missing endpoints are ignored; isolates remain singleton. This is an exploratory structural partition, not verified real-world group membership.\n\
+         Detected communities: deterministic directed greedy modularity local moves at resolution 1 with at most 50 sweeps and UUID-ordered traversal; each distinct ordered endpoint pair contributes one structural arc, while undirected pairs contribute reciprocal arcs; repeated records do not change grouping and remain available as activity volume; relationship type, date, and confidence are ignored; self-links and missing endpoints are ignored; isolates remain singleton. This is an exploratory structural partition, not verified real-world group membership.\n\
          Geodesic layers: direction, relationship type, date, and confidence are ignored; each traversable neighboring pair is one unweighted hop; self-links, missing endpoints, and parallel records do not add distance.\n\
          Shortest path: direction is {}; date order is {}; active timeline range is {}; relationship type and confidence are ignored; every eligible relationship record with both endpoints present costs one hop; records with a missing endpoint are ignored. When date order or a timeline range is applied, records without a timeline-recognized date are excluded.",
         card.entity_count,
@@ -23319,7 +23361,7 @@ fn analysis_packet_community_summary(
         .collect();
 
     let mut output = String::from(
-        "Detected structural communities are exploratory partitions, not asserted real-world groups or affiliations. This summary uses all persisted entities and relationships in the exported chart; unsaved search, selection, and timeline filters are not applied. The directed weighted partition treats each relationship record as one arc unit, represents undirected records with reciprocal arcs, excludes self-links and missing endpoints, and keeps isolates as singleton communities. Relationship type, date, and confidence do not affect grouping. The dependency-free greedy directed modularity local-move heuristic uses resolution γ = 1.0, UUID-ordered traversal, at most 50 sweeps, and splits disconnected fragments by weak connectivity. Charts with missing relationship endpoints are refused by packet export.\n\n### Community membership\n\n",
+        "Detected structural communities are exploratory partitions, not asserted real-world groups or affiliations. This summary uses all persisted entities and relationships in the exported chart; unsaved search, selection, and timeline filters are not applied. The directed partition gives each distinct ordered endpoint pair one arc, represents undirected pairs with reciprocal arcs, excludes self-links and missing endpoints, and keeps isolates as singleton communities. Repeated records remain activity counts but do not increase structural arc weight. Relationship type, date, and confidence do not affect grouping. The dependency-free greedy directed modularity local-move heuristic uses resolution γ = 1.0, UUID-ordered traversal, at most 50 sweeps, and splits disconnected fragments by weak connectivity. Charts with missing relationship endpoints are refused by packet export.\n\n### Community membership\n\n",
     );
     if analysis.groups.is_empty() {
         output.push_str("No entities are present in the exported chart.\n");
@@ -38554,7 +38596,7 @@ impl eframe::App for App {
                                     });
                             }
                             ui.label(egui::RichText::new(
-                                "Method: deterministic directed greedy modularity local moves · resolution 1 · maximum 50 sweeps · UUID-ordered traversal. Directed records contribute one arc; undirected records contribute reciprocal arcs; repeated records increase weight. Dates, relationship type, and confidence are ignored; self-links and missing endpoints are excluded. Results are exploratory structure, not verified social groups.",
+                                "Method: deterministic directed greedy modularity local moves · resolution 1 · maximum 50 sweeps · UUID-ordered traversal. Each distinct directed endpoint pair contributes one arc; undirected pairs contribute reciprocal arcs. Repeated records remain in activity totals but do not change structural weight. Dates, relationship type, and confidence are ignored; self-links and missing endpoints are excluded. Results are exploratory structure, not verified social groups.",
                             ).small().color(muted));
                             });
                         }
@@ -42585,7 +42627,7 @@ fn quotient_screen_component_roots(
     parent
 }
 
-/// Contract screen-cell quotient vertices using directed, record-weighted
+/// Contract screen-cell quotient vertices using distinct-arc directed
 /// modularity. Bridge and low-strength edges stay incompatible; candidates are
 /// rechecked against current merged in/out strengths and accepted only when
 /// conductance does not worsen for either component. The cross weight is
@@ -43396,12 +43438,8 @@ fn dense_community_graph_overview_with_focus_render_data(
         for (summary_index, summary) in summaries.iter().enumerate() {
             let first = summary.first_community;
             let second = summary.second_community;
-            let mut forward = summary
-                .first_to_second_record_count
-                .saturating_add(summary.undirected_record_count);
-            let mut reverse = summary
-                .second_to_first_record_count
-                .saturating_add(summary.undirected_record_count);
+            let mut forward = summary.distinct_first_to_second_arc_count;
+            let mut reverse = summary.distinct_second_to_first_arc_count;
             if forward.saturating_add(reverse) == 0 {
                 // Test and legacy snapshots may only include pair counts.
                 forward = summary.distinct_endpoint_pair_count;
@@ -43483,22 +43521,14 @@ fn dense_community_graph_overview_with_focus_render_data(
             let (pair, forward, reverse) = if first < second {
                 (
                     (*first, *second),
-                    interaction
-                        .first_to_second_record_count
-                        .saturating_add(interaction.undirected_record_count),
-                    interaction
-                        .second_to_first_record_count
-                        .saturating_add(interaction.undirected_record_count),
+                    interaction.distinct_first_to_second_arc_count,
+                    interaction.distinct_second_to_first_arc_count,
                 )
             } else {
                 (
                     (*second, *first),
-                    interaction
-                        .second_to_first_record_count
-                        .saturating_add(interaction.undirected_record_count),
-                    interaction
-                        .first_to_second_record_count
-                        .saturating_add(interaction.undirected_record_count),
+                    interaction.distinct_second_to_first_arc_count,
+                    interaction.distinct_first_to_second_arc_count,
                 )
             };
             let weights = aggregate.entry(pair).or_default();
@@ -43872,6 +43902,8 @@ fn dense_community_graph_overview_with_focus_render_data(
                 second_to_first_record_count: second_to_first,
                 undirected_record_count: interaction.undirected_record_count,
                 distinct_endpoint_pair_count: interaction.distinct_endpoint_pair_count,
+                distinct_first_to_second_arc_count: interaction.distinct_first_to_second_arc_count,
+                distinct_second_to_first_arc_count: interaction.distinct_second_to_first_arc_count,
                 source_interaction_count: 1,
                 is_low_relative_strength,
             };
@@ -61024,23 +61056,34 @@ mod tests {
         const CLUSTER_SIZE: usize = 350;
 
         let mut edges = Vec::with_capacity(RECORD_COUNT);
+        let mut distinct_pairs = HashSet::with_capacity(RECORD_COUNT);
         for cluster in 0..CLUSTER_COUNT {
             let base = cluster * CLUSTER_SIZE;
             for local in 0..CLUSTER_SIZE {
                 let next = (local + 1) % CLUSTER_SIZE;
-                edges.push((base + local, base + next, 1, 1, false));
+                let first = base + local;
+                let second = base + next;
+                distinct_pairs.insert((first.min(second), first.max(second)));
+                edges.push((first, second, 1, 1, false));
             }
         }
-        // Add deterministic within-cluster parallel contacts to create a
-        // dense, record-weighted graph with realistic uneven local volume.
+        // Add deterministic distinct within-cluster pairs to create a dense
+        // quotient graph with realistic uneven contact volume.
+        let mut candidate = 0;
         while edges.len() < RECORD_COUNT - (CLUSTER_COUNT - 1) {
-            let contact = edges.len() - CLUSTER_COUNT * CLUSTER_SIZE;
+            let contact = candidate;
+            candidate += 1;
             let cluster = contact % CLUSTER_COUNT;
             let base = cluster * CLUSTER_SIZE;
             let first = (contact * 37 + 3) % CLUSTER_SIZE;
             let separation = 2 + (contact * 17) % (CLUSTER_SIZE - 2);
             let second = (first + separation) % CLUSTER_SIZE;
-            edges.push((base + first, base + second, 1, 1, false));
+            let first = base + first;
+            let second = base + second;
+            let pair = (first.min(second), first.max(second));
+            if distinct_pairs.insert(pair) {
+                edges.push((first, second, 1, 1, false));
+            }
         }
         // Chain the clusters through their protected proxy vertices. Each
         // cross-cluster tie is a quotient bridge and must remain visible.
@@ -68223,6 +68266,8 @@ mod tests {
             second_to_first_record_count: 1,
             undirected_record_count: 1,
             distinct_endpoint_pair_count: 3,
+            distinct_first_to_second_arc_count: 1,
+            distinct_second_to_first_arc_count: 1,
             link_indices: vec![0, 1, 2],
         };
         let interactions = vec![interaction];
@@ -71166,6 +71211,8 @@ mod tests {
                     first_to_second_record_count: 2,
                     second_to_first_record_count: 1,
                     distinct_endpoint_pair_count: 3,
+                    distinct_first_to_second_arc_count: 2,
+                    distinct_second_to_first_arc_count: 1,
                     ..Default::default()
                 },
                 super::CommunityInteraction {
@@ -71175,6 +71222,8 @@ mod tests {
                     first_to_second_record_count: 1,
                     second_to_first_record_count: 3,
                     distinct_endpoint_pair_count: 4,
+                    distinct_first_to_second_arc_count: 1,
+                    distinct_second_to_first_arc_count: 3,
                     ..Default::default()
                 },
                 super::CommunityInteraction {
@@ -71184,6 +71233,8 @@ mod tests {
                     first_to_second_record_count: 3,
                     undirected_record_count: 2,
                     distinct_endpoint_pair_count: 5,
+                    distinct_first_to_second_arc_count: 5,
+                    distinct_second_to_first_arc_count: 5,
                     ..Default::default()
                 },
             ],
@@ -75992,7 +76043,7 @@ mod tests {
     }
 
     #[test]
-    fn community_partition_and_quotient_layout_respond_to_record_volume() {
+    fn community_partition_and_quotient_layout_ignore_duplicate_record_volume() {
         let mut case = super::demo_case();
         case.entities = (0..12)
             .map(|index| layout_entity(&format!("Quotient member {index}"), "PERSON", false))
@@ -76027,8 +76078,8 @@ mod tests {
         assert_eq!(baseline.interactions.len(), 2);
         let baseline_positions = super::community_quotient_layout(&baseline);
 
-        // Repeating a bridge adds interaction strength without adding a new
-        // endpoint pair. Weighted modularity should reconsider the grouping.
+        // Repeating a bridge adds activity volume without adding structural
+        // directed arcs. It must not change community membership or layout.
         let repeated_pair = case
             .links
             .iter()
@@ -76041,12 +76092,16 @@ mod tests {
             case.links.push(duplicate);
         }
         let repeated = super::detected_community_analysis(&case);
-        assert_ne!(repeated.groups, baseline.groups);
+        assert_eq!(repeated.groups, baseline.groups);
+        assert!(
+            repeated.cross_community_record_count > baseline.cross_community_record_count,
+            "the activity layer still counts repeated records"
+        );
         assert_eq!(
             repeated_positions_for_pairs(&repeated).len(),
             repeated.groups.len()
         );
-        assert_ne!(repeated_positions_for_pairs(&repeated), baseline_positions);
+        assert_eq!(repeated_positions_for_pairs(&repeated), baseline_positions);
     }
 
     fn repeated_positions_for_pairs(analysis: &super::CommunityAnalysis) -> Vec<(u16, u16)> {
@@ -76272,7 +76327,7 @@ mod tests {
             repeated_records_case.links.push(repeated_link.clone());
         }
         let repeated_records_analysis = super::detected_community_analysis(&repeated_records_case);
-        assert_ne!(repeated_records_analysis.groups, analysis.groups);
+        assert_eq!(repeated_records_analysis.groups, analysis.groups);
         let repeated_proxy = repeated_records_analysis
             .proxies
             .iter()
