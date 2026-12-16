@@ -42134,6 +42134,16 @@ const DENSE_COMMUNITY_TWO_EDGE_CUT_COLOR: egui::Color32 = egui::Color32::from_rg
 const DENSE_COMMUNITY_ARTICULATION_COLOR: egui::Color32 = egui::Color32::from_rgb(106, 218, 188);
 const DENSE_COMMUNITY_LOW_STRENGTH_COLOR: egui::Color32 = egui::Color32::from_rgb(231, 130, 169);
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ProxyAnchorContactSummary {
+    distinct_neighbor_entities: usize,
+    distinct_out_neighbor_entities: usize,
+    distinct_in_neighbor_entities: usize,
+    distinct_community_contacts: usize,
+    distinct_out_community_contacts: usize,
+    distinct_in_community_contacts: usize,
+}
+
 #[derive(Debug, Default)]
 struct DenseCommunityGraphNode {
     communities: Vec<usize>,
@@ -42157,6 +42167,8 @@ struct DenseCommunityGraphNode {
     proxy_anchor_entity_id: Option<Uuid>,
     /// Directed and undirected betweenness for the visible proxy anchor.
     proxy_anchor_betweenness_nano: Option<(u32, u32)>,
+    /// Distinct entity and community contacts for the visible proxy anchor.
+    proxy_anchor_contacts: Option<ProxyAnchorContactSummary>,
     articulation_count: usize,
     quotient_articulation_count: usize,
     /// Minimum and maximum k-core values among represented hierarchy vertices.
@@ -43778,6 +43790,17 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         ),
         (None, None) => String::new(),
     };
+    let proxy_anchor_contacts = node.proxy_anchor_contacts.map_or_else(String::new, |contacts| {
+        format!(
+            " · proxy distinct contacts: {} entities ({} out / {} in) across {} communities ({} out / {} in)",
+            contacts.distinct_neighbor_entities,
+            contacts.distinct_out_neighbor_entities,
+            contacts.distinct_in_neighbor_entities,
+            contacts.distinct_community_contacts,
+            contacts.distinct_out_community_contacts,
+            contacts.distinct_in_community_contacts,
+        )
+    });
     let compression_summary = if node.quotient_vertex_count > 1 {
         format!(
             "compression: {} connected quotient vertices represented; {}; internal screen ties={} distinct endpoint pairs / {} records ({} members of detected 2-edge cut pairs); hierarchy-internal ties={} endpoint pairs / {} records; merge rule=prefer same SCC, positive directed modularity gain, non-worsening conductance, and retained bridges, weak ties, and uniquely paired 2-edge separators",
@@ -43800,7 +43823,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         )
     };
     format!(
-        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · boundary activity: {} directed records in / {} out / {} undirected · {} proxy entities{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} · {} · {} screen-folded interaction groups / {} distinct endpoint pairs / {} records ({} directed, {} undirected) · {} hierarchy-internal interaction groups / {} distinct endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · boundary activity: {} directed records in / {} out / {} undirected · {} proxy entities{}{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} · {} · {} screen-folded interaction groups / {} distinct endpoint pairs / {} records ({} directed, {} undirected) · {} hierarchy-internal interaction groups / {} distinct endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
         node.communities.len(),
         node.entity_count,
         node.distinct_neighbor_node_count,
@@ -43809,6 +43832,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         node.external_undirected_record_count,
         node.proxy_count,
         proxy_anchor,
+        proxy_anchor_contacts,
         node.articulation_count,
         node.quotient_articulation_count,
         core_summary,
@@ -44533,6 +44557,14 @@ fn dense_community_graph_overview_with_focus_render_data(
                     node.proxy_anchor_entity_id = Some(proxy.entity_id);
                     node.proxy_anchor_betweenness_nano =
                         Some((proxy.directed_betweenness_nano, proxy.betweenness_nano));
+                    node.proxy_anchor_contacts = Some(ProxyAnchorContactSummary {
+                        distinct_neighbor_entities: proxy.distinct_neighbor_entities,
+                        distinct_out_neighbor_entities: proxy.distinct_out_neighbor_entities,
+                        distinct_in_neighbor_entities: proxy.distinct_in_neighbor_entities,
+                        distinct_community_contacts: proxy.distinct_community_contacts,
+                        distinct_out_community_contacts: proxy.distinct_out_community_contacts,
+                        distinct_in_community_contacts: proxy.distinct_in_community_contacts,
+                    });
                 }
             }
             hierarchy_vertex_to_node[hierarchy_community] = Some(node_id);
@@ -69757,6 +69789,12 @@ mod tests {
             hierarchy_proxy_representative_ranks: vec![vec![Some(0), None], vec![Some(0)]],
             proxies: vec![super::CommunityProxy {
                 entity_id: proxy_anchor_id,
+                distinct_neighbor_entities: 7,
+                distinct_community_contacts: 2,
+                distinct_out_neighbor_entities: 5,
+                distinct_in_neighbor_entities: 4,
+                distinct_out_community_contacts: 2,
+                distinct_in_community_contacts: 1,
                 betweenness_nano: 1_000_000_000,
                 ..Default::default()
             }],
@@ -69863,6 +69901,12 @@ mod tests {
         assert!(
             hovered_proxy_text.iter().any(|text| text.contains("B↔")),
             "proxy anchor hover exposes undirected centrality: {hovered_proxy_text:?}"
+        );
+        assert!(
+            hovered_proxy_text.iter().any(|text| {
+                text.contains("proxy distinct contacts: 7 entities (5 out / 4 in) across 2 communities (2 out / 1 in)")
+            }),
+            "proxy anchor hover exposes unique in/out entity and community contacts: {hovered_proxy_text:?}"
         );
         fn has_articulation_ring(shape: &egui::Shape) -> bool {
             match shape {
@@ -79237,6 +79281,14 @@ mod tests {
         let mut node = super::DenseCommunityGraphNode {
             proxy_count: 7,
             proxy_anchor_betweenness_nano: Some((500_000_000, 750_000_000)),
+            proxy_anchor_contacts: Some(super::ProxyAnchorContactSummary {
+                distinct_neighbor_entities: 7,
+                distinct_out_neighbor_entities: 5,
+                distinct_in_neighbor_entities: 4,
+                distinct_community_contacts: 2,
+                distinct_out_community_contacts: 2,
+                distinct_in_community_contacts: 1,
+            }),
             ..Default::default()
         };
         let aggregated_stroke = super::dense_community_graph_proxy_ring_stroke(&node)
@@ -79256,6 +79308,13 @@ mod tests {
                 Some("Synthetic key broker"),
             )
             .contains("top-ranked proxy anchor Synthetic key broker · B→ 0.5000 / B↔ 0.7500")
+        );
+        assert!(
+            super::dense_community_graph_node_hover_text_with_proxy_anchor(
+                &node,
+                Some("Synthetic key broker"),
+            )
+            .contains("proxy distinct contacts: 7 entities (5 out / 4 in) across 2 communities (2 out / 1 in)")
         );
         assert!(super::dense_community_graph_node_hover_text(&node).contains("7 proxy entities"));
     }
