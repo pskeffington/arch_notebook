@@ -1298,9 +1298,15 @@ enum TwoEdgeCutScanStatus {
     #[default]
     NotComputed,
     Complete,
-    SkippedVertexLimit,
-    SkippedEdgeLimit,
-    SkippedCandidateLimit,
+    PartialVertexLimit,
+    PartialEdgeLimit,
+    PartialCandidateLimit,
+}
+
+#[derive(Debug, Default)]
+struct QuotientTwoEdgeCutScan {
+    cut_edges: HashSet<(usize, usize)>,
+    status: TwoEdgeCutScanStatus,
 }
 
 fn build_hierarchy_interactions(
@@ -1398,13 +1404,12 @@ fn build_hierarchy_interactions(
             .filter(|summary| summary.is_low_relative_strength)
             .map(|summary| (summary.first_community, summary.second_community))
             .collect();
-        let scan_status =
-            quotient_graph_two_edge_cut_scan_status(&neighbors, weak_candidates.len());
-        let two_edge_cut_edges = quotient_graph_two_edge_cut_edges(&neighbors, &weak_candidates);
+        let two_edge_cut_scan = quotient_graph_two_edge_cut_edges(&neighbors, &weak_candidates);
         for summary in &mut level_summaries {
-            summary.is_two_edge_cut =
-                two_edge_cut_edges.contains(&(summary.first_community, summary.second_community));
-            summary.two_edge_cut_scan_status = scan_status;
+            summary.is_two_edge_cut = two_edge_cut_scan
+                .cut_edges
+                .contains(&(summary.first_community, summary.second_community));
+            summary.two_edge_cut_scan_status = two_edge_cut_scan.status;
         }
         for adjacent in &mut neighbors {
             adjacent.sort_unstable();
@@ -23119,38 +23124,49 @@ fn quotient_graph_bridges(neighbors: &[Vec<usize>]) -> HashSet<(usize, usize)> {
 }
 
 /// Detect two-edge-cut members by removing each low-strength candidate edge
-/// in turn and recomputing bridges. Any newly bridged edge is its exact cut
-/// partner. The bounded O(C·(V+E)) scan avoids expensive candidate-pair work
-/// on large quotients; bridge and low-strength checks remain active there.
+/// in turn and recomputing bridges inside its bridge-connected block. Any
+/// newly bridged edge is its exact cut partner. Per-block bounds limit the
+/// O(C·(V+E)) work while allowing many small silos to be scanned independently.
 const QUOTIENT_TWO_EDGE_CUT_MAX_NODES: usize = 2_048;
 const QUOTIENT_TWO_EDGE_CUT_MAX_EDGES: usize = 10_000;
 const QUOTIENT_TWO_EDGE_CUT_MAX_CANDIDATES: usize = 512;
 
-fn quotient_graph_two_edge_cut_scan_status(
-    neighbors: &[Vec<usize>],
-    candidate_count: usize,
-) -> TwoEdgeCutScanStatus {
-    let edge_count = neighbors.iter().map(Vec::len).sum::<usize>() / 2;
-    if neighbors.len() > QUOTIENT_TWO_EDGE_CUT_MAX_NODES {
-        TwoEdgeCutScanStatus::SkippedVertexLimit
-    } else if edge_count > QUOTIENT_TWO_EDGE_CUT_MAX_EDGES {
-        TwoEdgeCutScanStatus::SkippedEdgeLimit
-    } else if candidate_count > QUOTIENT_TWO_EDGE_CUT_MAX_CANDIDATES {
-        TwoEdgeCutScanStatus::SkippedCandidateLimit
-    } else {
-        TwoEdgeCutScanStatus::Complete
-    }
-}
-
 fn quotient_graph_two_edge_cut_edges(
     neighbors: &[Vec<usize>],
     candidate_edges: &[(usize, usize)],
-) -> HashSet<(usize, usize)> {
-    if quotient_graph_two_edge_cut_scan_status(neighbors, candidate_edges.len())
-        != TwoEdgeCutScanStatus::Complete
-    {
-        return HashSet::new();
+) -> QuotientTwoEdgeCutScan {
+    let mut scan = QuotientTwoEdgeCutScan {
+        status: TwoEdgeCutScanStatus::Complete,
+        ..Default::default()
+    };
+    let original_bridges = quotient_graph_bridges(neighbors);
+    let mut component_by_vertex = vec![usize::MAX; neighbors.len()];
+    let mut components = Vec::<Vec<usize>>::new();
+    for root in 0..neighbors.len() {
+        if component_by_vertex[root] != usize::MAX {
+            continue;
+        }
+        let component_id = components.len();
+        let mut vertices = Vec::new();
+        let mut stack = vec![root];
+        component_by_vertex[root] = component_id;
+        while let Some(vertex) = stack.pop() {
+            vertices.push(vertex);
+            for &neighbor in &neighbors[vertex] {
+                if neighbor >= neighbors.len() || neighbor == vertex {
+                    continue;
+                }
+                let edge = (vertex.min(neighbor), vertex.max(neighbor));
+                if original_bridges.contains(&edge) || component_by_vertex[neighbor] != usize::MAX {
+                    continue;
+                }
+                component_by_vertex[neighbor] = component_id;
+                stack.push(neighbor);
+            }
+        }
+        components.push(vertices);
     }
+
     let mut candidates: Vec<_> = candidate_edges
         .iter()
         .filter_map(|&(first, second)| {
@@ -23158,15 +23174,92 @@ fn quotient_graph_two_edge_cut_edges(
                 && second < neighbors.len()
                 && first != second
                 && neighbors[first].contains(&second)
-                && neighbors[second].contains(&first))
+                && neighbors[second].contains(&first)
+                && !original_bridges.contains(&(first.min(second), first.max(second))))
             .then_some((first.min(second), first.max(second)))
         })
         .collect();
     candidates.sort_unstable();
     candidates.dedup();
+
+    let mut candidates_by_component = vec![Vec::new(); components.len()];
+    for candidate in candidates {
+        let component_id = component_by_vertex[candidate.0];
+        if component_id == component_by_vertex[candidate.1] {
+            candidates_by_component[component_id].push(candidate);
+        }
+    }
+
+    let mut local_index_by_global = vec![usize::MAX; neighbors.len()];
+    for (component_id, vertices) in components.iter().enumerate() {
+        if candidates_by_component[component_id].is_empty() {
+            continue;
+        }
+        for (local_index, &global_index) in vertices.iter().enumerate() {
+            local_index_by_global[global_index] = local_index;
+        }
+        let mut local_neighbors = vec![Vec::new(); vertices.len()];
+        for (local_index, &global_index) in vertices.iter().enumerate() {
+            for &global_neighbor in &neighbors[global_index] {
+                if global_neighbor >= neighbors.len() || global_neighbor == global_index {
+                    continue;
+                }
+                let edge = (
+                    global_index.min(global_neighbor),
+                    global_index.max(global_neighbor),
+                );
+                if !original_bridges.contains(&edge)
+                    && component_by_vertex[global_neighbor] == component_id
+                {
+                    local_neighbors[local_index].push(local_index_by_global[global_neighbor]);
+                }
+            }
+        }
+        let local_edges = local_neighbors.iter().map(Vec::len).sum::<usize>() / 2;
+        let local_candidates: Vec<_> = candidates_by_component[component_id]
+            .iter()
+            .map(|&(first, second)| (local_index_by_global[first], local_index_by_global[second]))
+            .collect();
+        let skip_status = if vertices.len() > QUOTIENT_TWO_EDGE_CUT_MAX_NODES {
+            Some(TwoEdgeCutScanStatus::PartialVertexLimit)
+        } else if local_edges > QUOTIENT_TWO_EDGE_CUT_MAX_EDGES {
+            Some(TwoEdgeCutScanStatus::PartialEdgeLimit)
+        } else if local_candidates.len() > QUOTIENT_TWO_EDGE_CUT_MAX_CANDIDATES {
+            Some(TwoEdgeCutScanStatus::PartialCandidateLimit)
+        } else {
+            None
+        };
+        if let Some(skip_status) = skip_status {
+            if scan.status == TwoEdgeCutScanStatus::Complete {
+                scan.status = skip_status;
+            }
+        } else {
+            for (first, second) in
+                quotient_two_edge_cut_edges_in_component(&local_neighbors, &local_candidates)
+            {
+                let global_first = vertices[first];
+                let global_second = vertices[second];
+                scan.cut_edges.insert((
+                    global_first.min(global_second),
+                    global_first.max(global_second),
+                ));
+            }
+        }
+        for &global_index in vertices {
+            local_index_by_global[global_index] = usize::MAX;
+        }
+    }
+    scan
+}
+
+fn quotient_two_edge_cut_edges_in_component(
+    neighbors: &[Vec<usize>],
+    candidate_edges: &[(usize, usize)],
+) -> HashSet<(usize, usize)> {
     let original_bridges = quotient_graph_bridges(neighbors);
     let mut cut_edges = HashSet::new();
-    for candidate in candidates {
+    for &(first, second) in candidate_edges {
+        let candidate = (first.min(second), first.max(second));
         if original_bridges.contains(&candidate) {
             continue;
         }
@@ -42086,14 +42179,14 @@ fn dense_community_graph_edge_hover_text(
         Some(TwoEdgeCutScanStatus::Complete) => {
             " The bounded 2-edge scan completed for this quotient level; it tests pairs containing at least one low-strength candidate, so an unmarked edge is not certified as outside every cut pair."
         }
-        Some(TwoEdgeCutScanStatus::SkippedVertexLimit) => {
-            " The 2-edge scan was skipped because this quotient level exceeds 2,048 vertices; violet pair markings are incomplete."
+        Some(TwoEdgeCutScanStatus::PartialVertexLimit) => {
+            " The 2-edge scan skipped at least one edge-connected block larger than 2,048 vertices; violet pair markings are incomplete."
         }
-        Some(TwoEdgeCutScanStatus::SkippedEdgeLimit) => {
-            " The 2-edge scan was skipped because this quotient level exceeds 10,000 edges; violet pair markings are incomplete."
+        Some(TwoEdgeCutScanStatus::PartialEdgeLimit) => {
+            " The 2-edge scan skipped at least one edge-connected block larger than 10,000 edges; violet pair markings are incomplete."
         }
-        Some(TwoEdgeCutScanStatus::SkippedCandidateLimit) => {
-            " The 2-edge scan was skipped because this quotient level has more than 512 low-strength candidates; violet pair markings are incomplete."
+        Some(TwoEdgeCutScanStatus::PartialCandidateLimit) => {
+            " The 2-edge scan skipped at least one edge-connected block with more than 512 low-strength candidates; violet pair markings are incomplete."
         }
         Some(TwoEdgeCutScanStatus::NotComputed) | None => {
             " The 2-edge scan status is unavailable for this edge summary."
@@ -42684,11 +42777,9 @@ fn dense_topology_focus_render_data(
                 (first != usize::MAX && second != usize::MAX).then_some((first, second))
             })
             .collect();
-        let focus_cut_edges =
+        let focus_two_edge_cut_scan =
             quotient_graph_two_edge_cut_edges(&focused_neighbors, &focus_cut_candidates);
-        focus_hierarchy_two_edge_cut_scan_status_by_level.push(
-            quotient_graph_two_edge_cut_scan_status(&focused_neighbors, focus_cut_candidates.len()),
-        );
+        focus_hierarchy_two_edge_cut_scan_status_by_level.push(focus_two_edge_cut_scan.status);
         let focus_cut_flags = analysis
             .hierarchy_interactions
             .get(level)
@@ -42704,7 +42795,9 @@ fn dense_topology_focus_render_data(
                         };
                         first != usize::MAX
                             && second != usize::MAX
-                            && focus_cut_edges.contains(&(first.min(second), first.max(second)))
+                            && focus_two_edge_cut_scan
+                                .cut_edges
+                                .contains(&(first.min(second), first.max(second)))
                     })
                     .collect()
             })
@@ -73635,27 +73728,44 @@ mod tests {
 
         assert!(super::quotient_graph_bridges(&neighbors).is_empty());
         assert_eq!(
-            super::quotient_graph_two_edge_cut_edges(&neighbors, &[(1, 4)]),
+            super::quotient_graph_two_edge_cut_edges(&neighbors, &[(1, 4)]).cut_edges,
             HashSet::from([(1, 4), (2, 5)])
         );
         assert_eq!(
-            super::quotient_graph_two_edge_cut_scan_status(&neighbors, 1),
+            super::quotient_graph_two_edge_cut_edges(&neighbors, &[(1, 4)]).status,
             super::TwoEdgeCutScanStatus::Complete
         );
-        assert!(super::quotient_graph_two_edge_cut_edges(&neighbors, &[]).is_empty());
-        let too_many_candidates: Vec<_> = (0..513).map(|_| (1, 4)).collect();
         assert!(
-            super::quotient_graph_two_edge_cut_edges(&neighbors, &too_many_candidates).is_empty()
+            super::quotient_graph_two_edge_cut_edges(&neighbors, &[])
+                .cut_edges
+                .is_empty()
         );
+        let mut candidate_graph = vec![Vec::new(); 40];
+        let mut candidate_edges = Vec::new();
+        'candidates: for first in 0..candidate_graph.len() {
+            for second in first + 1..candidate_graph.len() {
+                candidate_graph[first].push(second);
+                candidate_graph[second].push(first);
+                candidate_edges.push((first, second));
+                if candidate_edges.len() == 513 {
+                    break 'candidates;
+                }
+            }
+        }
         assert_eq!(
-            super::quotient_graph_two_edge_cut_scan_status(&neighbors, too_many_candidates.len()),
-            super::TwoEdgeCutScanStatus::SkippedCandidateLimit
+            super::quotient_graph_two_edge_cut_edges(&candidate_graph, &candidate_edges).status,
+            super::TwoEdgeCutScanStatus::PartialCandidateLimit
         );
 
-        let too_many_vertices = vec![Vec::new(); 2_049];
+        let mut too_many_vertices = vec![Vec::new(); 2_049];
+        for vertex in 0..too_many_vertices.len() {
+            let next = (vertex + 1) % too_many_vertices.len();
+            too_many_vertices[vertex].push(next);
+            too_many_vertices[next].push(vertex);
+        }
         assert_eq!(
-            super::quotient_graph_two_edge_cut_scan_status(&too_many_vertices, 0),
-            super::TwoEdgeCutScanStatus::SkippedVertexLimit
+            super::quotient_graph_two_edge_cut_edges(&too_many_vertices, &[(0, 1)]).status,
+            super::TwoEdgeCutScanStatus::PartialVertexLimit
         );
         let mut too_many_edges = vec![Vec::new(); 143];
         for first in 0..too_many_edges.len() {
@@ -73665,17 +73775,17 @@ mod tests {
             }
         }
         assert_eq!(
-            super::quotient_graph_two_edge_cut_scan_status(&too_many_edges, 0),
-            super::TwoEdgeCutScanStatus::SkippedEdgeLimit
+            super::quotient_graph_two_edge_cut_edges(&too_many_edges, &[(0, 1)]).status,
+            super::TwoEdgeCutScanStatus::PartialEdgeLimit
         );
 
         let skipped_edge = super::DenseCommunityGraphEdge {
-            two_edge_cut_scan_status: Some(super::TwoEdgeCutScanStatus::SkippedVertexLimit),
+            two_edge_cut_scan_status: Some(super::TwoEdgeCutScanStatus::PartialVertexLimit),
             ..Default::default()
         };
         assert!(
             super::dense_community_graph_edge_hover_text(&skipped_edge, 0, 1)
-                .contains("exceeds 2,048 vertices; violet pair markings are incomplete")
+                .contains("edge-connected block larger than 2,048 vertices; violet pair markings are incomplete")
         );
         let mut overview = super::DenseCommunityGraphOverview {
             nodes: vec![Default::default(), Default::default()],
@@ -73693,7 +73803,7 @@ mod tests {
                 source_interaction_count: 1,
                 relationship_record_count: 1,
                 distinct_endpoint_pair_count: 1,
-                two_edge_cut_scan_status: super::TwoEdgeCutScanStatus::SkippedVertexLimit,
+                two_edge_cut_scan_status: super::TwoEdgeCutScanStatus::PartialVertexLimit,
                 ..Default::default()
             },
             false,
@@ -73702,7 +73812,7 @@ mod tests {
         let compressed_edge = edges.values().next().expect("visible quotient edge");
         assert_eq!(
             compressed_edge.two_edge_cut_scan_status,
-            Some(super::TwoEdgeCutScanStatus::SkippedVertexLimit)
+            Some(super::TwoEdgeCutScanStatus::PartialVertexLimit)
         );
         assert!(
             super::dense_community_graph_edge_hover_text(compressed_edge, 0, 1)
@@ -73716,6 +73826,121 @@ mod tests {
             super::dense_community_graph_edge_hover_text(&completed_edge, 0, 1)
                 .contains("an unmarked edge is not certified as outside every cut pair")
         );
+    }
+
+    #[test]
+    fn quotient_two_edge_cut_scan_handles_many_small_edge_connected_blocks() {
+        const MODULE_COUNT: usize = 600;
+        const MODULE_SIZE: usize = 8;
+        let mut neighbors = vec![Vec::new(); MODULE_COUNT * MODULE_SIZE];
+        let mut candidates = Vec::with_capacity(MODULE_COUNT);
+        let mut add_edge = |first: usize, second: usize| {
+            neighbors[first].push(second);
+            neighbors[second].push(first);
+        };
+        for module in 0..MODULE_COUNT {
+            let base = module * MODULE_SIZE;
+            for offset in [0, 4] {
+                for first in 0..4 {
+                    for second in first + 1..4 {
+                        add_edge(base + offset + first, base + offset + second);
+                    }
+                }
+            }
+            add_edge(base + 1, base + 4);
+            add_edge(base + 2, base + 5);
+            candidates.push((base + 1, base + 4));
+        }
+        drop(add_edge);
+
+        assert!(neighbors.len() > 2_048);
+        assert!(candidates.len() > 512);
+        let scan = super::quotient_graph_two_edge_cut_edges(&neighbors, &candidates);
+        assert_eq!(scan.status, super::TwoEdgeCutScanStatus::Complete);
+        assert_eq!(scan.cut_edges.len(), MODULE_COUNT * 2);
+        for module in 0..MODULE_COUNT {
+            let base = module * MODULE_SIZE;
+            assert!(scan.cut_edges.contains(&(base + 1, base + 4)));
+            assert!(scan.cut_edges.contains(&(base + 2, base + 5)));
+        }
+    }
+
+    #[test]
+    fn quotient_two_edge_cut_detection_matches_pair_deletion_oracle_through_six_vertices() {
+        fn component_count(neighbors: &[Vec<usize>]) -> usize {
+            let mut seen = vec![false; neighbors.len()];
+            let mut count = 0;
+            for root in 0..neighbors.len() {
+                if seen[root] {
+                    continue;
+                }
+                count += 1;
+                seen[root] = true;
+                let mut stack = vec![root];
+                while let Some(vertex) = stack.pop() {
+                    for &neighbor in &neighbors[vertex] {
+                        if !seen[neighbor] {
+                            seen[neighbor] = true;
+                            stack.push(neighbor);
+                        }
+                    }
+                }
+            }
+            count
+        }
+
+        for vertex_count in 1..=6 {
+            let edges: Vec<_> = (0..vertex_count)
+                .flat_map(|first| (first + 1..vertex_count).map(move |second| (first, second)))
+                .collect();
+            for edge_mask in 0usize..(1usize << edges.len()) {
+                let mut neighbors = vec![Vec::new(); vertex_count];
+                let present_edges: Vec<_> = edges
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, &(first, second))| {
+                        ((edge_mask & (1 << index)) != 0).then_some((first, second))
+                    })
+                    .collect();
+                for &(first, second) in &present_edges {
+                    neighbors[first].push(second);
+                    neighbors[second].push(first);
+                }
+                let original_components = component_count(&neighbors);
+                let single_bridges = super::quotient_graph_bridges(&neighbors);
+                let candidates: Vec<_> = present_edges
+                    .iter()
+                    .copied()
+                    .filter(|&(first, second)| !single_bridges.contains(&(first, second)))
+                    .collect();
+                let mut expected = HashSet::new();
+                for first_index in 0..candidates.len() {
+                    for second_index in first_index + 1..candidates.len() {
+                        let first_edge = candidates[first_index];
+                        let second_edge = candidates[second_index];
+                        let mut reduced = neighbors.clone();
+                        for (first, second) in [first_edge, second_edge] {
+                            reduced[first].retain(|&neighbor| neighbor != second);
+                            reduced[second].retain(|&neighbor| neighbor != first);
+                        }
+                        if component_count(&reduced) > original_components {
+                            expected.insert(first_edge);
+                            expected.insert(second_edge);
+                        }
+                    }
+                }
+                let actual = super::quotient_graph_two_edge_cut_edges(&neighbors, &candidates);
+                assert_eq!(
+                    actual.status,
+                    super::TwoEdgeCutScanStatus::Complete,
+                    "unexpected partial scan for n={vertex_count}, mask={edge_mask:#x}"
+                );
+                assert_eq!(
+                    actual.cut_edges, expected,
+                    "2-edge cut mismatch for n={vertex_count}, mask={edge_mask:#x}"
+                );
+            }
+        }
     }
 
     #[test]
