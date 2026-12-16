@@ -10,6 +10,8 @@
 
 A second 10,000-group ring fixture forced screen compression to three nodes and three edges. It accounted for 99,970 folded endpoint pairs and 49,989,999 folded records; 30 pairs and 15,001 records remained visible across the three aggregate edges. All 9,997 members of certified two-edge-cut pairs were reported as folded, with three visible cut members. This is count and cut-signal conservation for this fixture, not preservation of all paths, reachability, or centrality.
 
+The current-source release quotient regression set also passed: 32 passed, 0 failed, 1 opt-in stress test ignored. It includes iterative SCC classification, directed in/out-core oracles, articulation and cut-pair preservation oracles, and a generated Clinton-scale fixture (2,813 entities / 6,173 records) that compressed to 30 rendered nodes with eight protected proxies and seven preserved bridges. The Clinton-scale fixture is generated data, not the retained email corpus.
+
 ## Reproduction
 
 Command:
@@ -19,6 +21,14 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUIL
 ```
 
 Exit code: **0**. Test result: **1 passed, 0 failed, 0 ignored, 315 filtered**, in 3.05 seconds.
+
+The quotient regression command also exited **0**:
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline quotient_ -- --nocapture --test-threads=1
+```
+
+Observed result: **32 passed, 0 failed, 1 ignored, 283 filtered**, in 1.54 seconds. The emitted generated Clinton-scale diagnostic was `vertices=2813 records=6173 compressed_nodes=39 protected_proxies=8 preserved_bridges=7`; the production quotient diagnostic was `entities=2813 records=6173 detected_base_communities=1251 quotient_vertices=1251 rendered_nodes=30 proxies=2091 visible_bridges=4`.
 
 Captured diagnostics:
 
