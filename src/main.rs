@@ -62512,7 +62512,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "opt-in directed SCC-fragmentation screen-compression scale check"]
+    #[ignore = "opt-in bounded and SCC-preserving 100k-node / 1m-arc compression scale check"]
     fn directed_scc_screen_compression_condenses_one_way_100k_node_band() {
         const VERTEX_COUNT: usize = 100_000;
         let mut edges = Vec::with_capacity(1_000_000);
@@ -62564,10 +62564,41 @@ mod tests {
             compressed_nodes < VERTEX_COUNT,
             "positive directed modularity should still condense a dense one-way band"
         );
+        drop(compression);
+
+        let strict_started = std::time::Instant::now();
+        let mut strict_compression =
+            super::directed_quotient_screen_component_roots_with_scc_policy(
+                VERTEX_COUNT,
+                &vec![Some((0, 0)); VERTEX_COUNT],
+                &vec![false; VERTEX_COUNT],
+                &vec![0; VERTEX_COUNT],
+                &vec![0; VERTEX_COUNT],
+                &edges,
+                Some(&components),
+                true,
+            );
+        let strict_roots = (0..VERTEX_COUNT)
+            .map(|vertex| {
+                super::quotient_screen_component_root(&mut strict_compression.roots, vertex)
+            })
+            .collect::<HashSet<_>>();
+        let strict_elapsed_ms = strict_started.elapsed().as_secs_f64() * 1_000.0;
+        println!(
+            "DIRECTED_SCC_BAND_100K_STRICT vertices={VERTEX_COUNT} arcs={} sccs={} screen_nodes={} strict_compression_ms={strict_elapsed_ms:.3}",
+            edges.len(),
+            components.iter().copied().collect::<HashSet<_>>().len(),
+            strict_roots.len(),
+        );
+        assert_eq!(
+            strict_roots.len(),
+            VERTEX_COUNT,
+            "strict mode keeps every singleton SCC in its own screen node"
+        );
     }
 
     #[test]
-    #[ignore = "opt-in production topology overview stress for 10k one-way SCCs and 100k arcs"]
+    #[ignore = "opt-in bounded and SCC-preserving production overview stress for 10k SCCs and 100k arcs"]
     fn production_quotient_overview_condenses_one_way_sccs_and_discloses_mixed_groups() {
         use std::time::Instant;
 
@@ -62689,6 +62720,50 @@ mod tests {
             super::dense_community_graph_node_hover_text(node)
                 .contains("compression may overstate reachability")
         }));
+
+        let strict_started = Instant::now();
+        let strict_overview = super::dense_community_graph_overview_with_scc_policy(
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+            true,
+        );
+        let strict_elapsed_ms = strict_started.elapsed().as_secs_f64() * 1_000.0;
+        let strict_represented_vertices: usize = strict_overview
+            .nodes
+            .iter()
+            .map(|node| node.quotient_vertex_count)
+            .sum();
+        println!(
+            "PRODUCTION_DAG_OVERVIEW_STRICT vertices={VERTEX_COUNT} arcs=100000 screen_nodes={} represented_vertices={strict_represented_vertices} maximum_sccs_per_node={} detail_edges={} aggregate_edges_complete={} elapsed_ms={strict_elapsed_ms:.3}",
+            strict_overview.nodes.len(),
+            strict_overview
+                .nodes
+                .iter()
+                .map(|node| node.quotient_strong_component_count)
+                .max()
+                .unwrap_or(0),
+            strict_overview.edges.len(),
+            strict_overview.aggregate_edges_complete,
+        );
+        assert_eq!(strict_overview.nodes.len(), VERTEX_COUNT);
+        assert_eq!(strict_represented_vertices, VERTEX_COUNT);
+        assert!(
+            strict_overview
+                .nodes
+                .iter()
+                .all(|node| node.quotient_strong_component_count <= 1)
+        );
+        assert!(!strict_overview.aggregate_edges_complete);
+        assert_eq!(
+            strict_overview.edges.len(),
+            super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
+            "the strict 10k-node overview uses the disclosed bounded edge-detail page"
+        );
+        drop(strict_overview);
 
         let mut case: super::CaseFile =
             serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))

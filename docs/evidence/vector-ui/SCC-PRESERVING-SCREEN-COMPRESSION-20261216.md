@@ -25,12 +25,13 @@ The control is off by default. Its state is part of the chart and navigator over
 | Topology quotient suite | **PASS**, 33 passed, 0 failed, 2 opt-in stresses ignored |
 | Full debug suite | **PASS**, 302 passed, 0 failed, 25 ignored, 99.67 seconds |
 | Full optimized release suite | **PASS**, 302 passed, 0 failed, 25 ignored, 18.29 seconds |
-| Optimized 100k-SCC / 1m-arc compression stress, bounded default | **PASS**, 100,000 SCCs condensed to 4 nodes in 1,063.929 ms |
+| Optimized 100k-SCC / 1m-arc paired compression stress | **PASS**, bounded mode condensed 100,000 SCCs to 4 nodes in 1,279.886 ms; strict mode retained 100,000 screen nodes in 239.390 ms |
+| Optimized production overview, 10k one-way SCCs / 100k arcs | **PASS**, bounded view rendered 4 nodes in 102.705 ms; strict view rendered all 10,000 SCC nodes in 45.265 ms, with the existing 240-edge detail page disclosed as incomplete |
 | Native desktop/GPU review | **BLOCKED**, current session cannot inspect or manipulate the notebook display safely |
 | Clinton corpus | **BLOCKED**, corpus/share remains unavailable in this host session |
 
-The full debug and optimized suites include graph quotient, SCC, bridge, articulation, modularity, interaction aggregation, and headless UI coverage. The strict mode's release check uses the production overview builder on a collocated one-way quotient; the separate 100k/1m stress above exercises the bounded default. An optimized 100k/1m run with strict mode enabled remains an open scale gate because it intentionally leaves distinct SCCs uncontracted.
+The full debug and optimized suites include graph quotient, SCC, bridge, articulation, modularity, interaction aggregation, and headless UI coverage. Strict mode was additionally measured through both the screen coarsener at 100k SCCs / 1m arcs and the production overview builder at 10k SCCs / 100k arcs. It retains singleton SCCs as separate nodes while keeping edge detail bounded and disclosed. A first production-overview assertion incorrectly expected complete edge materialization; the rerun confirms the designed 240-edge page fallback and marks aggregate edges incomplete.
 
 **Changed paths:** `src/main.rs`, this report, and `README.md`.  
-**Status:** strict mode implementation and debug verification **PASS**; optimized strict-mode scale, named-corpus, and native visual/GPU acceptance remain open.  
-**Next action:** run the ignored 100k-entity / 1m-link hierarchy stress in optimized strict mode, then inspect the control and larger-node fallback in the native UI.
+**Status:** strict mode implementation, debug/release suites, and 100k/1m coarsener plus 10k/100k production-overview stress **PASS**; named-corpus and native visual/GPU acceptance remain open.
+**Next action:** inspect the control, 10k-node result, and paged-edge disclosure in the native UI; then validate against the Clinton corpus when it is available.
