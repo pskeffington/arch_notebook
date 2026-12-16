@@ -43,3 +43,13 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offli
 **PASS**, exit 0; 1 passed in 19.84 s. The hierarchy had 50,000 base groups → 8 parent groups and 19 quotient edges. All 100,000 entities and proxy candidates were accounted for. Focusing one parent exposed 4,938 base communities / 9,876 entities and 36,394 boundary ties covering 43,460 distinct pairs and records. The coarsest layout occupied 72% of normalized canvas span. Cold/warm quotient frames were 9.580/2.759 ms. Peak process RSS after the worker was 1,422,976 KiB; after analysis RSS was 1,164,852 KiB.
 
 This run verifies large hierarchy construction and parent navigation on generated data. The exact Clinton email corpus, native-window legibility, and GPU/compositor frame timing remain unverified.
+
+## 100k-entity / 1m-link proximity contact map
+
+On source commit `d84ce00e1feb6c3ab1b63e714fec4a475ffb6a31`, the separate production proximity pipeline and bounded map passed with the 16.667 ms release frame gate enabled:
+
+```text
+ARCH_NOTEBOOK_TOPOLOGY_100K_1M_FRAME_BUDGET=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline --bin arch-notebook tests::million_link_topology_analysis_runs_in_worker_and_renders_bounded_map -- --ignored --exact --nocapture --test-threads=1
+```
+
+**PASS**, exit 0; 1 passed in 7.01 s. The worker reached all 100,000 entities, built 88,959 contact groups, 866,169 interactions, and 100,000 proxy candidates. The UI disclosed a bounded sample of 48 groups and 48 interactions. Maximum topology poll was 3.378 ms and maximum complete frame was 7.771 ms; the gate passed. These are generated-data headless CPU results and do not measure native GPU/compositor presentation.
