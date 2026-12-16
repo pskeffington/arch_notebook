@@ -1,0 +1,8 @@
+
+running 1 test
+test tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links ... DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms=6.766 dense_overview_ms=0.206 chart_prepare_ms=0.001 scene_setup_ms=0.206 canvas_render_ms=1.422 canvas_panel_ms=1.500 total_update_ms=4.755
+DENSE_QUOTIENT_100K entities=100000 links=1000000 communities=10000 visible_nodes=113 visible_edges=240 edge_shape_count=113 max_prepare_frame_ms=6.766 prepare_dense_overview_ms=0.206 max_warmed_frame_ms=1.955 warmed_dense_overview_ms=0.002
+DENSE_QUOTIENT_PHASES cold_chart_prepare_ms=0.001 cold_scene_setup_ms=0.206 cold_canvas_pre_scene_ms=0.012 cold_relationship_paint_ms=0.004 cold_entity_paint_ms=0.000 cold_canvas_render_ms=1.422 cold_canvas_panel_ms=1.500 cold_total_update_ms=4.755 warm_chart_prepare_ms=0.001 warm_scene_setup_ms=0.003 warm_canvas_pre_scene_ms=0.005 warm_relationship_paint_ms=0.001 warm_entity_paint_ms=0.000 warm_canvas_render_ms=0.046 warm_canvas_panel_ms=0.062 warm_total_update_ms=1.393
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 303 filtered out; finished in 2.68s
