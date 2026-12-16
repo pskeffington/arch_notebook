@@ -72933,6 +72933,17 @@ mod tests {
             super::directed_dag_transitive_reduction_edge_indices(5, &undirected_case).is_none(),
             "undirected ties must be treated as reciprocal arcs"
         );
+        let (undirected_fallback, used_dag_reduction) =
+            super::dense_community_graph_overview_edge_selection(5, &undirected_case);
+        assert!(!used_dag_reduction);
+        assert_eq!(undirected_fallback.len(), 4);
+
+        let mut reciprocal_case = edges.clone();
+        reciprocal_case[0].second_to_first_record_count = 1;
+        let (reciprocal_fallback, used_dag_reduction) =
+            super::dense_community_graph_overview_edge_selection(5, &reciprocal_case);
+        assert!(!used_dag_reduction);
+        assert_eq!(reciprocal_fallback.len(), 4);
     }
 
     #[test]

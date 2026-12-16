@@ -4,7 +4,7 @@
 
 **Full current debug suite (2026-12-16): PASS**, 294 passed, 0 failed, 22 ignored in 95.75 seconds at source `a04d952`. This includes SCC mutual-reachability oracle checks, 100k-chain SCC traversal, graph compression, conductance, cut preservation, drill-down, synthetic Clinton-scale structures, and the 50k/500k case-open UI test. Corpus-dependent and opt-in release/native gates remain separate. See [full debug suite evidence](docs/evidence/vector-ui/COMPRESSION-FULL-DEBUG-SUITE-20261216.md).
 
-**Full release suite on the current candidate (2026-12-16): PASS**, 299 passed, 0 failed, 25 ignored in 31.99 seconds; see [DAG edge-reduction evidence](docs/evidence/vector-ui/DAG-TRANSITIVE-REDUCTION-20261216.md).
+**Full release suite on the current candidate (2026-12-16): PASS**, 299 passed, 0 failed, 25 ignored in 35.04 seconds; see [DAG edge-reduction evidence](docs/evidence/vector-ui/DAG-TRANSITIVE-REDUCTION-20261216.md).
 
 **Current-source release graph-worker stress (2026-12-16): PASS.** The 100k/1m hierarchy worker built 50k communities → 8 parent groups and drilled into 4,938 communities / 9,876 entities with 36,394 boundary ties. The 100-hub/900k-duplicate case kept every hub explicit with 1,001 distinct neighbors each. The million-link topology worker reached 100k entities / 88,959 groups / 866,169 interactions and rendered its disclosed 48-group sample with a 9.422 ms maximum frame. Synthetic headless CPU results; Clinton-corpus and native GPU acceptance remain open. See [release graph-worker stress evidence](docs/evidence/vector-ui/RELEASE-GRAPH-WORKER-STRESS-20261216.md).
 
