@@ -34599,17 +34599,26 @@ impl eframe::App for App {
                                     egui::Color32::from_rgb(145, 178, 190),
                                 );
                                 if community_graph_overview.aggregate_edges_complete
-                                    && overview_edge_indices.len()
-                                        < community_graph_overview.edges.len()
+                                    && dense_community_graph_overview_is_dense(
+                                        community_graph_overview.nodes.len(),
+                                        community_graph_overview.edges.len(),
+                                    )
                                 {
                                     p.text(
                                         rect.left_top() + egui::vec2(16.0, 70.0),
                                         egui::Align2::LEFT_TOP,
-                                        format!(
-                                            "UNDIRECTED MAXIMUM SPANNING FOREST + CERTIFIED 2-EDGE CUTS · {} / {} ties shown · remaining ties stay in the detail pager",
-                                            overview_edge_indices.len(),
-                                            community_graph_overview.edges.len(),
-                                        ),
+                                        if self.show_all_topology_edges {
+                                            format!(
+                                                "ALL {} AGGREGATE TIES SHOWN · arrows preserve direction · backbone mode available",
+                                                community_graph_overview.edges.len(),
+                                            )
+                                        } else {
+                                            format!(
+                                                "UNDIRECTED MAXIMUM SPANNING FOREST + CERTIFIED 2-EDGE CUTS · {} / {} ties shown · select Show all ties to inspect the rest",
+                                                overview_edge_indices.len(),
+                                                community_graph_overview.edges.len(),
+                                            )
+                                        },
                                         egui::FontId::proportional(8.0),
                                         egui::Color32::from_rgb(177, 193, 205),
                                     );
@@ -42078,7 +42087,7 @@ fn dense_community_graph_overview_edge_indices(
     node_count: usize,
     edges: &[DenseCommunityGraphEdge],
 ) -> Vec<usize> {
-    if node_count <= 2 || edges.len() <= node_count.saturating_mul(2) {
+    if !dense_community_graph_overview_is_dense(node_count, edges.len()) {
         return (0..edges.len()).collect();
     }
 
@@ -42123,6 +42132,10 @@ fn dense_community_graph_overview_edge_indices(
     }
     result.sort_unstable();
     result
+}
+
+fn dense_community_graph_overview_is_dense(node_count: usize, edge_count: usize) -> bool {
+    node_count > 2 && edge_count > node_count.saturating_mul(2)
 }
 
 fn dense_community_graph_proxy_ring_stroke(node: &DenseCommunityGraphNode) -> Option<egui::Stroke> {
@@ -71831,6 +71844,176 @@ mod tests {
             (0..5).collect::<Vec<_>>(),
             "sparse topology keeps every aggregate tie visible"
         );
+    }
+
+    #[test]
+    fn dense_quotient_canvas_switches_between_backbone_and_all_ties() {
+        let mut case: CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let entity_template = case.entities[0].clone();
+        case.entities = (0..1_200)
+            .map(|index| Entity {
+                id: Uuid::from_u128(20_000 + index as u128),
+                name: format!("Backbone fixture entity {index:03}"),
+                x: (index % 40) as f32 / 39.0 * 2.0 - 1.0,
+                y: (index / 40) as f32 / 29.0 * 2.0 - 1.0,
+                ..entity_template.clone()
+            })
+            .collect();
+        case.links.clear();
+
+        let groups: Vec<Vec<Uuid>> = (0..10)
+            .map(|community| {
+                case.entities[community * 120..(community + 1) * 120]
+                    .iter()
+                    .map(|entity| entity.id)
+                    .collect()
+            })
+            .collect();
+        let community_by_entity: HashMap<_, _> = groups
+            .iter()
+            .enumerate()
+            .flat_map(|(community, entities)| {
+                entities
+                    .iter()
+                    .copied()
+                    .map(move |entity| (entity, community))
+            })
+            .collect();
+        let mut interactions = Vec::new();
+        let mut neighbors = vec![Vec::new(); groups.len()];
+        for first_community in 0..groups.len() {
+            for second_community in first_community + 1..groups.len() {
+                neighbors[first_community].push(second_community);
+                neighbors[second_community].push(first_community);
+                interactions.push(super::CommunityInteraction {
+                    first_community,
+                    second_community,
+                    relationship_record_count: 2,
+                    first_to_second_record_count: 1,
+                    second_to_first_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    distinct_first_to_second_arc_count: 1,
+                    distinct_second_to_first_arc_count: 1,
+                    ..Default::default()
+                });
+            }
+        }
+        let hierarchy_levels = vec![(0..groups.len()).map(|community| vec![community]).collect()];
+        let (hierarchy_interactions, _) =
+            super::build_hierarchy_interactions(&interactions, &hierarchy_levels, groups.len());
+        let quotient_positions = (0..groups.len())
+            .map(|community| {
+                let angle = std::f32::consts::TAU * community as f32 / groups.len() as f32;
+                let x = 0.5 + angle.cos() * 0.35;
+                let y = 0.5 + angle.sin() * 0.35;
+                (
+                    (x * u16::MAX as f32).round() as u16,
+                    (y * u16::MAX as f32).round() as u16,
+                )
+            })
+            .collect();
+        let mut app = App::automation_context(case, "/tmp/dense-quotient-backbone-ui.case.json");
+        app.page = super::WorkspacePage::Chart;
+        app.chart_zoom = 1.0;
+        app.community_analysis = Some(std::sync::Arc::new(super::CommunityAnalysis {
+            groups,
+            community_by_entity,
+            interactions,
+            hierarchy_levels,
+            hierarchy_neighbors: vec![neighbors],
+            hierarchy_interactions,
+            quotient_positions,
+            ..Default::default()
+        }));
+
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let render = |app: &mut App, frame: &mut eframe::Frame, time: f64| {
+            render_headless_app_frame_at(
+                &context,
+                app,
+                frame,
+                time,
+                Vec::new(),
+                egui::vec2(1440.0, 900.0),
+            )
+        };
+        let mut shapes = render(&mut app, &mut frame, time);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !collect_headless_texts(&shapes)
+            .iter()
+            .any(|text| text.starts_with("GRAPH LOD ·"))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "dense quotient overview renders within five seconds: {:?}",
+                collect_headless_texts(&shapes)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            time += 1.0 / 60.0;
+            shapes = render(&mut app, &mut frame, time);
+        }
+
+        let overview = &app
+            .topology_graph_overview_cache
+            .as_ref()
+            .expect("rendered topology overview is cached")
+            .overview;
+        assert_eq!(overview.edges.len(), 45);
+        assert!(overview.aggregate_edges_complete);
+        let backbone_edges = super::dense_community_graph_overview_edge_indices(
+            overview.nodes.len(),
+            &overview.edges,
+        );
+        let full_edge_count = overview.edges.len();
+        assert_eq!(backbone_edges.len(), 9, "K10 backbone is a spanning tree");
+        let texts = collect_headless_texts(&shapes);
+        assert!(texts.iter().any(|text| text == "Show all ties"));
+        assert!(texts.iter().any(|text| {
+            text.starts_with("UNDIRECTED MAXIMUM SPANNING FOREST")
+                && text.contains("9 / 45 ties shown")
+        }));
+        fn count_lines(shape: &egui::epaint::Shape, color: egui::Color32) -> usize {
+            match shape {
+                egui::epaint::Shape::LineSegment { stroke, .. } if stroke.color == color => 1,
+                egui::epaint::Shape::Vec(children) => {
+                    children.iter().map(|shape| count_lines(shape, color)).sum()
+                }
+                _ => 0,
+            }
+        }
+        let edge_color = super::dense_community_graph_edge_stroke(&overview.edges[0]).color;
+        let backbone_line_count: usize = shapes
+            .iter()
+            .map(|clipped| count_lines(&clipped.shape, edge_color))
+            .sum();
+        assert_eq!(backbone_line_count, backbone_edges.len());
+
+        let _ = click_headless_text(&context, &mut app, &mut frame, &mut time, "Show all ties");
+        assert!(
+            app.show_all_topology_edges,
+            "the all-ties button changes view mode"
+        );
+        time += 1.0 / 60.0;
+        shapes = render(&mut app, &mut frame, time);
+        let texts = collect_headless_texts(&shapes);
+        assert!(
+            texts.iter().any(|text| text == "Show backbone"),
+            "all-ties mode exposes a way back to the backbone: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.starts_with("ALL 45 AGGREGATE TIES SHOWN"))
+        );
+        let all_ties_line_count: usize = shapes
+            .iter()
+            .map(|clipped| count_lines(&clipped.shape, edge_color))
+            .sum();
+        assert_eq!(all_ties_line_count, full_edge_count);
     }
 
     #[test]
