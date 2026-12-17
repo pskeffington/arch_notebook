@@ -358,4 +358,3 @@ test tests::very_dense_chart_sidebar_snapshot_is_batched_across_frames ... ok
 test tests::xml_xslt_import_worker_reports_source_validation_errors_with_target_chart ... ok
 
 test result: ok. 328 passed; 0 failed; 26 ignored; 0 measured; 0 filtered out; finished in 270.09s
-
