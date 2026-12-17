@@ -64260,6 +64260,8 @@ mod tests {
             hierarchy_levels,
             hierarchy_interactions,
             hierarchy_neighbors,
+            hierarchy_internal_out_volumes: vec![vec![0; VERTEX_COUNT]],
+            hierarchy_internal_in_volumes: vec![vec![0; VERTEX_COUNT]],
             quotient_positions: vec![(32_768, 32_768); VERTEX_COUNT],
             hierarchy_positions: vec![vec![(32_768, 32_768); VERTEX_COUNT]],
             proxy_counts_by_community: vec![0; VERTEX_COUNT],
@@ -64457,6 +64459,15 @@ mod tests {
             first_complete_texts
                 .iter()
                 .any(|text| text.starts_with("TOPOLOGY GRAPH ·"))
+        );
+        let bounded_screen_modularity = first_complete_texts
+            .iter()
+            .find(|text| text.starts_with("SCREEN Q"))
+            .expect("bounded screen compression reports directed modularity change");
+        assert!(
+            bounded_screen_modularity.contains("ΔQ ")
+                && bounded_screen_modularity.contains("10000/10000"),
+            "bounded score covers the complete 10k-vertex view: {bounded_screen_modularity}"
         );
         let graph_lod = first_complete_texts
             .iter()
@@ -64659,6 +64670,15 @@ mod tests {
                 .iter()
                 .any(|text| text.contains("Preserve SCCs")),
             "strict mode remains disclosed in the topology controls"
+        );
+        let strict_screen_modularity = strict_texts
+            .iter()
+            .find(|text| text.starts_with("SCREEN Q"))
+            .expect("strict 10k-node screen reports directed modularity change");
+        assert!(
+            strict_screen_modularity.contains("ΔQ ")
+                && strict_screen_modularity.contains("10000/10000"),
+            "strict score covers all visible hierarchy vertices: {strict_screen_modularity}"
         );
         let source_interaction_count = app
             .community_analysis
@@ -64967,9 +64987,22 @@ mod tests {
             .iter()
             .filter(|node| zoomed_rect.contains(node.center))
             .count();
+        let zoomed_screen_modularity = collect_headless_texts(&first_zoomed_strict_frame.0)
+            .into_iter()
+            .find(|text| text.starts_with("SCREEN Q"))
+            .expect("zoomed strict view reports visible-induced directed modularity");
         assert!(
             zoomed_visible_nodes > 0 && zoomed_visible_nodes < VERTEX_COUNT,
             "zoomed viewport should show only a subset of strict SCC nodes; visible={zoomed_visible_nodes} total={VERTEX_COUNT}"
+        );
+        assert!(
+            zoomed_screen_modularity.contains("ΔQ ")
+                && zoomed_screen_modularity.contains(&format!(
+                    "{}/{}",
+                    zoomed_cache.overview.screen_modularity_visible_vertex_count, VERTEX_COUNT
+                ))
+                && zoomed_cache.overview.screen_modularity_visible_vertex_count < VERTEX_COUNT,
+            "zoomed score is scoped to its visible-induced subset: {zoomed_screen_modularity}"
         );
         let graph_lod = collect_headless_texts(&first_zoomed_strict_frame.0)
             .into_iter()
@@ -65016,6 +65049,9 @@ mod tests {
             zoomed_first_complete_frame_ns as f64 / 1_000_000.0,
             maximum_zoomed_strict_warmed_frame_ns as f64 / 1_000_000.0,
             maximum_zoomed_strict_frame_ns as f64 / 1_000_000.0,
+        );
+        println!(
+            "PRODUCTION_DAG_SCREEN_MODULARITY bounded=\"{bounded_screen_modularity}\" strict=\"{strict_screen_modularity}\" zoomed=\"{zoomed_screen_modularity}\""
         );
     }
 
