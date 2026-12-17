@@ -72075,7 +72075,7 @@ mod tests {
             .expect("quotient view reports its coarsened node count");
         let rendered_node_count: usize = graph_lod
             .split(" → ")
-            .nth(1)
+            .last()
             .and_then(|tail| tail.split(" nodes").next())
             .expect("graph LOD includes a rendered-node count")
             .parse()
