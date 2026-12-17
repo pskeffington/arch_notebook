@@ -82732,6 +82732,16 @@ mod tests {
             .find(|text| text.starts_with("GRAPH LOD ·"))
             .expect("hub-skew chart discloses graph LOD");
         assert!(graph_lod.ends_with("→ 100 nodes"));
+        let screen_modularity = rendered_text
+            .iter()
+            .find(|text| text.starts_with("SCREEN Q"))
+            .expect("hub-skew chart reports screen-partition modularity");
+        assert!(
+            screen_modularity.contains("ΔQ +0.000")
+                && screen_modularity.contains("100/100")
+                && !screen_modularity.contains("PAIR EST."),
+            "one-to-one screen layout uses exact distinct arcs and zero modularity change: {screen_modularity}"
+        );
         let mut warm_graph_frame_ns = 0u128;
         for _ in 0..10 {
             render_time += 1.0 / 60.0;
@@ -82758,7 +82768,7 @@ mod tests {
             );
         }
         println!(
-            "COMMUNITY_HUB_SKEW_100K entities={ENTITY_COUNT} links={LINK_COUNT} unique_pairs={UNIQUE_PAIRS} duplicate_records={DUPLICATE_RECORD_COUNT} hubs={HUB_COUNT} hub_unique_neighbors={hub_neighbor_count} base_communities={} hierarchy_levels={} proxy_entities={} articulation_entities={} quotient_nodes={} quotient_edges={} quotient_edge_pairs={quotient_edge_pairs} quotient_edge_records={quotient_edge_records} hierarchy_internal_pairs={internal_hierarchy_pairs} screen_folded_pairs={screen_folded_pairs} hierarchy_internal_records={internal_hierarchy_records} screen_folded_records={screen_folded_records} quotient_entities={} cold_graph_frame_ms={:.3} warm_graph_frame_ms={:.3} elapsed_ms={} peak_rss_before_kib={:?} peak_rss_after_kib={:?}",
+            "COMMUNITY_HUB_SKEW_100K entities={ENTITY_COUNT} links={LINK_COUNT} unique_pairs={UNIQUE_PAIRS} duplicate_records={DUPLICATE_RECORD_COUNT} hubs={HUB_COUNT} hub_unique_neighbors={hub_neighbor_count} base_communities={} hierarchy_levels={} proxy_entities={} articulation_entities={} quotient_nodes={} quotient_edges={} quotient_edge_pairs={quotient_edge_pairs} quotient_edge_records={quotient_edge_records} hierarchy_internal_pairs={internal_hierarchy_pairs} screen_folded_pairs={screen_folded_pairs} hierarchy_internal_records={internal_hierarchy_records} screen_folded_records={screen_folded_records} quotient_entities={} screen_modularity=\"{screen_modularity}\" cold_graph_frame_ms={:.3} warm_graph_frame_ms={:.3} elapsed_ms={} peak_rss_before_kib={:?} peak_rss_after_kib={:?}",
             analysis.groups.len(),
             analysis.hierarchy_levels.len(),
             analysis.proxies.len(),

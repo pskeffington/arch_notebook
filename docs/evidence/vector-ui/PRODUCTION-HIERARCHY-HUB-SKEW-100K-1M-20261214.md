@@ -46,3 +46,28 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUIL
 One initial invocation used the wrong test name and matched zero tests; it was not counted as verification. The correctly named exact test above passed.
 
 These are optimized headless CPU results. They do not establish native compositor/GPU timing, native pointer interaction, Clinton-corpus behavior, or mailbox Qwen/GPU processing.
+
+
+## Screen modularity follow-up — 2026-12-17
+
+**Source baseline:** `a0f20fa9f8fb8116d597ba396e81bb51201b7937` on `codex/ui-00-chart-nested-conditions`.
+
+The current debug build reran the hub-skew fixture after screen-partition modularity was added. It verifies a difficult data shape: 100,000 entities, 1,000,000 records, 100,000 unique endpoint pairs, and 900,000 repeated records on one pair. The quotient retains 100 communities, 100 hubs as proxies and articulation entities, and 100 visible quotient nodes / 100 edges. Accounting assigns 99,900 unique pairs and 999,900 records inside hierarchy groups, with 100 pairs and 100 records on visible quotient edges.
+
+The production chart reports `SCREEN Q +0.989 · ΔQ +0.000 · 100/100`. With one screen node per selected hierarchy vertex, the folded partition matches its singleton baseline. Directional arc summaries are available, so this result does not use `PAIR EST.`.
+
+| Measure | Current debug result |
+|---|---:|
+| Community analysis plus render test elapsed | 14.780 s |
+| Cold graph frame | 47.197 ms |
+| Maximum warmed graph frame | 21.033 ms |
+| Peak RSS after worker | 811,164 KiB |
+| Test result | 1 passed / 0 failed |
+
+Command:
+
+```sh
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::hub_skew_and_parallel_records_preserve_structural_topology_at_scale -- --ignored --exact --nocapture --test-threads=1
+```
+
+The command exited 0 in 59.26 s. Debug frame measurements are diagnostic only and are not compared with the release frame budget. The prior optimized figures above were measured on earlier source and are not a current screen-Q performance claim. The full debug suite was not rerun during this follow-up; the new scale regression and other focused checks passed separately.
