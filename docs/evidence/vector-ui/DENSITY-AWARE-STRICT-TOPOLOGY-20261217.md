@@ -55,6 +55,26 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- --te
 
 **PASS**, exit 0; 323 passed, 0 failed, 26 ignored in 290.32 s. Ignored checks include opt-in large scale benchmarks and the real Clinton-corpus UI case, whose locally retained input is unavailable. Several Clinton-scale synthetic fixtures did run and pass as part of the suite.
 
+## Optimized topology stress
+
+Both release commands used `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target` and ran offline against source commit `0abc1a448be0bf9bfdbd221e12d6374f3ae7d3e7`.
+
+Strict 10k-SCC / 100k-arc command:
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::production_quotient_overview_condenses_one_way_sccs_and_discloses_mixed_groups -- --ignored --exact --nocapture --test-threads=1
+```
+
+**PASS**, exit 0; 1 passed. The strict view retained all 10,000 vertices and a 9,999-edge reachability backbone. First complete frame: 4.105 ms; maximum warmed strict frame: 1.996 ms. The 2,180-node zoomed view had a 1.180 ms maximum transition frame. Bounded overview: four nodes, 131.003 ms analysis/render test path, and 7.026 ms maximum measured graph frame. These frame metrics cover the headless UI test harness, not native GPU/compositor behavior.
+
+Hub-skew 100k-entity / 1m-record command:
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::hub_skew_and_parallel_records_preserve_structural_topology_at_scale -- --ignored --exact --nocapture --test-threads=1
+```
+
+**PASS**, exit 0; 1 passed. The case retained 100 hubs/proxies/articulation entities across 100 quotient nodes, with `SCREEN Q +0.989 · ΔQ +0.000 · 100/100` and 2.020 px full-glyph clearance. Cold/warm graph frames: 10.184/5.752 ms; test elapsed 1.397 s; peak RSS after analysis: 801,440 KiB. The input is synthetic and does not substitute for the real Clinton corpus.
+
 ## Result and open acceptance
 
-The previous strict geometry assertion failed with two nodes at the same center. After density-aware sizing, strict and hub-skew stress checks passed without changing graph-level contraction policy. Placement now checks complete visual bounds, including topology rings, and click/hover picking share the scaled target. Debug strict canvas timing remains variable and its first complete frame exceeded 16.7 ms; optimized runtime performance remains unverified. Native desktop interaction and rendered appearance, graph compression on the Clinton corpus, and release-mode performance remain open. This evidence does not establish those acceptance gates.
+The previous strict geometry assertion failed with two nodes at the same center. After density-aware sizing, strict and hub-skew stress checks passed without changing graph-level contraction policy. Placement now checks complete visual bounds, including topology rings, and click/hover picking share the scaled target. Optimized headless stress frames pass the 16.7 ms reference budget in the tested fixtures. This does not establish native GPU/compositor timing or analyst readability. Native desktop interaction and rendered appearance, and graph compression on the real Clinton corpus remain open. This evidence does not establish those acceptance gates.
