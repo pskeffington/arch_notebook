@@ -34831,7 +34831,7 @@ impl eframe::App for App {
                                     p.text(
                                         rect.left_top() + egui::vec2(16.0, 82.0),
                                         egui::Align2::LEFT_TOP,
-                                        "COMPONENT TILE BADGE · disconnected weak components · hover for represented nodes and internal ties",
+                                        "TILE BADGE = weak components · hover = members and internal ties",
                                         egui::FontId::proportional(8.0),
                                         egui::Color32::from_rgb(154, 207, 220),
                                     );
@@ -76992,6 +76992,68 @@ mod tests {
                 && badge.right() <= native_rect.right()
                 && badge.top() >= native_rect.top()
                 && badge.bottom() <= native_rect.bottom()
+        }));
+
+        let mut case: super::CaseFile =
+            serde_json::from_str(include_str!("../fixtures/chart/correctness.case.json"))
+                .expect("checked-in chart fixture is valid");
+        let entity_template = case.entities[0].clone();
+        case.entities = (0..VERTEX_COUNT)
+            .map(|index| super::Entity {
+                id: Uuid::from_u128(index as u128 + 1),
+                name: format!("Fictional Group {index:04}"),
+                ..entity_template.clone()
+            })
+            .collect();
+        case.links.clear();
+        case.title = "Synthetic component tile UI validation".into();
+        let mut app = super::App::automation_context(
+            case,
+            "/tmp/synthetic-component-tile-ui-validation.case.json",
+        );
+        app.page = super::WorkspacePage::Chart;
+        app.chart_zoom = 1.0;
+        app.chart_pan = egui::Vec2::ZERO;
+        app.sync_active_chart_viewport();
+        app.community_analysis = Some(std::sync::Arc::new(analysis.clone()));
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let component_tile_frame = loop {
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                egui::vec2(920.0, 738.0),
+            );
+            let texts = collect_headless_texts(&shapes);
+            if texts
+                .iter()
+                .any(|text| text.starts_with("TILE BADGE = weak components"))
+            {
+                break (shapes, texts);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "production chart paints its component-tile legend: {texts:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            time += 1.0 / 60.0;
+        };
+        let legend = component_tile_frame
+            .1
+            .iter()
+            .find(|text| text.starts_with("TILE BADGE = weak components"))
+            .expect("component badge legend is in the production chart frame");
+        assert!(headless_text_fits_clip(&component_tile_frame.0, legend));
+        assert!(component_tile_frame.1.iter().any(|text| {
+            text.ends_with('c')
+                && text[..text.len().saturating_sub(1)]
+                    .chars()
+                    .all(|character| character.is_ascii_digit())
         }));
 
         let preserving = super::dense_community_graph_overview_with_scc_policy(

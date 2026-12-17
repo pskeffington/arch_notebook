@@ -40,7 +40,7 @@ This first native release capture predates component-count badges and shows the 
 
 ## Component badge and viewport iteration
 
-Component tiles now display a compact `Nc` badge, where `N` is the number of represented disconnected weak components. The topology compression help and canvas legend explain the badge; hover details retain represented vertex and internal tie totals. Tile badges are clamped inside the graph viewport. A second deterministic layout check uses a 920 × 738 canvas and verifies that all 270 badge rectangles remain inside the canvas and do not overlap. Output: `NATIVE_VIEWPORT_COMPONENT_TILES nodes=270 badges=270 overlaps=false`.
+Component tiles now display a compact `Nc` badge, where `N` is the number of represented disconnected weak components. The topology compression help and canvas legend explain the badge; hover details retain represented vertex and internal tie totals. Tile badges are clamped inside the graph viewport. A 920 × 738 production chart-frame test verifies the legend and at least one badge are painted, and that the legend fits its clipped canvas. The same test verifies all 270 badge rectangles remain inside the canvas and do not overlap. Output: `NATIVE_VIEWPORT_COMPONENT_TILES nodes=270 badges=270 overlaps=false`. The first frame test exposed a clipped legend at this window size; shortening its text fixed the failure.
 
 A native badge screenshot was captured before the final clamp, when a near-edge badge collision prompted the clamp. It is retained only as iteration evidence, not proof of final native layout:
 
@@ -52,11 +52,11 @@ The 920 × 738 headless graph fixture has 270 nodes and 270 non-overlapping, in-
 
 ## Verification and acceptance status
 
-- **PASS:** Focused production overview test: 1 passed, 0 failed. It conserves all 1,300 quotient vertices, 1,202 weak components, and 98 internal ties; it creates no cross-component edge.
+- **PASS:** Focused production overview and UI-frame test: 1 passed, 0 failed. It conserves all 1,300 quotient vertices, 1,202 weak components, and 98 internal ties; creates no cross-component edge; paints the tile badges; and checks that the legend text fits the chart clip.
 - **PASS:** Current full offline Rust suite: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` exited 0; 318 passed, 0 failed, 26 ignored, finished in 103.67 s.
 - **PASS:** `cargo fmt --all -- --check`, `git diff --check`, `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline`, and debug build exited 0. Compile check emits 16 existing dead-code warnings.
 - **PASS, bounded stress only:** Existing optimized 100k-entity / 1m-link hierarchy stress completed successfully with 100,000 entities, 1,000,000 links, an 8-node / 19-edge top quotient, 12.210 ms cold and 3.381 ms warm quotient frames, and 1,434,884 KiB peak RSS. Current-source rerun: 1 passed, 0 failed, 25.91 s. Command: `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --exact --nocapture --test-threads=1`. This coarse 8-node parent quotient does not exercise tile-badge collision layout or role-pair reduction; the single timing is diagnostic, not a performance guarantee.
-- **PASS:** Offline release build exited 0 with 16 existing dead-code warnings.
+- **PASS:** Offline release build of the latest app source exited 0 with 16 existing dead-code warnings.
 - **PASS, native functional evidence (pre-clamp):** The app showed the component badges and legend; the screenshot reveals a sparse layout with readable component counts but also a near-edge badge collision.
 - **PARTIAL:** Current headless checks verify badge text, viewport bounds, and non-overlap at 920 × 738. The corresponding current-source native screenshot is **BLOCKED** because the X display is unavailable. Native hover/click inspection remains undone.
 - **FAIL, analyst-readability acceptance:** The app capture still presents the synthetic case as mostly isolated component tiles, without visible contact patterns. This is expected for its 98 disconnected ties and does not validate the densely connected Clinton case.
