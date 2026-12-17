@@ -91,6 +91,16 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUIL
 
 **PASS**, exit 0; 1 passed. The synthetic 100k-entity / 1m-link case produced 10k communities, 46 visible quotient nodes, and 47 selected/painted quotient edges while paging 240 source ties. The forced single-cell 10k-group fold produced 2 screen nodes / 1 edge and conserved 99,980 folded pairs, 49,999,996 folded records, and 9,998 folded cut members; 20 pairs, 5,004 records, and 2 cut members remained visible. Maximum preparation frame: 6.494 ms (dense-overview preparation 0.270 ms); maximum warmed frame: 0.961 ms. This is a synthetic optimized headless result, not native rendering or real-corpus acceptance.
 
+## Production-scale parent click and drilldown
+
+Command:
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --exact --nocapture --test-threads=1
+```
+
+**PASS**, exit 0; 1 passed in 24.96 s. The rendered UI test clicked a real quotient parent in a 100k-entity / 1m-link chart, started the focused-analysis worker, waited for completion, and rendered the resulting child quotient. The selected focus contained 4,938 communities / 9,876 entities and 36,394 boundary ties / 43,460 endpoint pairs and records. The parent overview had 8 nodes / 19 ties, retained all 100,000 entities and proxy counts, and produced 6.400 ms cold / 2.093 ms warm headless frames. Peak RSS after the analysis worker was 1,137,480 KiB; peak during the worker was 1,414,860 KiB. This test supplies synthetic pointer events to the production egui app; it is not a physical native mouse review.
+
 ## Result and open acceptance
 
-The previous strict geometry assertion failed with two nodes at the same center. After density-aware sizing, strict and hub-skew stress checks passed without changing graph-level contraction policy. Placement now checks complete visual bounds, including topology rings, and click/hover picking share the scaled target. Optimized headless stress frames pass the 16.7 ms reference budget in the tested fixtures. A native X11 launch/render smoke succeeded, but native interaction and analyst readability remain unverified. Graph compression on the real Clinton corpus also remains open. This evidence does not establish those acceptance gates.
+The previous strict geometry assertion failed with two nodes at the same center. After density-aware sizing, strict and hub-skew stress checks passed without changing graph-level contraction policy. Placement now checks complete visual bounds, including topology rings, and click/hover picking share the scaled target. Optimized headless stress frames pass the 16.7 ms reference budget in the tested fixtures. Production egui pointer-event tests verify quotient-parent click and drilldown at 100k/1m scale. A native X11 launch/render smoke succeeded, but native pointer interaction and analyst readability remain unverified. Graph compression on the real Clinton corpus also remains open. This evidence does not establish those acceptance gates.
