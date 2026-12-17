@@ -55,6 +55,14 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- --te
 
 **PASS**, exit 0; 323 passed, 0 failed, 26 ignored in 290.32 s. Ignored checks include opt-in large scale benchmarks and the real Clinton-corpus UI case, whose locally retained input is unavailable. Several Clinton-scale synthetic fixtures did run and pass as part of the suite.
 
+## Native X11 smoke review
+
+The local fixture generator produced `/tmp/arch-notebook-native-dense-10k-100k.case.json`: 10,000 fictional entities, 100,000 relationship records, 900 weak components, SHA-256 `8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8`.
+
+The current debug app was launched with `--open-case <fixture> --open-topology` and isolated `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, and `XDG_CACHE_HOME` paths under `/tmp`. Wayland startup returned `NoCompositor`; retrying with `WAYLAND_DISPLAY` unset opened the app on X11. `xwininfo` observed the Arch Notebook window at 1440×900. Visual inspection showed 10,000 entities / 100,000 relationships in the case pane and the rendered topology overview reporting 5,000 communities / 50,000 cross-community links, with component-tile glyphs visible. The app was stopped after the smoke review.
+
+**PASS for launch/render smoke only; NOT a native interaction acceptance.** No click/hover/drilldown checklist was run. A full-desktop screenshot was inspected but not checked in because it included unrelated desktop applications; a later active-window capture attempt crashed Spectacle. No screenshot artifact is claimed. This does not verify analyst readability or replace a deliberate native visual review.
+
 ## Optimized topology stress
 
 Both release commands used `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target` and ran offline against source commit `0abc1a448be0bf9bfdbd221e12d6374f3ae7d3e7`.
@@ -85,4 +93,4 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUIL
 
 ## Result and open acceptance
 
-The previous strict geometry assertion failed with two nodes at the same center. After density-aware sizing, strict and hub-skew stress checks passed without changing graph-level contraction policy. Placement now checks complete visual bounds, including topology rings, and click/hover picking share the scaled target. Optimized headless stress frames pass the 16.7 ms reference budget in the tested fixtures. This does not establish native GPU/compositor timing or analyst readability. Native desktop interaction and rendered appearance, and graph compression on the real Clinton corpus remain open. This evidence does not establish those acceptance gates.
+The previous strict geometry assertion failed with two nodes at the same center. After density-aware sizing, strict and hub-skew stress checks passed without changing graph-level contraction policy. Placement now checks complete visual bounds, including topology rings, and click/hover picking share the scaled target. Optimized headless stress frames pass the 16.7 ms reference budget in the tested fixtures. A native X11 launch/render smoke succeeded, but native interaction and analyst readability remain unverified. Graph compression on the real Clinton corpus also remains open. This evidence does not establish those acceptance gates.
