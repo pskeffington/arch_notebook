@@ -34605,7 +34605,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                format!("TOPOLOGY GRAPH · communities are nodes · edge width = distinct entity pairs · {} · hover conductance = boundary / smaller-side volume · hover reports whether exact 2-edge classification completed · amber bridge = edge removal disconnects this level · violet tie = detected 2-edge cut pair member · pink tie = below mean strength at both ends · mint ring = quotient articulation community · violet ring = entity articulation · bright gold ring = top-ranked proxy anchor · dim gold ring = aggregated proxies", if self.preserve_topology_sccs { "SCC-preserving screen merges · cross-SCC reachability groups stay separate" } else { "screen merge prefers same-SCC ties, then positive directed modularity gain · mixed-SCC marks disclose reachability aggregation" })
+                                "TOPOLOGY GRAPH · communities as nodes · edges=distinct pairs · merge=directed modularity+conductance, same-SCC first · amber=bridge · violet=cut pair · pink=weak tie · mint/violet=articulation · gold=proxy".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -34630,6 +34630,16 @@ impl eframe::App for App {
                             } else {
                                 "DENSE CHART · sampled ties collapse repeated endpoint pairs · select or zoom for detail · all records remain in Connections".to_owned()
                             };
+                            let dense_chart_hint = truncate_chart_text_to_width(
+                                ctx,
+                                &dense_chart_hint,
+                                (rect.width() - 32.0).max(0.0),
+                                egui::FontId::proportional(if topology_quotient_mode {
+                                    8.0
+                                } else {
+                                    9.0
+                                }),
+                            );
                             p.text(
                                 rect.left_top() + egui::vec2(16.0, 30.0),
                                 egui::Align2::LEFT_TOP,
@@ -42200,11 +42210,27 @@ struct DenseEntityOverview {
     community_centers: HashMap<usize, egui::Pos2>,
 }
 
-const DENSE_COMMUNITY_GRAPH_CELL_SIZE: f32 = 40.0;
+const DENSE_COMMUNITY_GRAPH_MIN_CELL_SIZE: f32 = 40.0;
+const DENSE_COMMUNITY_GRAPH_MAX_CELL_SIZE: f32 = 96.0;
+const DENSE_COMMUNITY_GRAPH_TARGET_SCREEN_CELLS: f32 = 300.0;
 const DENSE_COMMUNITY_BRIDGE_COLOR: egui::Color32 = egui::Color32::from_rgb(245, 190, 92);
 const DENSE_COMMUNITY_TWO_EDGE_CUT_COLOR: egui::Color32 = egui::Color32::from_rgb(190, 145, 245);
 const DENSE_COMMUNITY_ARTICULATION_COLOR: egui::Color32 = egui::Color32::from_rgb(106, 218, 188);
 const DENSE_COMMUNITY_LOW_STRENGTH_COLOR: egui::Color32 = egui::Color32::from_rgb(231, 130, 169);
+
+/// Scale collision cells with the graph canvas so topology-aware contraction
+/// can reduce clutter on a large display without forcing small canvases to
+/// merge more aggressively. The cell grid proposes candidates only; directed
+/// modularity, conductance, SCC policy, and structural guards still decide.
+fn dense_community_graph_screen_cell_size(rect: egui::Rect) -> f32 {
+    let visible_area = rect.width().max(0.0) * rect.height().max(0.0);
+    (visible_area / DENSE_COMMUNITY_GRAPH_TARGET_SCREEN_CELLS)
+        .sqrt()
+        .clamp(
+            DENSE_COMMUNITY_GRAPH_MIN_CELL_SIZE,
+            DENSE_COMMUNITY_GRAPH_MAX_CELL_SIZE,
+        )
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct ProxyAnchorContactSummary {
@@ -43606,15 +43632,20 @@ fn dense_topology_zoom_for_level(level: usize, level_count: usize) -> f32 {
 }
 
 fn dense_topology_coarsest_overview_zoom(level_count: usize) -> f32 {
-    if level_count <= 1 {
+    dense_topology_overview_zoom_for_level(level_count.saturating_sub(1), level_count)
+}
+
+fn dense_topology_overview_zoom_for_level(level: usize, level_count: usize) -> f32 {
+    if level_count <= 1 || level == 0 {
         return 1.0;
     }
-    let coarsest = level_count - 1;
-    let coarse_center = dense_topology_zoom_for_level(coarsest, level_count);
-    let finer_center = dense_topology_zoom_for_level(coarsest - 1, level_count);
-    let level_boundary = (coarse_center + finer_center) * 0.5;
-    // Stay just inside the coarsest LOD while using more of the chart canvas.
-    (level_boundary - 0.01).max(coarse_center)
+    let level = level.min(level_count - 1);
+    let level_center = dense_topology_zoom_for_level(level, level_count);
+    let finer_center = dense_topology_zoom_for_level(level - 1, level_count);
+    let level_boundary = (level_center + finer_center) * 0.5;
+    // Stay just inside this hierarchy level while using more of the chart
+    // canvas. Exact level centers can unnecessarily shrink the coarsest view.
+    (level_boundary - 0.01).max(level_center)
 }
 
 fn dense_topology_initial_overview_zoom(analysis: &CommunityAnalysis) -> f32 {
@@ -43634,7 +43665,7 @@ fn dense_topology_initial_overview_zoom(analysis: &CommunityAnalysis) -> f32 {
                 })
         })
         .unwrap_or(coarsest_level);
-    dense_topology_zoom_for_level(informative_level, level_count)
+    dense_topology_overview_zoom_for_level(informative_level, level_count)
 }
 
 fn dense_topology_zoom_in(zoom: f32, level_count: usize) -> f32 {
@@ -44528,6 +44559,7 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         });
     let mut visible_positions = vec![None; topology_community_count];
     let mut visible_cells = vec![None; topology_community_count];
+    let screen_cell_size = dense_community_graph_screen_cell_size(rect);
     let hierarchy_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
         Some(vertices) => Box::new(vertices.iter().copied()),
         None => Box::new(0..topology_community_count),
@@ -44561,8 +44593,8 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         }
         visible_positions[hierarchy_community] = Some(position);
         visible_cells[hierarchy_community] = Some((
-            (position.x / DENSE_COMMUNITY_GRAPH_CELL_SIZE).floor() as i32,
-            (position.y / DENSE_COMMUNITY_GRAPH_CELL_SIZE).floor() as i32,
+            (position.x / screen_cell_size).floor() as i32,
+            (position.y / screen_cell_size).floor() as i32,
         ));
     }
 
@@ -70823,29 +70855,25 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|text| text.contains("violet ring = entity articulation")
-                    && text.contains("mint ring = quotient articulation community")),
+                .any(|text| text.contains("mint/violet=articulation")),
             "the dense topology legend explains articulation marks"
         );
         assert!(
             texts
                 .iter()
-                .any(|text| text.contains("edge width = distinct entity pairs")
-                    && text.contains("screen merge prefers same-SCC ties")
-                    && text.contains("mixed-SCC marks disclose reachability aggregation")
-                    && text.contains("hover conductance = boundary / smaller-side volume")),
+                .any(|text| text.contains("edges=distinct pairs")
+                    && text.contains("directed modularity+conductance")
+                    && text.contains("same-SCC first")),
             "the dense topology legend distinguishes visual pair width from directed compression weight"
         );
         assert!(
             texts
                 .iter()
-                .any(|text| text.contains("amber bridge = edge removal disconnects this level")),
+                .any(|text| text.contains("amber=bridge") && text.contains("violet=cut pair")),
             "the dense topology legend explains the quotient cut semantics"
         );
         assert!(
-            texts
-                .iter()
-                .any(|text| text.contains("pink tie = below mean strength at both ends")),
+            texts.iter().any(|text| text.contains("pink=weak tie")),
             "the dense topology legend discloses the adaptive weak-tie screen"
         );
         let proxy_anchor_center = app
@@ -74882,7 +74910,7 @@ mod tests {
             "{compression_hover}"
         );
         assert!(compression_hover.contains(
-            "hierarchy-internal layer: 0 interaction groups / 0 endpoint pairs / 0 records"
+            "hierarchy-internal layer: 0 endpoint pairs / 0 records (0 directed, 0 undirected)"
         ));
         assert!(compression_hover.contains(
             "merge rule=connected directed-modularity contraction constrained by conductance"
@@ -76125,6 +76153,49 @@ mod tests {
                         && (3.0..=9.0).contains(&circle.radius)
             )),
             "parent drill-down must paint a clickable topology node"
+        );
+    }
+
+    #[test]
+    fn topology_legend_text_stays_inside_chart_width() {
+        let context = egui::Context::default();
+        let _ = context.run(egui::RawInput::default(), |_| {});
+        let long = "TOPOLOGY GRAPH · communities are nodes · distinct entity pairs · modularity · conductance · bridges · articulation · proxies";
+        let maximum_width = 240.0;
+        let visible = super::truncate_chart_text_to_width(
+            &context,
+            long,
+            maximum_width,
+            egui::FontId::proportional(9.0),
+        );
+        let visible_width = context.fonts(|fonts| {
+            fonts
+                .layout_no_wrap(
+                    visible.clone(),
+                    egui::FontId::proportional(9.0),
+                    egui::Color32::WHITE,
+                )
+                .size()
+                .x
+        });
+        assert_ne!(visible, long);
+        assert!(visible.ends_with('…'));
+        assert!(visible_width <= maximum_width);
+    }
+
+    #[test]
+    fn topology_screen_cell_size_scales_with_canvas_and_stays_bounded() {
+        let compact = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+        let wide = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_440.0, 900.0));
+        let compact_size = super::dense_community_graph_screen_cell_size(compact);
+        let wide_size = super::dense_community_graph_screen_cell_size(wide);
+        assert_eq!(compact_size, super::DENSE_COMMUNITY_GRAPH_MIN_CELL_SIZE);
+        assert!(wide_size > compact_size);
+        assert!(wide_size <= super::DENSE_COMMUNITY_GRAPH_MAX_CELL_SIZE);
+        let huge = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(20_000.0, 20_000.0));
+        assert_eq!(
+            super::dense_community_graph_screen_cell_size(huge),
+            super::DENSE_COMMUNITY_GRAPH_MAX_CELL_SIZE
         );
     }
 
@@ -78069,6 +78140,19 @@ mod tests {
     #[test]
     fn parent_click_zoom_advances_one_hierarchy_level_at_a_time() {
         for level_count in 2..=8 {
+            for level in 0..level_count {
+                let overview_zoom =
+                    super::dense_topology_overview_zoom_for_level(level, level_count);
+                assert_eq!(
+                    super::dense_topology_hierarchy_level(level_count, overview_zoom),
+                    level,
+                    "fitted overview zoom must stay inside its chosen hierarchy level"
+                );
+                assert!(
+                    overview_zoom >= super::dense_topology_zoom_for_level(level, level_count),
+                    "fitted overview zoom should not reduce canvas occupancy"
+                );
+            }
             let overview_zoom = super::dense_topology_coarsest_overview_zoom(level_count);
             assert_eq!(
                 super::dense_topology_hierarchy_level(level_count, overview_zoom),
