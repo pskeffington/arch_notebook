@@ -64196,6 +64196,105 @@ mod tests {
             maximum_frame_ns as f64 / 1_000_000.0,
             maximum_overview_phase_ns as f64 / 1_000_000.0
         );
+
+        app.preserve_topology_sccs = true;
+        app.topology_graph_overview_cache = None;
+        app.topology_graph_overview_worker = None;
+        let strict_deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let mut strict_frame_count = 0usize;
+        let mut maximum_strict_frame_ns = 0u128;
+        let (first_strict_frame, strict_first_complete_frame_ns) = loop {
+            time += 1.0 / 60.0;
+            super::clear_app_update_phase_sample();
+            let started = Instant::now();
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            let frame_ns = started.elapsed().as_nanos();
+            maximum_strict_frame_ns = maximum_strict_frame_ns.max(frame_ns);
+            strict_frame_count += 1;
+            let overview_ready = app
+                .topology_graph_overview_cache
+                .as_ref()
+                .is_some_and(|cache| cache.overview.nodes.len() == VERTEX_COUNT);
+            if overview_ready
+                && collect_headless_texts(&shapes).iter().any(|text| {
+                    text.starts_with("GRAPH LOD ·") && text.ends_with("10000 → 10000 nodes")
+                })
+            {
+                break (shapes, frame_ns);
+            }
+            assert!(
+                Instant::now() < strict_deadline,
+                "strict 10k-SCC canvas view settles within 60 seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        let strict_texts = collect_headless_texts(&first_strict_frame);
+        assert!(
+            strict_texts
+                .iter()
+                .any(|text| text.contains("Preserve SCCs")),
+            "strict mode remains disclosed in the topology controls"
+        );
+        let strict_overview = &app
+            .topology_graph_overview_cache
+            .as_ref()
+            .expect("strict topology overview is cached")
+            .overview;
+        let strict_node_count = strict_overview.nodes.len();
+        let strict_detail_edge_count = strict_overview.edges.len();
+        let strict_backbone_edge_count = strict_overview
+            .reachability_backbone_edges
+            .as_ref()
+            .map(Vec::len)
+            .unwrap_or(0);
+        assert_eq!(strict_node_count, VERTEX_COUNT);
+        assert_eq!(
+            strict_detail_edge_count,
+            super::DENSE_CHART_COMMUNITY_EDGE_LIMIT
+        );
+        assert_eq!(strict_backbone_edge_count, VERTEX_COUNT - 1);
+        let mut maximum_strict_warmed_frame_ns = 0u128;
+        for _ in 0..30 {
+            time += 1.0 / 60.0;
+            let started = Instant::now();
+            let _ = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            let frame_ns = started.elapsed().as_nanos();
+            maximum_strict_frame_ns = maximum_strict_frame_ns.max(frame_ns);
+            maximum_strict_warmed_frame_ns = maximum_strict_warmed_frame_ns.max(frame_ns);
+            strict_frame_count += 1;
+        }
+        if !cfg!(debug_assertions) {
+            assert!(
+                strict_first_complete_frame_ns < 16_700_000
+                    && maximum_strict_warmed_frame_ns < 16_700_000,
+                "strict 10k-SCC frames took {:.3} ms on first complete paint and {:.3} ms max warmed across {strict_frame_count} frames",
+                strict_first_complete_frame_ns as f64 / 1_000_000.0,
+                maximum_strict_warmed_frame_ns as f64 / 1_000_000.0,
+            );
+        }
+        println!(
+            "PRODUCTION_DAG_CANVAS_STRICT vertices={VERTEX_COUNT} arcs=100000 screen_nodes={} detail_edges={} backbone_edges={} frames={strict_frame_count} first_complete_frame_ms={:.3} max_warmed_frame_ms={:.3} max_transition_frame_ms={:.3}",
+            strict_node_count,
+            strict_detail_edge_count,
+            strict_backbone_edge_count,
+            strict_first_complete_frame_ns as f64 / 1_000_000.0,
+            maximum_strict_warmed_frame_ns as f64 / 1_000_000.0,
+            maximum_strict_frame_ns as f64 / 1_000_000.0,
+        );
     }
 
     #[test]
