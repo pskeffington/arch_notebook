@@ -64256,18 +64256,206 @@ mod tests {
                 .any(|text| text.contains("Preserve SCCs")),
             "strict mode remains disclosed in the topology controls"
         );
-        let strict_overview = &app
+        let source_interaction_count = app
+            .community_analysis
+            .as_ref()
+            .expect("strict source analysis remains available")
+            .interactions
+            .len();
+        assert_eq!(source_interaction_count, 100_000);
+        let first_page_label = format!(
+            "DETAIL TIES 1–240 / {source_interaction_count} · cut ties first, then distinct pairs"
+        );
+        assert!(strict_texts.iter().any(|text| text == &first_page_label));
+        assert!(find_headless_text_point(&first_strict_frame, "More ties →").is_some());
+        let first_page_signature: Vec<_> = app
             .topology_graph_overview_cache
             .as_ref()
-            .expect("strict topology overview is cached")
-            .overview;
-        let strict_node_count = strict_overview.nodes.len();
-        let strict_detail_edge_count = strict_overview.edges.len();
-        let strict_backbone_edge_count = strict_overview
+            .expect("first strict tie page is cached")
+            .overview
+            .edges
+            .iter()
+            .map(|edge| {
+                (
+                    edge.first_node,
+                    edge.second_node,
+                    edge.distinct_endpoint_pair_count,
+                )
+            })
+            .collect();
+        let strict_node_count = app
+            .topology_graph_overview_cache
+            .as_ref()
+            .unwrap()
+            .overview
+            .nodes
+            .len();
+        let strict_detail_edge_count = first_page_signature.len();
+        let strict_backbone_edge_count = app
+            .topology_graph_overview_cache
+            .as_ref()
+            .unwrap()
+            .overview
             .reachability_backbone_edges
             .as_ref()
             .map(Vec::len)
             .unwrap_or(0);
+        let first_page_interaction_count: usize = app
+            .topology_graph_overview_cache
+            .as_ref()
+            .unwrap()
+            .overview
+            .edges
+            .iter()
+            .map(|edge| edge.source_interaction_count)
+            .sum();
+        assert_eq!(first_page_interaction_count, 240);
+        click_headless_visible_text(
+            &context,
+            &mut app,
+            &mut frame,
+            &mut time,
+            &first_strict_frame,
+            "More ties →",
+        );
+        assert_eq!(app.community_graph_edge_offset, 240);
+        let second_page_label = format!(
+            "DETAIL TIES 241–480 / {source_interaction_count} · cut ties first, then distinct pairs"
+        );
+        let page_deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let mut maximum_second_page_frame_ns = 0u128;
+        let second_page_frame = loop {
+            time += 1.0 / 60.0;
+            let started = Instant::now();
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            maximum_second_page_frame_ns =
+                maximum_second_page_frame_ns.max(started.elapsed().as_nanos());
+            let cache_ready = app
+                .topology_graph_overview_cache
+                .as_ref()
+                .is_some_and(|cache| cache.key.edge_offset == 240);
+            if cache_ready
+                && collect_headless_texts(&shapes)
+                    .iter()
+                    .any(|text| text == &second_page_label)
+            {
+                break shapes;
+            }
+            assert!(
+                Instant::now() < page_deadline,
+                "second strict detail-tie page settles within 60 seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        let second_page_edges = &app
+            .topology_graph_overview_cache
+            .as_ref()
+            .expect("second strict tie page is cached")
+            .overview
+            .edges;
+        assert_eq!(second_page_edges.len(), 240);
+        let second_page_signature: Vec<_> = second_page_edges
+            .iter()
+            .map(|edge| {
+                (
+                    edge.first_node,
+                    edge.second_node,
+                    edge.distinct_endpoint_pair_count,
+                )
+            })
+            .collect();
+        assert_ne!(first_page_signature, second_page_signature);
+        assert_eq!(
+            second_page_edges
+                .iter()
+                .map(|edge| edge.source_interaction_count)
+                .sum::<usize>(),
+            240
+        );
+        let last_page_offset = (source_interaction_count - 1)
+            / super::DENSE_CHART_COMMUNITY_EDGE_LIMIT
+            * super::DENSE_CHART_COMMUNITY_EDGE_LIMIT;
+        assert_eq!(last_page_offset, 99_840);
+        app.community_graph_edge_offset = last_page_offset;
+        let last_page_label = format!(
+            "DETAIL TIES {}–{} / {source_interaction_count} · cut ties first, then distinct pairs",
+            last_page_offset + 1,
+            source_interaction_count,
+        );
+        let last_page_deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let mut maximum_last_page_frame_ns = 0u128;
+        let last_page_frame = loop {
+            time += 1.0 / 60.0;
+            let started = Instant::now();
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            maximum_last_page_frame_ns =
+                maximum_last_page_frame_ns.max(started.elapsed().as_nanos());
+            let cache_ready = app
+                .topology_graph_overview_cache
+                .as_ref()
+                .is_some_and(|cache| cache.key.edge_offset == last_page_offset);
+            if cache_ready
+                && collect_headless_texts(&shapes)
+                    .iter()
+                    .any(|text| text == &last_page_label)
+            {
+                break shapes;
+            }
+            assert!(
+                Instant::now() < last_page_deadline,
+                "last strict detail-tie page settles within 60 seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        let last_page_edges = &app
+            .topology_graph_overview_cache
+            .as_ref()
+            .expect("last strict tie page is cached")
+            .overview
+            .edges;
+        assert_eq!(last_page_edges.len(), 160);
+        assert_eq!(
+            last_page_edges
+                .iter()
+                .map(|edge| edge.source_interaction_count)
+                .sum::<usize>(),
+            160
+        );
+        assert!(find_headless_text_point(&last_page_frame, "← Ties").is_some());
+        if !cfg!(debug_assertions) {
+            assert!(
+                maximum_second_page_frame_ns < 16_700_000
+                    && maximum_last_page_frame_ns < 16_700_000,
+                "strict edge pages took {:.3} ms (page two) and {:.3} ms (last page)",
+                maximum_second_page_frame_ns as f64 / 1_000_000.0,
+                maximum_last_page_frame_ns as f64 / 1_000_000.0,
+            );
+        }
+        println!(
+            "PRODUCTION_DAG_EDGE_PAGING vertices={VERTEX_COUNT} source_ties={source_interaction_count} page_size=240 page_two_frame_ms={:.3} last_page_ties={} last_page_frame_ms={:.3}",
+            maximum_second_page_frame_ns as f64 / 1_000_000.0,
+            last_page_edges
+                .iter()
+                .map(|edge| edge.source_interaction_count)
+                .sum::<usize>(),
+            maximum_last_page_frame_ns as f64 / 1_000_000.0,
+        );
+        let _ = second_page_frame;
+        let _ = last_page_frame;
         assert_eq!(strict_node_count, VERTEX_COUNT);
         assert_eq!(
             strict_detail_edge_count,
