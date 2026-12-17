@@ -42962,6 +42962,183 @@ struct DenseCommunityGraphOverview {
     screen_modularity_visible_vertex_count: usize,
     screen_modularity_total_vertex_count: usize,
     screen_modularity_uses_reciprocal_pair_fallback: bool,
+    screen_reachability_audit: ScreenReachabilityAudit,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ScreenReachabilityAudit {
+    #[default]
+    NotComputed,
+    Computed {
+        compared_ordered_node_pairs: usize,
+        overstated_pairs: usize,
+        understated_pairs: usize,
+    },
+    WorkBudgetExceeded,
+    DirectionDataUnavailable,
+    IncompleteVisibleGraph,
+}
+
+/// Compare existential reachability between screen groups in the exact
+/// visible hierarchy quotient and the screen quotient. The screen quotient
+/// must be a reachability supergraph under ordinary node contraction, so any
+/// overstated ordered pair identifies reachability invented by grouping.
+/// Work and scratch storage are bounded by a preflight estimate over hierarchy
+/// vertex slots, source summaries, and screen nodes.
+fn dense_screen_reachability_audit(
+    screen_node_count: usize,
+    hierarchy_vertex_to_node: &[Option<usize>],
+    summaries: &[HierarchyInteractionSummary],
+) -> ScreenReachabilityAudit {
+    const MAX_REACHABILITY_AUDIT_WORK: usize = 250_000;
+    if screen_node_count == 0 {
+        return ScreenReachabilityAudit::Computed {
+            compared_ordered_node_pairs: 0,
+            overstated_pairs: 0,
+            understated_pairs: 0,
+        };
+    }
+    // Count adjacency preparation, both reachability traversals, and screen
+    // scratch work. Full vector lengths make this conservative. Read lengths
+    // only here: scanning a million source ties to decide that the audit is
+    // over budget would defeat the purpose of bounded computation.
+    let Some(graph_scan_work) = summaries
+        .len()
+        .checked_mul(2)
+        .and_then(|arc_slots| hierarchy_vertex_to_node.len().checked_add(arc_slots))
+    else {
+        return ScreenReachabilityAudit::WorkBudgetExceeded;
+    };
+    let Some(per_source_work) = graph_scan_work
+        .checked_mul(2)
+        .and_then(|work| work.checked_add(screen_node_count))
+    else {
+        return ScreenReachabilityAudit::WorkBudgetExceeded;
+    };
+    let Some(work_bound) = screen_node_count
+        .checked_mul(per_source_work)
+        .and_then(|work| work.checked_add(graph_scan_work))
+    else {
+        return ScreenReachabilityAudit::WorkBudgetExceeded;
+    };
+    if work_bound > MAX_REACHABILITY_AUDIT_WORK {
+        return ScreenReachabilityAudit::WorkBudgetExceeded;
+    }
+    if hierarchy_vertex_to_node
+        .iter()
+        .flatten()
+        .any(|node| *node >= screen_node_count)
+    {
+        return ScreenReachabilityAudit::DirectionDataUnavailable;
+    }
+    let mut hierarchy_outgoing = vec![Vec::<usize>::new(); hierarchy_vertex_to_node.len()];
+    let mut screen_outgoing = vec![Vec::<usize>::new(); screen_node_count];
+    for summary in summaries {
+        if summary.first_community >= hierarchy_vertex_to_node.len()
+            || summary.second_community >= hierarchy_vertex_to_node.len()
+        {
+            return ScreenReachabilityAudit::DirectionDataUnavailable;
+        }
+        let (Some(Some(first_node)), Some(Some(second_node))) = (
+            hierarchy_vertex_to_node.get(summary.first_community),
+            hierarchy_vertex_to_node.get(summary.second_community),
+        ) else {
+            continue;
+        };
+        if (summary.distinct_endpoint_pair_count > 0 || summary.relationship_record_count > 0)
+            && summary.distinct_first_to_second_arc_count == 0
+            && summary.distinct_second_to_first_arc_count == 0
+            && summary.first_to_second_record_count == 0
+            && summary.second_to_first_record_count == 0
+            && summary.undirected_record_count == 0
+        {
+            return ScreenReachabilityAudit::DirectionDataUnavailable;
+        }
+        let first_to_second = summary.distinct_first_to_second_arc_count > 0
+            || summary.first_to_second_record_count > 0
+            || summary.undirected_record_count > 0;
+        let second_to_first = summary.distinct_second_to_first_arc_count > 0
+            || summary.second_to_first_record_count > 0
+            || summary.undirected_record_count > 0;
+        if first_to_second {
+            hierarchy_outgoing[summary.first_community].push(summary.second_community);
+            if first_node != second_node {
+                screen_outgoing[*first_node].push(*second_node);
+            }
+        }
+        if second_to_first {
+            hierarchy_outgoing[summary.second_community].push(summary.first_community);
+            if first_node != second_node {
+                screen_outgoing[*second_node].push(*first_node);
+            }
+        }
+    }
+    let mut vertices_by_screen_node = vec![Vec::new(); screen_node_count];
+    for (vertex, node) in hierarchy_vertex_to_node.iter().enumerate() {
+        if let Some(node) = node {
+            let Some(members) = vertices_by_screen_node.get_mut(*node) else {
+                return ScreenReachabilityAudit::DirectionDataUnavailable;
+            };
+            members.push(vertex);
+        }
+    }
+    let mut overstated_pairs = 0;
+    let mut understated_pairs = 0;
+    let mut compared_ordered_node_pairs = 0;
+    let mut source_seen_vertices = vec![false; hierarchy_vertex_to_node.len()];
+    let mut source_seen_nodes = vec![false; screen_node_count];
+    let mut pending_vertices = Vec::new();
+    let mut pending_nodes = Vec::new();
+    for source_node in 0..screen_node_count {
+        source_seen_vertices.fill(false);
+        source_seen_nodes.fill(false);
+        pending_vertices.clear();
+        pending_nodes.clear();
+        for &vertex in &vertices_by_screen_node[source_node] {
+            source_seen_vertices[vertex] = true;
+            pending_vertices.push(vertex);
+        }
+        while let Some(vertex) = pending_vertices.pop() {
+            for &neighbor in &hierarchy_outgoing[vertex] {
+                if !source_seen_vertices[neighbor] {
+                    source_seen_vertices[neighbor] = true;
+                    pending_vertices.push(neighbor);
+                    if let Some(Some(node)) = hierarchy_vertex_to_node.get(neighbor) {
+                        source_seen_nodes[*node] = true;
+                    }
+                }
+            }
+        }
+        source_seen_nodes[source_node] = true;
+
+        let mut compressed_seen = vec![false; screen_node_count];
+        compressed_seen[source_node] = true;
+        pending_nodes.push(source_node);
+        while let Some(node) = pending_nodes.pop() {
+            for &neighbor in &screen_outgoing[node] {
+                if !compressed_seen[neighbor] {
+                    compressed_seen[neighbor] = true;
+                    pending_nodes.push(neighbor);
+                }
+            }
+        }
+        for target_node in 0..screen_node_count {
+            if source_node == target_node {
+                continue;
+            }
+            compared_ordered_node_pairs += 1;
+            match (source_seen_nodes[target_node], compressed_seen[target_node]) {
+                (false, true) => overstated_pairs += 1,
+                (true, false) => understated_pairs += 1,
+                _ => {}
+            }
+        }
+    }
+    ScreenReachabilityAudit::Computed {
+        compared_ordered_node_pairs,
+        overstated_pairs,
+        understated_pairs,
+    }
 }
 
 #[derive(Clone)]
@@ -44961,11 +45138,32 @@ fn dense_screen_partition_modularity_scores(
 }
 
 fn dense_screen_modularity_suffix(overview: &DenseCommunityGraphOverview) -> String {
+    let reachability = match overview.screen_reachability_audit {
+        ScreenReachabilityAudit::NotComputed => "reachability audit n/a".to_owned(),
+        ScreenReachabilityAudit::Computed {
+            compared_ordered_node_pairs,
+            overstated_pairs,
+            understated_pairs,
+        } => format!(
+            "reachability audit +{overstated_pairs}/-{understated_pairs} of {compared_ordered_node_pairs} ordered pairs"
+        ),
+        ScreenReachabilityAudit::WorkBudgetExceeded => {
+            "reachability audit not computed · work budget".to_owned()
+        }
+        ScreenReachabilityAudit::DirectionDataUnavailable => {
+            "reachability audit not computed · direction data unavailable".to_owned()
+        }
+        ScreenReachabilityAudit::IncompleteVisibleGraph => {
+            "reachability audit not computed · visible edge page incomplete".to_owned()
+        }
+    };
     let (Some(screen_score), Some(uncompressed_score)) = (
         overview.screen_directed_modularity_micros,
         overview.screen_uncompressed_modularity_micros,
     ) else {
-        return "visible-induced Q n/a · distinct-arc summary unavailable".to_owned();
+        return format!(
+            "visible-induced Q n/a · distinct-arc summary unavailable · {reachability}"
+        );
     };
     let delta = screen_score.saturating_sub(uncompressed_score);
     let fallback_suffix = overview
@@ -44973,7 +45171,7 @@ fn dense_screen_modularity_suffix(overview: &DenseCommunityGraphOverview) -> Str
         .then_some(" · PAIR EST.")
         .unwrap_or_default();
     format!(
-        "SCREEN Q{}{:+.3} · ΔQ {:+.3} · {}/{}{}",
+        "SCREEN Q{}{:+.3} · ΔQ {:+.3} · {}/{}{} · {reachability}",
         if fallback_suffix.is_empty() {
             " "
         } else {
@@ -44988,7 +45186,7 @@ fn dense_screen_modularity_suffix(overview: &DenseCommunityGraphOverview) -> Str
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded reachability audit compares ordered visible node pairs using existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. It is not computed for incomplete edge pages, unknown direction data, or views above its explicit work budget. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -46502,6 +46700,13 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     }
 
     overview.edges = edges.into_values().collect();
+    overview.screen_reachability_audit = if !aggregate_edges_complete {
+        ScreenReachabilityAudit::IncompleteVisibleGraph
+    } else if let Some(summaries) = analysis.hierarchy_interactions.get(hierarchy_level) {
+        dense_screen_reachability_audit(overview.nodes.len(), &hierarchy_vertex_to_node, summaries)
+    } else {
+        ScreenReachabilityAudit::DirectionDataUnavailable
+    };
     overview.screen_modularity_uses_reciprocal_pair_fallback = screen_modularity_accumulator
         .as_ref()
         .is_some_and(|accumulator| accumulator.used_reciprocal_pair_fallback);
@@ -63581,6 +63786,144 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
+    fn screen_reachability_audit_matches_uncompressed_dag_quotient() {
+        let mapping = [Some(0), Some(1), Some(2), Some(3)];
+        let summaries = [
+            super::HierarchyInteractionSummary {
+                first_community: 0,
+                second_community: 1,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            },
+            super::HierarchyInteractionSummary {
+                first_community: 1,
+                second_community: 2,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            },
+            super::HierarchyInteractionSummary {
+                first_community: 2,
+                second_community: 3,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            super::dense_screen_reachability_audit(4, &mapping, &summaries),
+            super::ScreenReachabilityAudit::Computed {
+                compared_ordered_node_pairs: 12,
+                overstated_pairs: 0,
+                understated_pairs: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn screen_reachability_audit_finds_paths_invented_by_node_contraction() {
+        // The screen merges vertices 0 and 1. One has the incoming tie and
+        // the other has the outgoing tie, so the quotient invents 2 -> 3.
+        let mapping = [Some(0), Some(0), Some(1), Some(2)];
+        let summaries = [
+            super::HierarchyInteractionSummary {
+                first_community: 0,
+                second_community: 2,
+                distinct_endpoint_pair_count: 1,
+                distinct_second_to_first_arc_count: 1,
+                ..Default::default()
+            },
+            super::HierarchyInteractionSummary {
+                first_community: 1,
+                second_community: 3,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            super::dense_screen_reachability_audit(3, &mapping, &summaries),
+            super::ScreenReachabilityAudit::Computed {
+                compared_ordered_node_pairs: 6,
+                overstated_pairs: 1,
+                understated_pairs: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn screen_reachability_audit_reports_budget_and_direction_limits() {
+        let large_mapping: Vec<_> = (0..501).map(Some).collect();
+        assert_eq!(
+            super::dense_screen_reachability_audit(501, &large_mapping, &[]),
+            super::ScreenReachabilityAudit::WorkBudgetExceeded
+        );
+
+        let unknown_direction = [super::HierarchyInteractionSummary {
+            first_community: 0,
+            second_community: 1,
+            distinct_endpoint_pair_count: 1,
+            ..Default::default()
+        }];
+        assert_eq!(
+            super::dense_screen_reachability_audit(2, &[Some(0), Some(1)], &unknown_direction),
+            super::ScreenReachabilityAudit::DirectionDataUnavailable
+        );
+    }
+
+    #[test]
+    fn screen_reachability_audit_bails_out_on_100k_vertices_and_one_million_summaries() {
+        const VERTEX_COUNT: usize = 100_000;
+        const SUMMARY_COUNT: usize = 1_000_000;
+        let mapping: Vec<_> = (0..VERTEX_COUNT).map(Some).collect();
+        let summaries = vec![super::HierarchyInteractionSummary::default(); SUMMARY_COUNT];
+        let started = std::time::Instant::now();
+        let audit = super::dense_screen_reachability_audit(VERTEX_COUNT, &mapping, &summaries);
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        assert_eq!(audit, super::ScreenReachabilityAudit::WorkBudgetExceeded);
+        println!(
+            "REACHABILITY_AUDIT_BUDGET vertices={VERTEX_COUNT} summaries={SUMMARY_COUNT} elapsed_ms={elapsed_ms:.3} result={audit:?}"
+        );
+    }
+
+    #[test]
+    fn dense_topology_overview_exposes_bounded_reachability_audit() {
+        let summaries: Vec<_> = (0..3)
+            .map(|first| super::HierarchyInteractionSummary {
+                first_community: first,
+                second_community: first + 1,
+                relationship_record_count: 1,
+                first_to_second_record_count: 1,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            })
+            .collect();
+        let analysis = super::CommunityAnalysis {
+            groups: (0..4)
+                .map(|index| vec![Uuid::from_u128(index as u128 + 1)])
+                .collect(),
+            hierarchy_levels: vec![(0..4).map(|index| vec![index]).collect()],
+            hierarchy_neighbors: vec![vec![vec![1], vec![0, 2], vec![1, 3], vec![2]]],
+            hierarchy_interactions: vec![summaries],
+            hierarchy_internal_out_volumes: vec![vec![0; 4]],
+            hierarchy_internal_in_volumes: vec![vec![0; 4]],
+            quotient_positions: vec![(32_768, 32_768); 4],
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+        let overview =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+        assert!(overview.aggregate_edges_complete);
+        assert!(matches!(
+            overview.screen_reachability_audit,
+            super::ScreenReachabilityAudit::Computed { .. }
+        ));
+        assert!(super::dense_screen_modularity_suffix(&overview).contains("reachability audit"));
+    }
+
+    #[test]
     fn desktop_launch_options_can_request_topology_after_case_open() {
         let case_path = "/tmp/demo.case.json".to_owned();
         let plain = super::parse_desktop_launch_options(&["--open-case".into(), case_path.clone()])
@@ -73519,6 +73862,14 @@ mod tests {
         assert!(compressed.nodes.len() < COMMUNITY_COUNT / 10);
         assert!(screen_folded_pairs > 0, "test must fold real quotient ties");
         assert!(compressed.aggregate_edges_complete);
+        assert!(matches!(
+            compressed.screen_reachability_audit,
+            super::ScreenReachabilityAudit::Computed {
+                overstated_pairs: 0,
+                understated_pairs: 0,
+                ..
+            }
+        ));
         assert_eq!(screen_folded_pairs + visible_pairs, expected_pairs);
         assert_eq!(screen_folded_records + visible_records, expected_records);
         assert_eq!(
@@ -77328,6 +77679,9 @@ mod tests {
             "modularity has resolution limits",
             "A negative ΔQ can occur when exact role equivalence folds disconnected nodes",
             "Q is one structural measure, not a total compression-quality score",
+            "bounded reachability audit compares ordered visible node pairs",
+            "+ counts pairs reachable only in the compressed graph",
+            "not computed for incomplete edge pages",
             "tries same-SCC neighbors first",
             "may merge across SCCs",
             "Preserve SCCs prevents screen merges across directed strongly connected components",
