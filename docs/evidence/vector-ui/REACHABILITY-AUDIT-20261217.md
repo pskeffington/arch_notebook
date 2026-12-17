@@ -20,7 +20,7 @@ The audit uses unique directed arcs and treats undirected records as reciprocal 
 |---|---|
 | Exact DAG fixture, identity grouping | **PASS** — all 12 ordered node pairs agree. |
 | Contraction counterexample | **PASS** — merging separate entry/exit vertices reports one invented ordered path (`+1`), no missing paths. |
-| Missing direction and work-budget cases | **PASS** — returns explicit unavailable states. A 100k-vertex / 1m-summary preflight returns `WorkBudgetExceeded` in 0.001 ms. |
+| Missing direction and work-budget cases | **PASS** — returns explicit unavailable states. A 100k-vertex / 1m-summary preflight returns `WorkBudgetExceeded` in 0.003 ms in the retained focused run. |
 | Production 10k-vertex folded cycle | **PASS** — the compressed overview computes its audit and asserts zero overstated and understated pairs. |
 | Production overview and help integration | **PASS** — the graph overview exposes the audit and help describes its semantics and limits. |
 | Full offline debug suite | **PASS** — 328 passed, 0 failed, 26 ignored; 270.09 s. |
@@ -45,6 +45,7 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUIL
 The release test executable SHA-256 is `08444453be825acb1c26f6b0436d7ab7cf24c145f54e9ea55d586c3e02e947a0`.
 
 Raw output: [full debug suite](REACHABILITY-AUDIT-FULL-DEBUG-20261217.log), [100k/1m debug stress](REACHABILITY-AUDIT-100K-1M-DEBUG-20261217.log), and [100k/1m release stress](REACHABILITY-AUDIT-100K-1M-RELEASE-20261217.log).
+Focused audit output: [reachability audit unit tests](REACHABILITY-AUDIT-UNIT-20261217.log).
 
 ## Remaining work
 
