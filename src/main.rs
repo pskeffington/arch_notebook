@@ -64060,7 +64060,7 @@ mod tests {
             .expect("completed chart frame discloses graph LOD");
         let canvas_node_count: usize = graph_lod
             .split(" → ")
-            .nth(1)
+            .last()
             .and_then(|tail| tail.split(" nodes").next())
             .expect("graph LOD reports its on-screen nodes")
             .parse()
