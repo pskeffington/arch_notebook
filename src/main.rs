@@ -42249,6 +42249,9 @@ struct DenseCommunityGraphNode {
     /// separate from `communities`, which counts base communities at the
     /// selected hierarchy level.
     quotient_vertex_count: usize,
+    /// Number of represented hierarchy quotient vertices grouped because
+    /// their weighted directed in/out contact profiles are identical.
+    role_equivalent_quotient_vertex_count: usize,
     center: egui::Pos2,
     entity_count: usize,
     /// Distinct adjacent on-screen quotient nodes, independent of edge paging.
@@ -43919,6 +43922,9 @@ struct DirectedScreenCompression {
     /// Degree volume internal to each live component, including quotient
     /// self-loops and arcs contracted by screen compression.
     internal_volume: Vec<usize>,
+    /// Number of hierarchy quotient vertices folded into each live root
+    /// solely by exact directed structural-role equivalence.
+    role_equivalent_vertex_count: Vec<usize>,
     total_volume: usize,
 }
 
@@ -43957,6 +43963,112 @@ fn directed_screen_merge_preserves_conductance(
     let merged_conductance =
         merged_volume.saturating_sub(merged_internal) as f64 / merged_denominator as f64;
     merged_conductance <= first_conductance && merged_conductance <= second_conductance
+}
+
+/// Fold unprotected quotient vertices that have identical weighted directed
+/// contacts into a role summary. Unlike modularity contraction, this groups
+/// structural twins that need not be adjacent to one another. Empty profiles
+/// are omitted (large-view isolates have their own explicit summary path).
+/// The profile uses the post-contraction quotient, so parallel hierarchy ties
+/// are already represented by exact aggregate in/out weights.
+fn directed_screen_fold_structural_twins(
+    compression: &mut DirectedScreenCompression,
+    visible_cells: &[Option<(i32, i32)>],
+    protected_vertices: &[bool],
+    edges: &[(usize, usize, usize, usize, bool)],
+    strong_component_by_vertex: Option<&[usize]>,
+    preserve_sccs: bool,
+) {
+    let vertex_count = compression.roots.len();
+    let mut profiles = vec![HashMap::<usize, (usize, usize)>::new(); vertex_count];
+    let mut neighbors = vec![Vec::new(); vertex_count];
+    let mut cut_or_weak_tie_endpoint = vec![false; vertex_count];
+    for &(first, second, forward, reverse, is_structural_cut) in edges {
+        if first >= vertex_count || second >= vertex_count || first == second {
+            continue;
+        }
+        let first = quotient_screen_component_root(&mut compression.roots, first);
+        let second = quotient_screen_component_root(&mut compression.roots, second);
+        if first == second {
+            continue;
+        }
+        let first_to_second = profiles[first].entry(second).or_default();
+        first_to_second.0 = first_to_second.0.saturating_add(forward);
+        first_to_second.1 = first_to_second.1.saturating_add(reverse);
+        let second_to_first = profiles[second].entry(first).or_default();
+        second_to_first.0 = second_to_first.0.saturating_add(reverse);
+        second_to_first.1 = second_to_first.1.saturating_add(forward);
+        neighbors[first].push(second);
+        neighbors[second].push(first);
+        if is_structural_cut {
+            cut_or_weak_tie_endpoint[first] = true;
+            cut_or_weak_tie_endpoint[second] = true;
+        }
+    }
+    for adjacent in &mut neighbors {
+        adjacent.sort_unstable();
+        adjacent.dedup();
+    }
+    let articulation_vertices = quotient_graph_articulation_vertices(&neighbors);
+
+    let mut equivalent =
+        HashMap::<(i32, i32, usize, Vec<(usize, usize, usize)>), Vec<usize>>::new();
+    for vertex in 0..vertex_count {
+        if compression.roots[vertex] != vertex
+            || protected_vertices.get(vertex).copied().unwrap_or(true)
+            || cut_or_weak_tie_endpoint[vertex]
+        {
+            continue;
+        }
+        let Some((cell_x, cell_y)) = visible_cells.get(vertex).copied().flatten() else {
+            continue;
+        };
+        let strong_component = if preserve_sccs {
+            let Some(strong_component) =
+                strong_component_by_vertex.and_then(|components| components.get(vertex))
+            else {
+                continue;
+            };
+            *strong_component
+        } else {
+            usize::MAX
+        };
+        let mut profile: Vec<_> = profiles[vertex]
+            .iter()
+            .filter_map(|(&neighbor, &(outgoing, incoming))| {
+                (outgoing > 0 || incoming > 0).then_some((neighbor, outgoing, incoming))
+            })
+            .collect();
+        profile.sort_unstable();
+        if profile.is_empty()
+            // Combining otherwise equivalent nodes on opposite sides of an
+            // articulation would erase the cut in the displayed quotient.
+            || profile
+                .iter()
+                .any(|(neighbor, _, _)| articulation_vertices.contains(neighbor))
+        {
+            continue;
+        }
+        equivalent
+            .entry((cell_x, cell_y, strong_component, profile))
+            .or_default()
+            .push(vertex);
+    }
+
+    for members in equivalent.into_values().filter(|members| members.len() > 1) {
+        let root = members[0];
+        compression.role_equivalent_vertex_count[root] = members.len();
+        for &child in &members[1..] {
+            compression.roots[child] = root;
+            compression.component_volume[root] = compression.component_volume[root]
+                .saturating_add(compression.component_volume[child]);
+            compression.internal_volume[root] = compression.internal_volume[root]
+                .saturating_add(compression.internal_volume[child]);
+            compression.component_volume[child] = 0;
+            compression.internal_volume[child] = 0;
+            compression.role_equivalent_vertex_count[child] = 0;
+        }
+    }
 }
 
 fn directed_quotient_screen_component_roots(
@@ -44092,6 +44204,7 @@ fn directed_quotient_screen_component_roots_with_scc_policy(
                 .map(|(out, input)| out.saturating_add(*input))
                 .collect(),
             internal_volume,
+            role_equivalent_vertex_count: vec![0; vertex_count],
             total_volume,
         };
     }
@@ -44243,7 +44356,8 @@ fn directed_quotient_screen_component_roots_with_scc_policy(
         }
         incompatible[root] = merged_incompatible;
     }
-    DirectedScreenCompression {
+    let vertex_count = parent.len();
+    let mut compression = DirectedScreenCompression {
         roots: parent,
         component_volume: out_volume
             .iter()
@@ -44251,8 +44365,18 @@ fn directed_quotient_screen_component_roots_with_scc_policy(
             .map(|(out, input)| out.saturating_add(*input))
             .collect(),
         internal_volume,
+        role_equivalent_vertex_count: vec![0; vertex_count],
         total_volume,
-    }
+    };
+    directed_screen_fold_structural_twins(
+        &mut compression,
+        visible_cells,
+        protected_vertices,
+        edges,
+        strong_component_by_vertex,
+        preserve_sccs,
+    );
+    compression
 }
 
 fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> String {
@@ -44260,7 +44384,7 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs to keep the overview bounded. Preserve SCCs prevents screen merges across directed strongly connected components and may leave more visible nodes. Every merge still requires positive directed modularity gain and non-worsening conductance. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_node_hover_text_with_proxy_anchor(
@@ -44335,7 +44459,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
     });
     let compression_summary = if node.quotient_vertex_count > 1 {
         format!(
-            "screen compression: {} quotient vertices represented across {} weakly connected component{}; {}; screen-folded ties={} distinct endpoint pairs / {} records ({} detected 2-edge-cut members); ties already internal to hierarchy groups={} endpoint pairs / {} records; merge rule=connected directed-modularity contraction constrained by conductance and structural cuts; large-view isolate summaries add no ties",
+            "screen compression: {} quotient vertices represented across {} weakly connected component{}; exact directed role-equivalent vertices grouped={}; {}; screen-folded ties={} distinct endpoint pairs / {} records ({} detected 2-edge-cut members); ties already internal to hierarchy groups={} endpoint pairs / {} records; ordinary merge rule=connected directed-modularity contraction constrained by conductance and structural cuts; role grouping adds no internal ties; large-view isolate summaries add no ties",
             node.quotient_vertex_count,
             node.quotient_connected_component_count,
             if node.quotient_connected_component_count == 1 {
@@ -44343,6 +44467,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
             } else {
                 "s"
             },
+            node.role_equivalent_quotient_vertex_count,
             strong_component_summary,
             node.internal_distinct_endpoint_pair_count,
             node.internal_record_count,
@@ -45130,7 +45255,16 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             hierarchy_vertex_to_node[hierarchy_community] = Some(node_id);
             let screen_root =
                 quotient_screen_component_root(&mut screen_compression.roots, hierarchy_community);
-            represented_quotient_components.insert(screen_root);
+            if represented_quotient_components.insert(screen_root) {
+                node.role_equivalent_quotient_vertex_count =
+                    node.role_equivalent_quotient_vertex_count.saturating_add(
+                        screen_compression
+                            .role_equivalent_vertex_count
+                            .get(screen_root)
+                            .copied()
+                            .unwrap_or(0),
+                    );
+            }
             component_root = Some(screen_root);
             if let Some(core_number) = core_numbers.get(hierarchy_community).copied() {
                 node.quotient_core_range = Some(
@@ -62742,6 +62876,219 @@ mod tests {
         assert!(sparse_hub_to_hub_tie < 0.0);
         assert_eq!(super::quotient_modularity_merge_gain(0, 8, 7, 100), -0.56);
         assert_eq!(super::quotient_modularity_merge_gain(1, 100, 100, 0), 0.0);
+    }
+
+    #[test]
+    fn directed_screen_role_fold_groups_exact_nonadjacent_contact_twins() {
+        let mut compression = super::DirectedScreenCompression {
+            roots: (0..4).collect(),
+            component_volume: vec![4, 4, 8, 2],
+            internal_volume: vec![0; 4],
+            role_equivalent_vertex_count: vec![0; 4],
+            total_volume: 18,
+        };
+        let edges = [
+            (0, 2, 3, 0, false),
+            (1, 2, 3, 0, false),
+            (2, 3, 1, 0, false),
+            (3, 0, 1, 0, false),
+            (3, 1, 1, 0, false),
+        ];
+        super::directed_screen_fold_structural_twins(
+            &mut compression,
+            &[Some((0, 0)); 4],
+            &[false; 4],
+            &edges,
+            None,
+            false,
+        );
+
+        assert_eq!(compression.roots[0], compression.roots[1]);
+        assert_ne!(compression.roots[0], compression.roots[2]);
+        assert_eq!(compression.component_volume[compression.roots[0]], 8);
+        assert_eq!(compression.internal_volume[compression.roots[0]], 0);
+        assert_eq!(
+            compression.role_equivalent_vertex_count[compression.roots[0]],
+            2
+        );
+        assert_eq!(compression.roots[3], 3);
+    }
+
+    #[test]
+    fn directed_screen_role_fold_respects_direction_and_protected_anchors() {
+        let edges = [
+            (0, 2, 2, 0, false),
+            (1, 2, 0, 2, false),
+            (2, 3, 1, 0, false),
+            (3, 0, 1, 0, false),
+            (3, 1, 1, 0, false),
+        ];
+        let mut direction_sensitive = super::DirectedScreenCompression {
+            roots: (0..4).collect(),
+            component_volume: vec![2, 2, 4, 2],
+            internal_volume: vec![0; 4],
+            role_equivalent_vertex_count: vec![0; 4],
+            total_volume: 10,
+        };
+        super::directed_screen_fold_structural_twins(
+            &mut direction_sensitive,
+            &[Some((0, 0)); 4],
+            &[false; 4],
+            &edges,
+            None,
+            false,
+        );
+        assert_ne!(direction_sensitive.roots[0], direction_sensitive.roots[1]);
+
+        let mut protected = super::DirectedScreenCompression {
+            roots: (0..4).collect(),
+            component_volume: vec![4, 4, 8, 2],
+            internal_volume: vec![0; 4],
+            role_equivalent_vertex_count: vec![0; 4],
+            total_volume: 18,
+        };
+        let matching_edges = [
+            (0, 2, 3, 0, false),
+            (1, 2, 3, 0, false),
+            (2, 3, 1, 0, false),
+            (3, 0, 1, 0, false),
+            (3, 1, 1, 0, false),
+        ];
+        super::directed_screen_fold_structural_twins(
+            &mut protected,
+            &[Some((0, 0)); 4],
+            &[true, false, true, true],
+            &matching_edges,
+            None,
+            false,
+        );
+        assert_ne!(protected.roots[0], protected.roots[1]);
+
+        let mut cut_guarded = super::DirectedScreenCompression {
+            roots: (0..4).collect(),
+            component_volume: vec![4, 4, 8, 2],
+            internal_volume: vec![0; 4],
+            role_equivalent_vertex_count: vec![0; 4],
+            total_volume: 18,
+        };
+        let mut cut_edges = matching_edges;
+        cut_edges[0].4 = true;
+        super::directed_screen_fold_structural_twins(
+            &mut cut_guarded,
+            &[Some((0, 0)); 4],
+            &[false; 4],
+            &cut_edges,
+            None,
+            false,
+        );
+        assert_ne!(cut_guarded.roots[0], cut_guarded.roots[1]);
+    }
+
+    #[test]
+    fn directed_screen_role_fold_scales_on_1300_vertices_and_196_ties() {
+        const VERTEX_COUNT: usize = 1_300;
+        let mut edges = Vec::new();
+        for role in 0..49 {
+            let first_source = role * 2;
+            let second_source = first_source + 1;
+            let first_target = 196 + role * 2;
+            let second_target = first_target + 1;
+            for source in [first_source, second_source] {
+                edges.push((source, first_target, 1, 0, false));
+                edges.push((source, second_target, 1, 0, false));
+            }
+        }
+        assert_eq!(edges.len(), 196);
+        let mut compression = super::DirectedScreenCompression {
+            roots: (0..VERTEX_COUNT).collect(),
+            component_volume: vec![0; VERTEX_COUNT],
+            internal_volume: vec![0; VERTEX_COUNT],
+            role_equivalent_vertex_count: vec![0; VERTEX_COUNT],
+            total_volume: 392,
+        };
+        super::directed_screen_fold_structural_twins(
+            &mut compression,
+            &[Some((0, 0)); VERTEX_COUNT],
+            &vec![false; VERTEX_COUNT],
+            &edges,
+            None,
+            false,
+        );
+
+        let folded_role_pairs = (0..49)
+            .filter(|role| compression.roots[role * 2] == compression.roots[role * 2 + 1])
+            .count();
+        assert_eq!(folded_role_pairs, 49);
+        assert_eq!(edges.len(), 196, "role folding creates no source ties");
+        assert_eq!(
+            compression
+                .role_equivalent_vertex_count
+                .iter()
+                .sum::<usize>(),
+            196
+        );
+        let mut quotient_edges = std::collections::HashMap::new();
+        for &(first, second, forward, reverse, _) in &edges {
+            let first = compression.roots[first];
+            let second = compression.roots[second];
+            assert_ne!(first, second, "role fold must not invent internal ties");
+            let (pair, weights) = if first < second {
+                ((first, second), (forward, reverse))
+            } else {
+                ((second, first), (reverse, forward))
+            };
+            let entry: &mut (usize, usize) = quotient_edges.entry(pair).or_default();
+            entry.0 += weights.0;
+            entry.1 += weights.1;
+        }
+        assert_eq!(
+            quotient_edges
+                .values()
+                .map(|(forward, reverse)| forward + reverse)
+                .sum::<usize>(),
+            196,
+            "aggregate directed contact volume is conserved"
+        );
+    }
+
+    #[test]
+    fn directed_screen_role_fold_respects_preserve_scc_policy_in_production_path() {
+        let edges = [
+            (0, 2, 3, 0, false),
+            (1, 2, 3, 0, false),
+            (2, 3, 1, 0, false),
+            (3, 0, 1, 0, false),
+            (3, 1, 1, 0, false),
+        ];
+        let components = [0, 1, 2, 3];
+        let cells = [Some((0, 0)); 4];
+        let protected = [false, false, true, true];
+        let internal = [0; 4];
+
+        let bounded = super::directed_quotient_screen_component_roots_with_scc_policy(
+            4,
+            &cells,
+            &protected,
+            &internal,
+            &internal,
+            &edges,
+            Some(&components),
+            false,
+        );
+        assert_eq!(bounded.roots[0], bounded.roots[1]);
+        assert_ne!(bounded.roots[0], bounded.roots[2]);
+
+        let preserving = super::directed_quotient_screen_component_roots_with_scc_policy(
+            4,
+            &cells,
+            &protected,
+            &internal,
+            &internal,
+            &edges,
+            Some(&components),
+            true,
+        );
+        assert_ne!(preserving.roots[0], preserving.roots[1]);
     }
 
     #[test]
