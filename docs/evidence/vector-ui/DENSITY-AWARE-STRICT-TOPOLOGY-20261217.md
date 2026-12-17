@@ -75,6 +75,14 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUIL
 
 **PASS**, exit 0; 1 passed. The case retained 100 hubs/proxies/articulation entities across 100 quotient nodes, with `SCREEN Q +0.989 · ΔQ +0.000 · 100/100` and 2.020 px full-glyph clearance. Cold/warm graph frames: 10.184/5.752 ms; test elapsed 1.397 s; peak RSS after analysis: 801,440 KiB. The input is synthetic and does not substitute for the real Clinton corpus.
 
+Large quotient UI command:
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1
+```
+
+**PASS**, exit 0; 1 passed. The synthetic 100k-entity / 1m-link case produced 10k communities, 46 visible quotient nodes, and 47 selected/painted quotient edges while paging 240 source ties. The forced single-cell 10k-group fold produced 2 screen nodes / 1 edge and conserved 99,980 folded pairs, 49,999,996 folded records, and 9,998 folded cut members; 20 pairs, 5,004 records, and 2 cut members remained visible. Maximum preparation frame: 6.494 ms (dense-overview preparation 0.270 ms); maximum warmed frame: 0.961 ms. This is a synthetic optimized headless result, not native rendering or real-corpus acceptance.
+
 ## Result and open acceptance
 
 The previous strict geometry assertion failed with two nodes at the same center. After density-aware sizing, strict and hub-skew stress checks passed without changing graph-level contraction policy. Placement now checks complete visual bounds, including topology rings, and click/hover picking share the scaled target. Optimized headless stress frames pass the 16.7 ms reference budget in the tested fixtures. This does not establish native GPU/compositor timing or analyst readability. Native desktop interaction and rendered appearance, and graph compression on the real Clinton corpus remain open. This evidence does not establish those acceptance gates.
