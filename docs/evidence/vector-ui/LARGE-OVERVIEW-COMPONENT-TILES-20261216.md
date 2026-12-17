@@ -36,7 +36,7 @@ Observed result: **PASS**, 1 passed, 0 failed; `SMALL_COMPONENT_SUMMARY vertices
 
 SHA-256: `ba5fc2bc708d0b95e517da73718838202120dc5fcf8b3b5fbd04a5556d3fff94`
 
-The native release build opened this deterministic 1,300-entity / 98-relationship case. The view reports 1,202 topology communities, 57 on-screen nodes, zero external edges, zero screen-folded ties, and 98 group-internal pairs. This demonstrates the new grouping and disclosure in the app. **Visual readability FAIL:** the canvas remains mostly unlabelled marks and the screenshot shows viewport clipping; this is not yet an analyst-ready overview. No hover/click interaction review was completed.
+This first native release capture predates component-count badges and shows the unlabelled baseline. The badge iteration capture below was opened on the same deterministic 1,300-entity / 98-relationship fixture before the final viewport clamp. The view reports 1,202 topology communities, 57 on-screen nodes, zero external edges, zero screen-folded ties, and 98 group-internal pairs. This demonstrates the new grouping and disclosure in the app. **Visual readability FAIL:** the canvas remains mostly unlabelled marks and the screenshot shows viewport clipping; this is not yet an analyst-ready overview. No hover/click interaction review was completed.
 
 ## Component badge and viewport iteration
 
