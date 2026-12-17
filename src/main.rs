@@ -62654,7 +62654,28 @@ mod tests {
 
     #[test]
     fn open_topology_launch_starts_analysis_after_successful_case_load() {
-        let case = super::demo_case();
+        let mut case = super::demo_case();
+        let dense_entities: Vec<_> = (0..1_100)
+            .map(|index| {
+                let mut entity = layout_entity(
+                    &format!("Launch topology entity {index:04}"),
+                    "PERSON",
+                    false,
+                );
+                entity.id = Uuid::from_u128(100_000 + index as u128);
+                let entity_id = entity.id;
+                case.entities.push(entity);
+                entity_id
+            })
+            .collect();
+        for index in 0..dense_entities.len() {
+            let mut link = case.links[0].clone();
+            link.from = dense_entities[index];
+            link.to = dense_entities[(index + 1) % dense_entities.len()];
+            link.label = "ASSOCIATED WITH".into();
+            link.directed = true;
+            case.links.push(link);
+        }
         let case_path = "/tmp/open-topology-after-load.case.json".to_owned();
         let disk_case_json = serde_json::to_string(&case).expect("serialize fixture case");
         let saved_fingerprint = super::case_fingerprint(&case).expect("fingerprint fixture case");
@@ -62678,6 +62699,24 @@ mod tests {
         assert!(app.status.contains("COMMUNITY DETECTION RUNNING"));
         finish_community_analysis_worker(&mut app);
         assert!(app.community_analysis.is_some());
+        assert!(app.chart_topology_focus.is_none());
+
+        let shapes = render_headless_app_frame(
+            &egui::Context::default(),
+            &mut app,
+            &mut eframe::Frame::_new_kittest(),
+            0.0,
+            Vec::new(),
+        );
+        let labels = collect_headless_texts(&shapes);
+        let graph_lod = labels
+            .iter()
+            .find(|label| label.starts_with("GRAPH LOD ·"))
+            .expect("direct topology launch displays the quotient graph");
+        assert!(
+            !graph_lod.contains("→ 0 on-screen nodes"),
+            "direct topology launch must paint its initial quotient: {graph_lod}"
+        );
     }
 
     #[test]
@@ -76039,6 +76078,24 @@ mod tests {
                 .iter()
                 .any(|label| label.contains("PARENT DETAIL")),
             "focused parent scope should be visible after the worker publishes"
+        );
+        let focused_text = collect_headless_texts(&focused_shapes);
+        let graph_lod = focused_text
+            .iter()
+            .find(|label| label.starts_with("GRAPH LOD ·"))
+            .expect("focused parent canvas should publish its graph LOD summary");
+        assert!(
+            !graph_lod.contains("→ 0 on-screen nodes"),
+            "parent drill-down must keep at least one quotient node visible: {graph_lod}"
+        );
+        assert!(
+            focused_shapes.iter().any(|clipped| matches!(
+                &clipped.shape,
+                egui::epaint::Shape::Circle(circle)
+                    if circle.stroke.color == egui::Color32::from_gray(225)
+                        && (3.0..=9.0).contains(&circle.radius)
+            )),
+            "parent drill-down must paint a clickable topology node"
         );
     }
 
