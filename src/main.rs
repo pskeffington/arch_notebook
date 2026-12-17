@@ -1345,17 +1345,27 @@ fn build_hierarchy_interactions(
             ) else {
                 continue;
             };
-            let (pair, first_to_second, second_to_first) = if first < second {
+            let (
+                pair,
+                first_to_second,
+                second_to_first,
+                distinct_first_to_second,
+                distinct_second_to_first,
+            ) = if first <= second {
                 (
                     (*first, *second),
                     interaction.first_to_second_record_count,
                     interaction.second_to_first_record_count,
+                    interaction.distinct_first_to_second_arc_count,
+                    interaction.distinct_second_to_first_arc_count,
                 )
             } else {
                 (
                     (*second, *first),
                     interaction.second_to_first_record_count,
                     interaction.first_to_second_record_count,
+                    interaction.distinct_second_to_first_arc_count,
+                    interaction.distinct_first_to_second_arc_count,
                 )
             };
             let summary = summaries
@@ -1370,10 +1380,8 @@ fn build_hierarchy_interactions(
             summary.second_to_first_record_count += second_to_first;
             summary.undirected_record_count += interaction.undirected_record_count;
             summary.distinct_endpoint_pair_count += interaction.distinct_endpoint_pair_count;
-            summary.distinct_first_to_second_arc_count +=
-                interaction.distinct_first_to_second_arc_count;
-            summary.distinct_second_to_first_arc_count +=
-                interaction.distinct_second_to_first_arc_count;
+            summary.distinct_first_to_second_arc_count += distinct_first_to_second;
+            summary.distinct_second_to_first_arc_count += distinct_second_to_first;
             summary.source_interaction_count += 1;
         }
 
@@ -34858,13 +34866,20 @@ impl eframe::App for App {
                                     egui::FontId::proportional(8.0),
                                     egui::Color32::from_rgb(177, 193, 205),
                                 );
+                                p.text(
+                                    rect.left_top() + egui::vec2(16.0, 94.0),
+                                    egui::Align2::LEFT_TOP,
+                                    dense_screen_modularity_suffix(&community_graph_overview),
+                                    egui::FontId::proportional(8.0),
+                                    egui::Color32::from_rgb(154, 207, 220),
+                                );
                                 if community_graph_overview
                                     .nodes
                                     .iter()
                                     .any(|node| node.is_disconnected_component_tile)
                                 {
                                     p.text(
-                                        rect.left_top() + egui::vec2(16.0, 114.0),
+                                        rect.left_top() + egui::vec2(16.0, 128.0),
                                         egui::Align2::LEFT_TOP,
                                         "TILE BADGE = weak components · hover = members and internal ties",
                                         egui::FontId::proportional(8.0),
@@ -34885,7 +34900,7 @@ impl eframe::App for App {
                                         "ties on this page"
                                     };
                                     p.text(
-                                        rect.left_top() + egui::vec2(16.0, 98.0),
+                                        rect.left_top() + egui::vec2(16.0, 112.0),
                                         egui::Align2::LEFT_TOP,
                                         if self.show_all_topology_edges {
                                             format!(
@@ -34928,7 +34943,7 @@ impl eframe::App for App {
                             }
                             if self.chart_topology_focus.is_some() {
                                 p.text(
-                                    rect.left_top() + egui::vec2(16.0, 134.0),
+                                    rect.left_top() + egui::vec2(16.0, 148.0),
                                     egui::Align2::LEFT_TOP,
                                     format!(
                                         "PARENT DETAIL · {} communities · {} boundary ties / {} endpoint pairs / {} records",
@@ -42925,6 +42940,14 @@ struct DenseCommunityGraphOverview {
     boundary_interaction_count: usize,
     boundary_record_count: usize,
     boundary_distinct_endpoint_pair_count: usize,
+    /// Directed modularity of the final screen-node partition on the visible
+    /// induced hierarchy graph. The baseline below scores the same visible
+    /// graph with each hierarchy vertex left uncompressed.
+    screen_directed_modularity_micros: Option<i32>,
+    screen_uncompressed_modularity_micros: Option<i32>,
+    screen_modularity_visible_vertex_count: usize,
+    screen_modularity_total_vertex_count: usize,
+    screen_modularity_uses_reciprocal_pair_fallback: bool,
 }
 
 #[derive(Clone)]
@@ -44654,8 +44677,193 @@ fn dense_topology_modularity_label(
     )
 }
 
+/// Incremental directed modularity totals for the final screen partition.
+/// The renderer feeds exact internal hierarchy arcs and complete quotient
+/// interactions while it already walks those summaries for edge disclosure.
+#[derive(Debug)]
+struct DenseScreenModularityAccumulator {
+    internal_arc_weight: Vec<u128>,
+    out_strength: Vec<u128>,
+    in_strength: Vec<u128>,
+    used_reciprocal_pair_fallback: bool,
+}
+
+impl DenseScreenModularityAccumulator {
+    fn new(screen_node_count: usize) -> Option<Self> {
+        (screen_node_count > 0).then(|| Self {
+            internal_arc_weight: vec![0; screen_node_count],
+            out_strength: vec![0; screen_node_count],
+            in_strength: vec![0; screen_node_count],
+            used_reciprocal_pair_fallback: false,
+        })
+    }
+
+    fn add_hierarchy_internal_arcs(&mut self, node: usize, out: usize, incoming: usize) -> bool {
+        if out != incoming {
+            return false;
+        }
+        let (Some(internal), Some(out_strength), Some(in_strength)) = (
+            self.internal_arc_weight.get_mut(node),
+            self.out_strength.get_mut(node),
+            self.in_strength.get_mut(node),
+        ) else {
+            return false;
+        };
+        *internal = internal.saturating_add(out as u128);
+        *out_strength = out_strength.saturating_add(out as u128);
+        *in_strength = in_strength.saturating_add(incoming as u128);
+        true
+    }
+
+    fn add_interaction(
+        &mut self,
+        first_node: usize,
+        second_node: usize,
+        forward: usize,
+        reverse: usize,
+    ) -> bool {
+        if first_node >= self.out_strength.len() || second_node >= self.out_strength.len() {
+            return false;
+        }
+        let forward = forward as u128;
+        let reverse = reverse as u128;
+        self.out_strength[first_node] = self.out_strength[first_node].saturating_add(forward);
+        self.in_strength[second_node] = self.in_strength[second_node].saturating_add(forward);
+        self.out_strength[second_node] = self.out_strength[second_node].saturating_add(reverse);
+        self.in_strength[first_node] = self.in_strength[first_node].saturating_add(reverse);
+        if first_node == second_node {
+            let Some(internal) = self.internal_arc_weight.get_mut(first_node) else {
+                return false;
+            };
+            *internal = internal.saturating_add(forward).saturating_add(reverse);
+        }
+        true
+    }
+
+    fn score_micros(&self) -> Option<i32> {
+        let total_arc_weight: u128 = self.out_strength.iter().sum();
+        let total_in_arc_weight: u128 = self.in_strength.iter().sum();
+        if total_arc_weight == 0 || total_in_arc_weight != total_arc_weight {
+            return None;
+        }
+        let total = total_arc_weight as f64;
+        let modularity = (0..self.out_strength.len())
+            .map(|node| {
+                self.internal_arc_weight[node] as f64 / total
+                    - (self.out_strength[node] as f64 * self.in_strength[node] as f64)
+                        / (total * total)
+            })
+            .sum::<f64>();
+        Some((modularity * 1_000_000.0).round() as i32)
+    }
+}
+
+/// Testable form of the renderer's visible-induced comparison. The screen
+/// partition and singleton hierarchy baseline are evaluated on the same
+/// induced graph, omitting arcs with either endpoint outside the viewport.
+#[cfg(test)]
+fn dense_screen_partition_modularity_scores(
+    screen_node_count: usize,
+    hierarchy_vertex_to_node: &[Option<usize>],
+    hierarchy_internal_out_volumes: &[usize],
+    hierarchy_internal_in_volumes: &[usize],
+    interactions: &[HierarchyInteractionSummary],
+) -> Option<(i32, i32, usize)> {
+    if hierarchy_vertex_to_node.is_empty()
+        || hierarchy_internal_out_volumes.len() != hierarchy_vertex_to_node.len()
+        || hierarchy_internal_in_volumes.len() != hierarchy_vertex_to_node.len()
+    {
+        return None;
+    }
+    let visible_vertex_count = hierarchy_vertex_to_node.iter().flatten().count();
+    if visible_vertex_count == 0 {
+        return None;
+    }
+    let mut screen_accumulator = DenseScreenModularityAccumulator::new(screen_node_count)?;
+    let mut hierarchy_accumulator = DenseScreenModularityAccumulator::new(visible_vertex_count)?;
+    let mut visible_vertex_to_local = vec![None; hierarchy_vertex_to_node.len()];
+    let mut next_local_vertex = 0;
+    for (vertex, mapped_node) in hierarchy_vertex_to_node.iter().enumerate() {
+        let Some(node) = mapped_node else {
+            continue;
+        };
+        if !screen_accumulator.add_hierarchy_internal_arcs(
+            *node,
+            *hierarchy_internal_out_volumes.get(vertex)?,
+            *hierarchy_internal_in_volumes.get(vertex)?,
+        ) || !hierarchy_accumulator.add_hierarchy_internal_arcs(
+            next_local_vertex,
+            *hierarchy_internal_out_volumes.get(vertex)?,
+            *hierarchy_internal_in_volumes.get(vertex)?,
+        ) {
+            return None;
+        }
+        visible_vertex_to_local[vertex] = Some(next_local_vertex);
+        next_local_vertex += 1;
+    }
+    for interaction in interactions {
+        let (Some(Some(first_node)), Some(Some(second_node))) = (
+            hierarchy_vertex_to_node.get(interaction.first_community),
+            hierarchy_vertex_to_node.get(interaction.second_community),
+        ) else {
+            continue;
+        };
+        let (Some(Some(first_local)), Some(Some(second_local))) = (
+            visible_vertex_to_local.get(interaction.first_community),
+            visible_vertex_to_local.get(interaction.second_community),
+        ) else {
+            return None;
+        };
+        let mut forward = interaction.distinct_first_to_second_arc_count;
+        let mut reverse = interaction.distinct_second_to_first_arc_count;
+        if forward.saturating_add(reverse) == 0 {
+            forward = interaction.distinct_endpoint_pair_count;
+            reverse = interaction.distinct_endpoint_pair_count;
+            screen_accumulator.used_reciprocal_pair_fallback = true;
+            hierarchy_accumulator.used_reciprocal_pair_fallback = true;
+        }
+        if !screen_accumulator.add_interaction(*first_node, *second_node, forward, reverse)
+            || !hierarchy_accumulator.add_interaction(*first_local, *second_local, forward, reverse)
+        {
+            return None;
+        }
+    }
+    Some((
+        screen_accumulator.score_micros()?,
+        hierarchy_accumulator.score_micros()?,
+        visible_vertex_count,
+    ))
+}
+
+fn dense_screen_modularity_suffix(overview: &DenseCommunityGraphOverview) -> String {
+    let (Some(screen_score), Some(uncompressed_score)) = (
+        overview.screen_directed_modularity_micros,
+        overview.screen_uncompressed_modularity_micros,
+    ) else {
+        return "visible-induced Q n/a · distinct-arc summary unavailable".to_owned();
+    };
+    let delta = screen_score.saturating_sub(uncompressed_score);
+    let fallback_suffix = overview
+        .screen_modularity_uses_reciprocal_pair_fallback
+        .then_some(" · PAIR EST.")
+        .unwrap_or_default();
+    format!(
+        "SCREEN Q{}{:+.3} · ΔQ {:+.3} · {}/{}{}",
+        if fallback_suffix.is_empty() {
+            " "
+        } else {
+            "≈"
+        },
+        screen_score as f64 / 1_000_000.0,
+        delta as f64 / 1_000_000.0,
+        overview.screen_modularity_visible_vertex_count,
+        overview.screen_modularity_total_vertex_count,
+        fallback_suffix,
+    )
+}
+
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -45969,14 +46177,111 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     // Summarize complete directed boundary volume per visible screen node.
     // Use worker-built hierarchy summaries when available, independent of the
     // rendered edge budget. Compatibility previews aggregate their full input.
+    let total_modularity_vertices = focus_vertices.map_or(topology_community_count, Vec::len);
+    let visible_modularity_vertices = hierarchy_vertex_to_node.iter().flatten().count();
+    overview.screen_modularity_visible_vertex_count = visible_modularity_vertices;
+    overview.screen_modularity_total_vertex_count = total_modularity_vertices;
+    let mut hierarchy_vertex_to_local = vec![None; hierarchy_vertex_to_node.len()];
+    let mut next_local_vertex = 0;
+    for (vertex, mapped_node) in hierarchy_vertex_to_node.iter().enumerate() {
+        if mapped_node.is_some() {
+            hierarchy_vertex_to_local[vertex] = Some(next_local_vertex);
+            next_local_vertex += 1;
+        }
+    }
+    let mut screen_modularity_accumulator = None;
+    let mut uncompressed_modularity_accumulator = None;
+    if visible_modularity_vertices > 0 {
+        if let Some((internal_out, internal_in)) = analysis
+            .hierarchy_internal_out_volumes
+            .get(hierarchy_level)
+            .zip(analysis.hierarchy_internal_in_volumes.get(hierarchy_level))
+            && internal_out.len() == hierarchy_vertex_to_node.len()
+            && internal_in.len() == hierarchy_vertex_to_node.len()
+        {
+            let mut screen = DenseScreenModularityAccumulator::new(overview.nodes.len());
+            let mut uncompressed =
+                DenseScreenModularityAccumulator::new(visible_modularity_vertices);
+            for (vertex, mapped_node) in hierarchy_vertex_to_node.iter().enumerate() {
+                let Some(node) = mapped_node else {
+                    continue;
+                };
+                let Some(local_vertex) = hierarchy_vertex_to_local[vertex] else {
+                    screen = None;
+                    uncompressed = None;
+                    break;
+                };
+                if !screen.as_mut().is_some_and(|accumulator| {
+                    accumulator.add_hierarchy_internal_arcs(
+                        *node,
+                        internal_out[vertex],
+                        internal_in[vertex],
+                    )
+                }) || !uncompressed.as_mut().is_some_and(|accumulator| {
+                    accumulator.add_hierarchy_internal_arcs(
+                        local_vertex,
+                        internal_out[vertex],
+                        internal_in[vertex],
+                    )
+                }) {
+                    screen = None;
+                    uncompressed = None;
+                    break;
+                }
+            }
+            screen_modularity_accumulator = screen;
+            uncompressed_modularity_accumulator = uncompressed;
+        }
+    }
     if let Some(summaries) = analysis.hierarchy_interactions.get(hierarchy_level) {
         for summary in summaries {
-            let (Some(Some(first_node)), Some(Some(second_node))) = (
+            let (Some(first_node_slot), Some(second_node_slot)) = (
                 hierarchy_vertex_to_node.get(summary.first_community),
                 hierarchy_vertex_to_node.get(summary.second_community),
             ) else {
+                screen_modularity_accumulator = None;
+                uncompressed_modularity_accumulator = None;
                 continue;
             };
+            let (Some(first_node), Some(second_node)) = (first_node_slot, second_node_slot) else {
+                // Interactions with an offscreen hierarchy vertex are outside
+                // this visible-induced graph and are excluded from both Qs.
+                continue;
+            };
+            let (Some(first_local), Some(second_local)) = (
+                hierarchy_vertex_to_local[summary.first_community],
+                hierarchy_vertex_to_local[summary.second_community],
+            ) else {
+                screen_modularity_accumulator = None;
+                uncompressed_modularity_accumulator = None;
+                continue;
+            };
+            let mut forward = summary.distinct_first_to_second_arc_count;
+            let mut reverse = summary.distinct_second_to_first_arc_count;
+            if forward.saturating_add(reverse) == 0 {
+                forward = summary.distinct_endpoint_pair_count;
+                reverse = summary.distinct_endpoint_pair_count;
+                if let Some(accumulator) = screen_modularity_accumulator.as_mut() {
+                    accumulator.used_reciprocal_pair_fallback = true;
+                }
+                if let Some(accumulator) = uncompressed_modularity_accumulator.as_mut() {
+                    accumulator.used_reciprocal_pair_fallback = true;
+                }
+            }
+            let interaction_scores_ok = match (
+                screen_modularity_accumulator.as_mut(),
+                uncompressed_modularity_accumulator.as_mut(),
+            ) {
+                (Some(screen), Some(uncompressed)) => {
+                    screen.add_interaction(*first_node, *second_node, forward, reverse)
+                        && uncompressed.add_interaction(first_local, second_local, forward, reverse)
+                }
+                _ => false,
+            };
+            if !interaction_scores_ok {
+                screen_modularity_accumulator = None;
+                uncompressed_modularity_accumulator = None;
+            }
             if first_node == second_node {
                 continue;
             }
@@ -45994,6 +46299,8 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                 summary.undirected_record_count;
         }
     } else {
+        screen_modularity_accumulator = None;
+        uncompressed_modularity_accumulator = None;
         for interaction in &analysis.interactions {
             let (Some(Some(first)), Some(Some(second))) = (
                 base_to_hierarchy.get(interaction.first_community),
@@ -46050,6 +46357,13 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     }
 
     overview.edges = edges.into_values().collect();
+    overview.screen_modularity_uses_reciprocal_pair_fallback = screen_modularity_accumulator
+        .as_ref()
+        .is_some_and(|accumulator| accumulator.used_reciprocal_pair_fallback);
+    overview.screen_directed_modularity_micros =
+        screen_modularity_accumulator.and_then(|accumulator| accumulator.score_micros());
+    overview.screen_uncompressed_modularity_micros =
+        uncompressed_modularity_accumulator.and_then(|accumulator| accumulator.score_micros());
     (
         overview.overview_edge_indices,
         overview.overview_uses_reachability_reduction,
@@ -63630,6 +63944,96 @@ mod tests {
     }
 
     #[test]
+    fn screen_partition_modularity_compares_folds_on_the_same_visible_induced_graph() {
+        let interactions = [
+            super::HierarchyInteractionSummary {
+                first_community: 0,
+                second_community: 1,
+                distinct_first_to_second_arc_count: 1,
+                distinct_second_to_first_arc_count: 1,
+                ..Default::default()
+            },
+            super::HierarchyInteractionSummary {
+                first_community: 2,
+                second_community: 3,
+                distinct_first_to_second_arc_count: 1,
+                distinct_second_to_first_arc_count: 1,
+                ..Default::default()
+            },
+        ];
+        let internal = [0; 4];
+        let separate_screen_nodes = [Some(0), Some(1), Some(2), Some(3)];
+        assert_eq!(
+            super::dense_screen_partition_modularity_scores(
+                4,
+                &separate_screen_nodes,
+                &internal,
+                &internal,
+                &interactions,
+            ),
+            Some((-250_000, -250_000, 4)),
+            "singleton screen and uncompressed partitions score on the same graph"
+        );
+
+        let pair_communities = [Some(0), Some(0), Some(1), Some(1)];
+        assert_eq!(
+            super::dense_screen_partition_modularity_scores(
+                2,
+                &pair_communities,
+                &internal,
+                &internal,
+                &interactions,
+            ),
+            Some((500_000, -250_000, 4)),
+            "folding reciprocal pairs reports screen Q and its change from singletons"
+        );
+
+        let one_screen_node = [Some(0); 4];
+        assert_eq!(
+            super::dense_screen_partition_modularity_scores(
+                1,
+                &one_screen_node,
+                &internal,
+                &internal,
+                &interactions,
+            ),
+            Some((0, -250_000, 4)),
+            "one screen node reports Q and its change from the same baseline"
+        );
+
+        let partial_view = [Some(0), Some(1), None, Some(2)];
+        assert_eq!(
+            super::dense_screen_partition_modularity_scores(
+                3,
+                &partial_view,
+                &internal,
+                &internal,
+                &interactions,
+            ),
+            Some((-500_000, -500_000, 3)),
+            "partial view scores only its visible induced reciprocal pair and isolate"
+        );
+
+        let pair_count_only = [super::HierarchyInteractionSummary {
+            first_community: 0,
+            second_community: 1,
+            distinct_endpoint_pair_count: 3,
+            ..Default::default()
+        }];
+        assert_eq!(
+            super::dense_screen_partition_modularity_scores(
+                1,
+                &[Some(0), Some(0)],
+                &[0, 0],
+                &[0, 0],
+                &pair_count_only,
+            ),
+            Some((0, -500_000, 2)),
+            "missing directional arc totals use the established reciprocal-pair estimate"
+        );
+    }
+
+    #[test]
     fn quotient_bridges_match_edge_removal_oracle_and_survive_screen_compression() {
         for node_count in 0..=5 {
             let possible_edges: Vec<_> = (0..node_count)
@@ -72393,6 +72797,20 @@ mod tests {
         ];
         let (hierarchy_interactions, _) =
             super::build_hierarchy_interactions(&interactions, &hierarchy_levels, COMMUNITY_COUNT);
+        let cross_community_record_count = interactions
+            .iter()
+            .map(|interaction| interaction.relationship_record_count)
+            .sum();
+        let all_hierarchy_vertices: Vec<_> = (0..COMMUNITY_COUNT).map(Some).collect();
+        let hierarchy_internal_arcs = vec![0; COMMUNITY_COUNT];
+        let hierarchy_modularity = super::dense_screen_partition_modularity_scores(
+            COMMUNITY_COUNT,
+            &all_hierarchy_vertices,
+            &hierarchy_internal_arcs,
+            &hierarchy_internal_arcs,
+            &hierarchy_interactions[0],
+        )
+        .map(|(_, uncompressed_q, _)| uncompressed_q);
         let quotient_positions = (0..COMMUNITY_COUNT)
             .map(|community_id| {
                 let angle = std::f32::consts::TAU * community_id as f32 / COMMUNITY_COUNT as f32;
@@ -72414,8 +72832,12 @@ mod tests {
             community_by_entity,
             interactions,
             hierarchy_levels,
+            hierarchy_directed_modularity_micros: vec![hierarchy_modularity],
             hierarchy_neighbors: vec![hierarchy_neighbors],
             hierarchy_interactions,
+            hierarchy_internal_out_volumes: vec![vec![0; COMMUNITY_COUNT]],
+            hierarchy_internal_in_volumes: vec![vec![0; COMMUNITY_COUNT]],
+            cross_community_record_count,
             // Production analysis precomputes these counts. Supplying exact
             // zeroes here keeps the stress case on that hot path instead of
             // measuring the compatibility fallback's 100k member scans.
@@ -72471,9 +72893,9 @@ mod tests {
                 .any(|text| text.starts_with("TOPOLOGY GRAPH ·"))
         );
         assert!(
-            initial_texts
-                .iter()
-                .any(|text| { text.starts_with("10000 communities · 0 cross-community links") }),
+            initial_texts.iter().any(|text| {
+                text.starts_with("10000 communities · 480000 cross-community links")
+            }),
             "large graph frame should expose detected-community UI; rendered labels: {initial_texts:?}"
         );
         assert!(
@@ -72881,6 +73303,19 @@ mod tests {
             final_warmed_texts
                 .iter()
                 .any(|text| text == "NAVIGATOR · SAMPLED QUOTIENT · CLICK OR DRAG")
+        );
+        let screen_modularity_text = final_warmed_texts
+            .iter()
+            .find(|text| text.starts_with("SCREEN Q"))
+            .unwrap_or_else(|| {
+                let cache = app.topology_graph_overview_cache.as_ref();
+                panic!("large viewport reports modularity for its visible induced quotient: {final_warmed_texts:?}; scores={:?}", cache.map(|cache| (cache.overview.screen_directed_modularity_micros, cache.overview.screen_uncompressed_modularity_micros, cache.overview.screen_modularity_visible_vertex_count, cache.overview.screen_modularity_total_vertex_count)))
+            });
+        assert!(
+            screen_modularity_text.contains("ΔQ ")
+                && screen_modularity_text.contains("10000/10000")
+                && screen_modularity_text.contains("PAIR EST."),
+            "screen modularity is scoped to visible quotient vertices: {screen_modularity_text}"
         );
         eprintln!(
             "DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms={:.3} dense_overview_ms={:.3} chart_prepare_ms={:.3} scene_setup_ms={:.3} canvas_render_ms={:.3} canvas_panel_ms={:.3} total_update_ms={:.3}",
@@ -77583,6 +78018,8 @@ mod tests {
             hierarchy_directed_modularity_micros: vec![Some(989_796)],
             hierarchy_neighbors: vec![neighbors],
             hierarchy_interactions: vec![interactions],
+            hierarchy_internal_out_volumes: vec![vec![0; VERTEX_COUNT]],
+            hierarchy_internal_in_volumes: vec![vec![0; VERTEX_COUNT]],
             quotient_positions: (0..VERTEX_COUNT)
                 .map(|vertex| {
                     let column = vertex % 36;
@@ -77609,6 +78046,7 @@ mod tests {
             overview.edges.len()
         );
         assert!(overview.edges.is_empty());
+        assert!(overview.screen_directed_modularity_micros.is_some());
         assert_eq!(
             overview
                 .nodes
@@ -77783,6 +78221,19 @@ mod tests {
             .expect("production chart shows the selected hierarchy's modularity score");
         assert!(modularity.contains("Q +0.990") && modularity.contains("distinct arcs"));
         assert!(headless_text_fits_clip(&component_tile_frame.0, modularity));
+        let screen_modularity = component_tile_frame
+            .1
+            .iter()
+            .find(|text| text.starts_with("SCREEN Q"))
+            .expect("production chart shows visible-induced screen modularity");
+        assert!(
+            screen_modularity.contains("ΔQ ") && screen_modularity.contains("1300/1300"),
+            "{screen_modularity}"
+        );
+        assert!(headless_text_fits_clip(
+            &component_tile_frame.0,
+            screen_modularity
+        ));
         let ties = component_tile_frame
             .1
             .iter()
@@ -78030,6 +78481,8 @@ mod tests {
                 first_to_second_record_count: 5,
                 second_to_first_record_count: 2,
                 distinct_endpoint_pair_count: 3,
+                distinct_first_to_second_arc_count: 5,
+                distinct_second_to_first_arc_count: 2,
                 ..Default::default()
             },
             super::CommunityInteraction {
@@ -78039,6 +78492,8 @@ mod tests {
                 first_to_second_record_count: 4,
                 second_to_first_record_count: 2,
                 distinct_endpoint_pair_count: 2,
+                distinct_first_to_second_arc_count: 4,
+                distinct_second_to_first_arc_count: 2,
                 ..Default::default()
             },
             super::CommunityInteraction {
@@ -78048,6 +78503,8 @@ mod tests {
                 first_to_second_record_count: 1,
                 second_to_first_record_count: 2,
                 distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                distinct_second_to_first_arc_count: 2,
                 ..Default::default()
             },
         ];
@@ -78067,6 +78524,8 @@ mod tests {
         assert_eq!(external.distinct_endpoint_pair_count, 3);
         assert_eq!(external.first_to_second_record_count, 4);
         assert_eq!(external.second_to_first_record_count, 5);
+        assert_eq!(external.distinct_first_to_second_arc_count, 4);
+        assert_eq!(external.distinct_second_to_first_arc_count, 5);
         let internal = summaries[1]
             .iter()
             .find(|summary| summary.first_community == 1 && summary.second_community == 1)
@@ -78074,6 +78533,8 @@ mod tests {
         assert_eq!(internal.source_interaction_count, 1);
         assert_eq!(internal.relationship_record_count, 7);
         assert_eq!(internal.distinct_endpoint_pair_count, 3);
+        assert_eq!(internal.distinct_first_to_second_arc_count, 5);
+        assert_eq!(internal.distinct_second_to_first_arc_count, 2);
     }
 
     #[test]

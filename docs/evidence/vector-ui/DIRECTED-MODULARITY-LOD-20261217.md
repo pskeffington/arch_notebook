@@ -1,6 +1,7 @@
 # Directed modularity score by hierarchy level — 2026-12-17
 
-**Task / owner:** Connect topology LOD to its graph-theory objective / Codex  
+**Task / owner:** Connect topology LOD to its graph-theory objective / Codex
+
 **Baseline:** `8e404a340dffc8e007321f3f5bd94c5214e7439a` on `codex/ui-00-chart-nested-conditions`
 **Scope:** Directed modularity calculation for emitted hierarchy levels and parent-focused induced graphs, chart disclosure, known-value tests, and 100k/1m worker/frame stress.
 
@@ -12,7 +13,7 @@ The hierarchy now computes directed Leicht–Newman modularity for every emitted
 
 where `L_c` is the arc weight internal to group `c`; `Kout_c` and `Kin_c` are that group's outgoing and incoming arc strengths. Undirected records contribute one arc each way. Repeated records do not inflate this structural score. Coarser-level scores use the exact weighted quotient arcs, which preserve the source arc totals.
 
-The chart labels the value **HIERARCHY MODULARITY** and shows three decimals beside the source-to-screen LOD counts. At the source overview, Q is calculated on the complete source graph. After a parent is selected, Q is recomputed from the parent's induced graph (internal arcs plus arcs between selected hierarchy vertices); it is labeled “focused graph.” It remains pending until the asynchronous focus worker has complete data, and the score is suppressed when the selected vertices do not cover the selected base communities exactly. A regression checks that two reciprocal pairs score Q=-0.250 together while one selected pair scores Q=-0.500 in its own induced graph. No score is shown for graphs with no structural arcs. Help text describes Q as fit to the directed configuration null model and warns that it is not a confidence score or affiliation claim; modularity has resolution limits. Q does not score viewport folds or claim that screen compression preserves shortest paths or centrality. Edge paging exposes a bounded ranked slice after full quotient aggregation; it does not change node grouping.
+The chart labels the value **HIERARCHY MODULARITY** and shows three decimals beside the source-to-screen LOD counts. At the source overview, Q is calculated on the complete source graph. After a parent is selected, Q is recomputed from the parent's induced graph (internal arcs plus arcs between selected hierarchy vertices); it is labeled “focused graph.” It remains pending until the asynchronous focus worker has complete data, and the score is suppressed when the selected vertices do not cover the selected base communities exactly. A regression checks that two reciprocal pairs score Q=-0.250 together while one selected pair scores Q=-0.500 in its own induced graph. No score is shown for graphs with no structural arcs. Help text describes Q as fit to the directed configuration null model and warns that it is not a confidence score or affiliation claim; modularity has resolution limits. At this report’s original source baseline, Q did not score viewport folds; the follow-up below adds the screen-partition comparison without claiming shortest-path or centrality preservation. Edge paging exposes a bounded ranked slice after full quotient aggregation; it does not change node grouping.
 
 ## Verification
 
@@ -46,3 +47,26 @@ The debug version of the hierarchy-worker 100k/1m test passed at the prior sourc
 - **PASS (debug functional check):** strict 10k-node / 100k-tie view pages correctly through the second page and the 160-tie final partial page. **BLOCKED:** optimized timings for the new page-navigation check were not measured.
 - **PARTIAL:** scale data is synthetic. The real Clinton mailbox corpus and native desktop display remain unavailable, so analyst readability on those inputs is unverified.
 - **OPEN:** continue dense-import readability and topology review against the actual Clinton case when available; do not interpret Q as evidence of real-world affiliation.
+
+## Screen-partition modularity follow-up — 2026-12-17
+
+**Task / owner:** Integrate graph theory into the final screen-node compression and verify large-import behavior / Codex
+
+**Source baseline:** `339fc54f0acb054fe0e30b89805548501eb5e4ef` on `codex/ui-00-chart-nested-conditions`
+The chart now scores the final screen-node partition using directed modularity on the visible-induced hierarchy graph. Its baseline uses the same visible vertices and arcs with each hierarchy vertex treated as a separate node. The displayed ΔQ is `screen Q - singleton Q`; the visible/total counts state the viewport scope. This avoids presenting a zoomed viewport as a score over offscreen topology.
+
+The renderer accumulates internal directed arc weights and in/out strengths while it already traverses the complete hierarchy interaction summaries for edge disclosure; it does not create an additional million-edge scan or retain an expanded arc list. Hierarchy aggregation now swaps directional arc counts whenever hierarchy vertex ordering reverses the source pair, and preserves direction for within-group summaries; `tests::parent_edge_summaries_reorient_direction_and_conserve_pair_counts` covers both cases. For legacy or incomplete summaries where directional distinct-arc counts are zero but distinct endpoint-pair counts exist, it follows the established quotient fallback: assume one arc each way per endpoint pair. The readout marks this approximation with `≈` and `PAIR EST.`. It is a stated assumption, not exact direction data. If neither usable directed arcs nor endpoint-pair counts exist, Q remains unavailable.
+
+This comparison measures modularity change only. It does not establish preservation of reachability, shortest paths, centrality, arbitrary cuts, or analyst interpretability. Existing SCC, bridge, articulation, two-edge-cut, conductance, and core safeguards continue to govern which merges are allowed.
+
+| Check | Result |
+|---|---|
+| `tests::screen_partition_modularity_compares_folds_on_the_same_visible_induced_graph` | **PASS**, known directed values for singleton, reciprocal-pair, one-node, and partial visible-induced partitions; pair-count-only legacy summary uses the reciprocal estimate, with Q=0 for the merged node and Q=-0.500 for the singleton baseline. |
+| `tests::large_topology_overview_summarizes_small_components_without_cross_ties` | **PASS**, 1,300 quotient vertices / 98 ties; production headless chart reports the screen comparison and represents 1,202 weak components without inventing cross-component edges. |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` | **PASS**, debug, synthetic 100k entities / 1m links / 10k communities; 46 visible nodes, 47 selected and painted quotient edges, 240 source ties on the detail page, and visible-induced score marked with `PAIR EST.`. Dense-overview preparation was 1.491 ms; maximum cold frame 30.008 ms; maximum warmed frame 11.893 ms. Debug timings are diagnostic, not optimized performance claims. |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- --test-threads=1` | **PASS**, 322 passed / 0 failed / 26 ignored / 289.21 s on this working tree. Ignored opt-in stress tests are not included; the 100k/1m viewport test above was run separately. |
+| `cargo fmt --all`; `git diff --check` | **PASS** before the full suite. |
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --release --locked --offline` | **PASS**, optimized type check on the corrected source; compiler emitted 17 existing dead-code warnings. No optimized runtime score timing is inferred from this check. |
+| Optimized release score-path check | **NOT MEASURED** in this follow-up. Prior release attempts did not reach test execution; no optimized timing is claimed. |
+
+**Acceptance remaining:** the Clinton corpus-backed tests require the retained corpus and are ignored in this checkout. Native desktop rendering/readability and optimized score-path performance remain unverified. Re-run the corpus and native UI acceptance when those inputs are available; assess whether the reciprocal estimate should remain enabled for those inputs or be replaced by exact arc summaries.
