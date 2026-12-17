@@ -35715,6 +35715,7 @@ impl eframe::App for App {
                                 let center = node.center;
                                 let radius = dense_community_graph_node_radius(node);
                                 let decoration_scale = dense_community_graph_node_display_scale(node);
+                                let pick_radius = dense_community_graph_node_pick_radius(node);
                                 let fill = if node.communities.len() == 1 {
                                     dense_community_marker_color(node.communities[0])
                                 } else {
@@ -35825,8 +35826,7 @@ impl eframe::App for App {
                                     );
                                 }
                                 if response.hover_pos().is_some_and(|pointer| {
-                                    pointer.distance_sq(center)
-                                        <= (radius + 2.0 * decoration_scale).powi(2)
+                                    pointer.distance_sq(center) <= pick_radius.powi(2)
                                 }) {
                                     let proxy_anchor_name = node
                                         .proxy_anchor_entity_id
@@ -35847,7 +35847,7 @@ impl eframe::App for App {
                                 }
                                 if response.clicked()
                                     && response.interact_pointer_pos().is_some_and(|pointer| {
-                                        pointer.distance_sq(center) <= (radius + 2.0).powi(2)
+                                        pointer.distance_sq(center) <= pick_radius.powi(2)
                                     })
                                 {
                                     let hierarchy_level = self
@@ -43946,6 +43946,39 @@ fn dense_community_graph_node_display_scale(node: &DenseCommunityGraphNode) -> f
     }
 }
 
+fn dense_community_graph_node_decoration_extent(node: &DenseCommunityGraphNode) -> f32 {
+    if node.quotient_articulation_count > 0 {
+        if node.articulation_count > 0 || node.proxy_count > 0 {
+            9.5
+        } else {
+            4.5
+        }
+    } else if node.articulation_count > 0 {
+        if node.proxy_count > 0 { 7.0 } else { 4.5 }
+    } else if node.proxy_count > 0 {
+        4.5
+    } else if node.internal_interaction_count > 0 {
+        2.5
+    } else {
+        0.0
+    }
+}
+
+/// Outer radius of the complete painted node glyph, including its topology
+/// rings. Component badges use their rectangular half diagonal as a bound.
+fn dense_community_graph_node_visual_radius(node: &DenseCommunityGraphNode) -> f32 {
+    if let Some(size) = dense_community_graph_component_tile_badge_size(node) {
+        return size.length() * 0.5;
+    }
+    dense_community_graph_node_radius(node)
+        + dense_community_graph_node_decoration_extent(node)
+            * dense_community_graph_node_display_scale(node)
+}
+
+fn dense_community_graph_node_pick_radius(node: &DenseCommunityGraphNode) -> f32 {
+    dense_community_graph_node_radius(node) + 2.0 * dense_community_graph_node_display_scale(node)
+}
+
 fn append_dense_node_hex_ring(offsets: &mut Vec<(f32, f32)>, ring: i32) {
     let directions = [(1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1)];
     let mut axial_x = -ring;
@@ -43974,7 +44007,7 @@ fn separate_collocated_dense_community_nodes(
     for (node_id, cell) in node_cells.iter().copied().enumerate() {
         nodes_by_cell.entry(cell).or_default().push(node_id);
     }
-    const SPATIAL_BUCKET_SIZE: f32 = 34.0;
+    const SPATIAL_BUCKET_SIZE: f32 = 48.0;
     const PLACEMENT_STEP: f32 = 3.0;
     let max_ring = (rect.width().max(rect.height()) / PLACEMENT_STEP).ceil() as i32 + 1;
     let mut spiral_offsets = vec![(0.0, 0.0)];
@@ -43989,7 +44022,7 @@ fn separate_collocated_dense_community_nodes(
         let mut next_spiral_index = 0;
 
         for &node_id in node_ids {
-            let radius = dense_community_graph_node_radius(&nodes[node_id]);
+            let radius = dense_community_graph_node_visual_radius(&nodes[node_id]);
             let inset = radius + 1.0;
             let min_x = rect.left() + inset;
             let max_x = rect.right() - inset;
@@ -44016,7 +44049,7 @@ fn separate_collocated_dense_community_nodes(
                             for &other_id in nearby {
                                 let other = &nodes[other_id];
                                 if center.distance(other.center)
-                                    < radius + dense_community_graph_node_radius(other) + 2.0
+                                    < radius + dense_community_graph_node_visual_radius(other) + 2.0
                                 {
                                     return false;
                                 }
@@ -46025,7 +46058,9 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                     + (node.communities.len() as f32).sqrt() * 0.55
                     + (node.distinct_neighbor_node_count as f32).sqrt() * 0.35)
                     .clamp(3.0, 9.0);
-                node.display_radius_scale = (radius_budget / base_radius).clamp(0.18, 1.0);
+                node.display_radius_scale = (radius_budget
+                    / (base_radius + dense_community_graph_node_decoration_extent(node)))
+                .clamp(0.18, 1.0);
             }
         }
     }
@@ -64596,13 +64631,13 @@ mod tests {
         let mut strict_nodes_by_cell = HashMap::<(i32, i32), Vec<usize>>::new();
         let mut minimum_strict_node_clearance = f32::INFINITY;
         let mut closest_strict_node_pair = (0, 0);
-        const STRICT_NODE_CLEARANCE_CELL: f32 = 32.0;
+        const STRICT_NODE_CLEARANCE_CELL: f32 = 48.0;
         for (node_id, node) in strict_overview.nodes.iter().enumerate() {
             let cell = (
                 (node.center.x / STRICT_NODE_CLEARANCE_CELL).floor() as i32,
                 (node.center.y / STRICT_NODE_CLEARANCE_CELL).floor() as i32,
             );
-            let radius = super::dense_community_graph_node_radius(node);
+            let radius = super::dense_community_graph_node_visual_radius(node);
             for delta_x in -1..=1 {
                 for delta_y in -1..=1 {
                     if let Some(previous_nodes) =
@@ -64612,7 +64647,7 @@ mod tests {
                             let previous = &strict_overview.nodes[previous_id];
                             let clearance = node.center.distance(previous.center)
                                 - radius
-                                - super::dense_community_graph_node_radius(previous);
+                                - super::dense_community_graph_node_visual_radius(previous);
                             if clearance < minimum_strict_node_clearance {
                                 minimum_strict_node_clearance = clearance;
                                 closest_strict_node_pair = (previous_id, node_id);
@@ -64625,13 +64660,13 @@ mod tests {
         }
         assert!(
             minimum_strict_node_clearance >= 0.0,
-            "strict 10k-SCC layout should separate visible nodes; pair={closest_strict_node_pair:?}, clearance={minimum_strict_node_clearance:.3} px, centers=({:?},{:?}), radii=({:.3},{:.3})",
+            "strict 10k-SCC layout should separate complete topology glyphs; pair={closest_strict_node_pair:?}, clearance={minimum_strict_node_clearance:.3} px, centers=({:?},{:?}), visual_radii=({:.3},{:.3})",
             strict_overview.nodes[closest_strict_node_pair.0].center,
             strict_overview.nodes[closest_strict_node_pair.1].center,
-            super::dense_community_graph_node_radius(
+            super::dense_community_graph_node_visual_radius(
                 &strict_overview.nodes[closest_strict_node_pair.0]
             ),
-            super::dense_community_graph_node_radius(
+            super::dense_community_graph_node_visual_radius(
                 &strict_overview.nodes[closest_strict_node_pair.1]
             ),
         );
@@ -78165,6 +78200,54 @@ mod tests {
     }
 
     #[test]
+    fn topology_node_layout_separates_full_ring_bounds_and_scales_pick_radius() {
+        let mut nodes = (0..3)
+            .map(|index| super::DenseCommunityGraphNode {
+                communities: vec![index],
+                center: egui::pos2(150.0, 150.0),
+                proxy_count: 1,
+                articulation_count: 1,
+                quotient_articulation_count: 1,
+                display_radius_scale: 0.5,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let cells = vec![(0, 0); nodes.len()];
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 300.0));
+        super::separate_collocated_dense_community_nodes(&mut nodes, &cells, rect);
+
+        for first in 0..nodes.len() {
+            for second in first + 1..nodes.len() {
+                let clearance = nodes[first].center.distance(nodes[second].center)
+                    - super::dense_community_graph_node_visual_radius(&nodes[first])
+                    - super::dense_community_graph_node_visual_radius(&nodes[second]);
+                assert!(clearance >= 2.0, "ring-bound clearance={clearance:.3}");
+            }
+        }
+        for node in &nodes {
+            assert!(
+                node.center.x
+                    >= rect.left() + super::dense_community_graph_node_visual_radius(node)
+            );
+            assert!(
+                node.center.y >= rect.top() + super::dense_community_graph_node_visual_radius(node)
+            );
+            assert!(
+                node.center.x
+                    <= rect.right() - super::dense_community_graph_node_visual_radius(node)
+            );
+            assert!(
+                node.center.y
+                    <= rect.bottom() - super::dense_community_graph_node_visual_radius(node)
+            );
+            assert_eq!(
+                super::dense_community_graph_node_pick_radius(node),
+                super::dense_community_graph_node_radius(node) + 1.0
+            );
+        }
+    }
+
+    #[test]
     fn topology_screen_cell_size_scales_with_canvas_and_stays_bounded() {
         let compact = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
         let wide = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_440.0, 900.0));
@@ -82838,8 +82921,8 @@ mod tests {
                 let clearance = quotient.nodes[first]
                     .center
                     .distance(quotient.nodes[second].center)
-                    - super::dense_community_graph_node_radius(&quotient.nodes[first])
-                    - super::dense_community_graph_node_radius(&quotient.nodes[second]);
+                    - super::dense_community_graph_node_visual_radius(&quotient.nodes[first])
+                    - super::dense_community_graph_node_visual_radius(&quotient.nodes[second]);
                 if clearance < minimum_node_clearance {
                     minimum_node_clearance = clearance;
                     closest_node_pair = (first, second);
@@ -82848,7 +82931,7 @@ mod tests {
         }
         assert!(
             minimum_node_clearance >= 0.0,
-            "hub-skew screen nodes must not overlap: pair={closest_node_pair:?}, clearance={minimum_node_clearance:.3} px"
+            "hub-skew topology glyphs must not overlap: pair={closest_node_pair:?}, clearance={minimum_node_clearance:.3} px"
         );
         let internal_hierarchy_pairs: usize = quotient
             .nodes
