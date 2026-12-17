@@ -52,3 +52,13 @@ Across three consecutive runs, the current warmed stress frame reported **113 se
 **PASS** for current-cache synchronization, compressed edge selection, frame line-shape count, center-matched topology edges, aggregate/detail painting, conservation of folded pair/record/cut counts, and the optimized frame budget. **OPEN** for native visual inspection, imported Clinton corpus QA, and GPU presentation.
 
 **Changed paths:** `src/main.rs`, `README.md`, this report, and the follow-up note in `UNDIRECTED-BACKBONE-OVERVIEW-20261216.md`.
+
+## Post-compression-change optimized rerun
+
+**Source commit:** `b22d78157f1d8410546005eb3276857e9d431427`, including informative initial LOD selection and explicit same-cell isolate summaries.
+
+| Command / check | Result |
+|---|---|
+| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/home/sysadmin/.cache/arch-notebook-validation-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` | **PASS**, 1 passed, 0 failed, 3.47 s test time; optimized test build completed in 3m08s. |
+
+The 100k-entity / 1m-link fixture displayed 112 quotient nodes, painted all 111 selected backbone edges, and painted all 183 detail ties. The forced 10k-group ring reduced to 3 nodes / 3 edges and conserved 100,000 distinct pairs plus 50,005,000 records (99,970 pairs / 49,989,999 records folded; 30 pairs / 15,001 records visible). All 10,000 certified cut-member indicators remained accounted for (9,997 folded, 3 visible). Maximum preparation frame was **5.083 ms** and the maximum warmed frame was **2.614 ms**. This confirms the changed source retains the optimized quotient and ring behavior; it does not resolve the 821-node native overview readability failure or establish Clinton-corpus or GPU acceptance.
