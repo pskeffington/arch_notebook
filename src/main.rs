@@ -63915,8 +63915,42 @@ mod tests {
         // Exhaust every directed simple graph on four vertices. Independently
         // derive each contracted component's full in+out degree volume and
         // internal arc volume from the source arcs, then compare those graph
-        // invariants with the coarsener's incrementally maintained values.
+        // invariants and modularity scores with the coarsener's incremental
+        // summaries and the independent source-arc oracle.
         const NODE_COUNT: usize = 4;
+        fn oracle_q_micros(
+            partition: &[usize],
+            edges: &[(usize, usize, usize, usize, bool)],
+        ) -> Option<i32> {
+            let mut internal = vec![0_u128; NODE_COUNT];
+            let mut out_strength = vec![0_u128; NODE_COUNT];
+            let mut in_strength = vec![0_u128; NODE_COUNT];
+            for &(source, target, forward, reverse, _) in edges {
+                let forward = forward as u128;
+                let reverse = reverse as u128;
+                out_strength[partition[source]] += forward;
+                in_strength[partition[target]] += forward;
+                out_strength[partition[target]] += reverse;
+                in_strength[partition[source]] += reverse;
+                if partition[source] == partition[target] {
+                    internal[partition[source]] += forward;
+                    internal[partition[source]] += reverse;
+                }
+            }
+            let total: u128 = out_strength.iter().sum();
+            if total == 0 || in_strength.iter().sum::<u128>() != total {
+                return None;
+            }
+            let total = total as f64;
+            let q = (0..NODE_COUNT)
+                .map(|node| {
+                    internal[node] as f64 / total
+                        - (out_strength[node] as f64 * in_strength[node] as f64) / (total * total)
+                })
+                .sum::<f64>();
+            Some((q * 1_000_000.0).round() as i32)
+        }
+
         let arcs: Vec<_> = (0..NODE_COUNT)
             .flat_map(|source| {
                 (0..NODE_COUNT)
@@ -63984,6 +64018,49 @@ mod tests {
                     .map(|edge| 2 * (edge.2 + edge.3))
                     .sum::<usize>(),
                 "source graph degree volume mismatch for directed graph mask {mask:#x}"
+            );
+
+            let mut pair_arcs = std::collections::BTreeMap::<(usize, usize), (usize, usize)>::new();
+            for &(source, target, forward, reverse, _) in &edges {
+                let (pair, low_to_high, high_to_low) = if source < target {
+                    ((source, target), forward, reverse)
+                } else {
+                    ((target, source), reverse, forward)
+                };
+                let counts = pair_arcs.entry(pair).or_default();
+                counts.0 += low_to_high;
+                counts.1 += high_to_low;
+            }
+            let interactions: Vec<_> = pair_arcs
+                .into_iter()
+                .map(
+                    |((first_community, second_community), (forward, reverse))| {
+                        super::HierarchyInteractionSummary {
+                            first_community,
+                            second_community,
+                            distinct_first_to_second_arc_count: forward,
+                            distinct_second_to_first_arc_count: reverse,
+                            ..Default::default()
+                        }
+                    },
+                )
+                .collect();
+            let screen_scores = super::dense_screen_partition_modularity_scores(
+                NODE_COUNT,
+                &components.iter().copied().map(Some).collect::<Vec<_>>(),
+                &[0; NODE_COUNT],
+                &[0; NODE_COUNT],
+                &interactions,
+            );
+            let expected_screen_q = oracle_q_micros(&components, &edges);
+            let singleton_partition: Vec<_> = (0..NODE_COUNT).collect();
+            let expected_singleton_q = oracle_q_micros(&singleton_partition, &edges);
+            let expected_scores = expected_screen_q
+                .zip(expected_singleton_q)
+                .map(|(screen_q, singleton_q)| (screen_q, singleton_q, NODE_COUNT));
+            assert_eq!(
+                screen_scores, expected_scores,
+                "screen and singleton modularity must match source-arc accounting for graph mask {mask:#x}"
             );
         }
     }

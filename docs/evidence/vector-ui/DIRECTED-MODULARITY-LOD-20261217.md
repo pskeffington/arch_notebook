@@ -64,6 +64,7 @@ Exact role-equivalence is a deliberate case where modularity can fall: the regre
 
 | Check | Result |
 |---|---|
+| `tests::directed_screen_compression_matches_volume_oracle_for_all_four_vertex_digraphs` | **PASS**, exhaustively checks all 4,096 directed simple graphs on four vertices; screen-partition and singleton Q both match a separately computed source-arc oracle after compression. |
 | `tests::directed_screen_role_fold_groups_exact_nonadjacent_contact_twins` and `tests::topology_compression_help_explains_graph_invariants_and_summary_limits` | **PASS**, directed role twins with identical contact profiles remain foldable; the UI help explains that this can reduce modularity while retaining role equivalence. |
 | `tests::screen_partition_modularity_compares_folds_on_the_same_visible_induced_graph` | **PASS**, known directed values for singleton, reciprocal-pair, one-node, and partial visible-induced partitions; pair-count-only legacy summary uses the reciprocal estimate, with Q=0 for the merged node and Q=-0.500 for the singleton baseline. |
 | `tests::large_topology_overview_summarizes_small_components_without_cross_ties` | **PASS**, 1,300 quotient vertices / 98 ties; production headless chart reports the screen comparison and represents 1,202 weak components without inventing cross-component edges. |
