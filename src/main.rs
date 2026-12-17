@@ -34823,6 +34823,19 @@ impl eframe::App for App {
                                     egui::FontId::proportional(8.0),
                                     egui::Color32::from_rgb(145, 178, 190),
                                 );
+                                if community_graph_overview
+                                    .nodes
+                                    .iter()
+                                    .any(|node| node.is_disconnected_component_tile)
+                                {
+                                    p.text(
+                                        rect.left_top() + egui::vec2(16.0, 82.0),
+                                        egui::Align2::LEFT_TOP,
+                                        "COMPONENT TILE BADGE · disconnected weak components · hover for represented nodes and internal ties",
+                                        egui::FontId::proportional(8.0),
+                                        egui::Color32::from_rgb(154, 207, 220),
+                                    );
+                                }
                                 if full_reachability_backbone_active
                                     || dense_community_graph_overview_is_dense(
                                         community_graph_overview.nodes.len(),
@@ -35656,15 +35669,43 @@ impl eframe::App for App {
                                 } else {
                                     egui::Color32::from_rgb(96, 145, 166)
                                 };
-                                p.circle(
-                                    center,
-                                    radius,
-                                    fill,
-                                    egui::Stroke::new(
-                                        1.0_f32,
-                                        egui::Color32::from_gray(225),
-                                    ),
-                                );
+                                if let Some(badge) =
+                                    dense_community_graph_component_tile_badge(node)
+                                {
+                                    let badge_rect = dense_community_graph_component_tile_badge_rect(node)
+                                        .expect("component badge has a measurable rectangle");
+                                    p.rect_filled(
+                                        badge_rect,
+                                        4.0,
+                                        egui::Color32::from_rgb(22, 47, 60),
+                                    );
+                                    p.rect_stroke(
+                                        badge_rect,
+                                        4.0,
+                                        egui::Stroke::new(
+                                            1.0_f32,
+                                            egui::Color32::from_rgb(154, 207, 220),
+                                        ),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    p.text(
+                                        center,
+                                        egui::Align2::CENTER_CENTER,
+                                        badge,
+                                        egui::FontId::proportional(8.0),
+                                        egui::Color32::WHITE,
+                                    );
+                                } else {
+                                    p.circle(
+                                        center,
+                                        radius,
+                                        fill,
+                                        egui::Stroke::new(
+                                            1.0_f32,
+                                            egui::Color32::from_gray(225),
+                                        ),
+                                    );
+                                }
                                 if node.internal_interaction_count > 0 {
                                     p.circle_stroke(
                                         center,
@@ -43720,6 +43761,9 @@ fn dense_topology_zoom_in(zoom: f32, level_count: usize) -> f32 {
 }
 
 fn dense_community_graph_node_radius(node: &DenseCommunityGraphNode) -> f32 {
+    if let Some(badge) = dense_community_graph_component_tile_badge(node) {
+        return (8.0 + badge.chars().count() as f32 * 1.5).clamp(10.0, 15.5);
+    }
     (3.0 + (node.communities.len() as f32).sqrt() * 0.55
         + (node.distinct_neighbor_node_count as f32).sqrt() * 0.35)
         .clamp(3.0, 9.0)
@@ -43784,6 +43828,20 @@ fn separate_collocated_dense_community_nodes(
                     rect.center().y
                 },
             );
+        }
+    }
+    for node in nodes.iter_mut() {
+        let Some(badge_size) = dense_community_graph_component_tile_badge_size(node) else {
+            continue;
+        };
+        let half_size = badge_size * 0.5 + egui::vec2(1.0, 1.0);
+        let min = rect.left_top() + half_size;
+        let max = rect.right_bottom() - half_size;
+        if min.x <= max.x && min.y <= max.y {
+            node.center.x = node.center.x.clamp(min.x, max.x);
+            node.center.y = node.center.y.clamp(min.y, max.y);
+        } else {
+            node.center = rect.center();
         }
     }
 }
@@ -44423,7 +44481,33 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
+}
+
+fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
+    if !node.is_disconnected_component_tile || node.quotient_connected_component_count == 0 {
+        return None;
+    }
+    let count = node.quotient_connected_component_count;
+    Some(if count > 999 {
+        "999+c".to_owned()
+    } else {
+        format!("{count}c")
+    })
+}
+
+fn dense_community_graph_component_tile_badge_size(
+    node: &DenseCommunityGraphNode,
+) -> Option<egui::Vec2> {
+    dense_community_graph_component_tile_badge(node)
+        .map(|badge| egui::vec2(10.0 + badge.chars().count() as f32 * 4.5, 17.0))
+}
+
+fn dense_community_graph_component_tile_badge_rect(
+    node: &DenseCommunityGraphNode,
+) -> Option<egui::Rect> {
+    dense_community_graph_component_tile_badge_size(node)
+        .map(|size| egui::Rect::from_center_size(node.center, size))
 }
 
 fn dense_community_graph_node_hover_text_with_proxy_anchor(
@@ -76845,8 +76929,69 @@ mod tests {
         );
         assert!(overview.nodes.iter().all(|node| {
             node.external_in_record_count + node.external_out_record_count == 0
+                && node.is_disconnected_component_tile
+                && super::dense_community_graph_component_tile_badge(node).as_deref()
+                    == Some(format!("{}c", node.quotient_connected_component_count).as_str())
                 && super::dense_community_graph_node_hover_text(node)
                     .contains("component tiles add no cross-component ties")
+        }));
+        assert!(
+            overview
+                .nodes
+                .iter()
+                .filter_map(super::dense_community_graph_component_tile_badge_rect)
+                .all(|badge| {
+                    badge.left() >= rect.left()
+                        && badge.right() <= rect.right()
+                        && badge.top() >= rect.top()
+                        && badge.bottom() <= rect.bottom()
+                })
+        );
+        let badge_rects: Vec<_> = overview
+            .nodes
+            .iter()
+            .filter_map(super::dense_community_graph_component_tile_badge_rect)
+            .collect();
+        let badge_overlaps = badge_rects.iter().enumerate().any(|(index, first)| {
+            badge_rects[index + 1..]
+                .iter()
+                .any(|second| first.intersects(*second))
+        });
+        assert!(!badge_overlaps, "component-tile badges must stay distinct");
+
+        let native_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(920.0, 738.0));
+        let native_overview = super::dense_community_graph_overview(
+            &analysis,
+            native_rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+        );
+        let native_badge_rects: Vec<_> = native_overview
+            .nodes
+            .iter()
+            .filter_map(super::dense_community_graph_component_tile_badge_rect)
+            .collect();
+        let native_badge_overlaps = native_badge_rects.iter().enumerate().any(|(index, first)| {
+            native_badge_rects[index + 1..]
+                .iter()
+                .any(|second| first.intersects(*second))
+        });
+        println!(
+            "NATIVE_VIEWPORT_COMPONENT_TILES nodes={} badges={} overlaps={native_badge_overlaps}",
+            native_overview.nodes.len(),
+            native_badge_rects.len(),
+        );
+        assert!(
+            !native_badge_overlaps,
+            "native-sized tile badges must stay distinct"
+        );
+        assert!(native_badge_rects.iter().all(|badge| {
+            badge.left() >= native_rect.left()
+                && badge.right() <= native_rect.right()
+                && badge.top() >= native_rect.top()
+                && badge.bottom() <= native_rect.bottom()
         }));
 
         let preserving = super::dense_community_graph_overview_with_scc_policy(
@@ -76860,6 +77005,29 @@ mod tests {
         );
         assert_eq!(preserving.nodes.len(), VERTEX_COUNT);
         assert_eq!(preserving.edges.len(), PAIR_COMPONENT_COUNT);
+    }
+
+    #[test]
+    fn component_tile_badge_discloses_disconnected_component_count() {
+        let mut node = super::DenseCommunityGraphNode {
+            is_disconnected_component_tile: true,
+            quotient_connected_component_count: 7,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::dense_community_graph_component_tile_badge(&node).as_deref(),
+            Some("7c")
+        );
+        node.quotient_connected_component_count = 1_000;
+        assert_eq!(
+            super::dense_community_graph_component_tile_badge(&node).as_deref(),
+            Some("999+c")
+        );
+        node.is_disconnected_component_tile = false;
+        assert_eq!(
+            super::dense_community_graph_component_tile_badge(&node),
+            None
+        );
     }
 
     #[test]
