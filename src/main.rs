@@ -34831,23 +34831,17 @@ impl eframe::App for App {
                                 p.text(
                                     rect.left_top() + egui::vec2(16.0, 62.0),
                                     egui::Align2::LEFT_TOP,
-                                    self.community_analysis
-                                        .as_deref()
-                                        .and_then(|analysis| {
-                                            analysis
-                                                .hierarchy_directed_modularity_micros
-                                                .get(community_graph_overview.hierarchy_level)
-                                        })
-                                        .and_then(|score| *score)
-                                        .map_or_else(
-                                            || "HIERARCHY MODULARITY · Q n/a · no structural arcs".to_owned(),
-                                            |score| {
-                                                format!(
-                                                    "HIERARCHY MODULARITY · Q {:+.3} · distinct arcs",
-                                                    f64::from(score) / 1_000_000.0,
-                                                )
-                                            },
-                                        ),
+                                    self.community_analysis.as_deref().map_or_else(
+                                        || "HIERARCHY MODULARITY · Q n/a · source score unavailable".to_owned(),
+                                        |analysis| {
+                                            dense_topology_modularity_label(
+                                                analysis,
+                                                community_graph_overview.hierarchy_level,
+                                                self.topology_focus_render_data.as_deref(),
+                                                self.chart_topology_focus.is_some(),
+                                            )
+                                        },
+                                    ),
                                     egui::FontId::proportional(8.0),
                                     egui::Color32::from_rgb(154, 207, 220),
                                 );
@@ -43370,6 +43364,7 @@ fn dense_community_graph_reachability_backbone_from_summaries(
 struct DenseTopologyFocusRenderData {
     communities: HashSet<usize>,
     hierarchy_vertices_by_level: Vec<Vec<usize>>,
+    focus_hierarchy_directed_modularity_micros: Vec<Option<i32>>,
     focus_hierarchy_bridges_by_level: Vec<HashSet<(usize, usize)>>,
     focus_hierarchy_two_edge_cut_flags_by_level: Vec<Vec<bool>>,
     focus_hierarchy_two_edge_cut_merge_guard_flags_by_level: Vec<Vec<bool>>,
@@ -43383,6 +43378,93 @@ struct DenseTopologyFocusRenderData {
     boundary_interaction_count: usize,
     boundary_record_count: usize,
     boundary_distinct_endpoint_pair_count: usize,
+}
+
+fn dense_topology_focus_directed_modularity_micros(
+    analysis: &CommunityAnalysis,
+    level: usize,
+    focus_vertices: &[usize],
+    focus_communities: &HashSet<usize>,
+) -> Option<i32> {
+    if focus_vertices.is_empty() {
+        return None;
+    }
+    let vertex_count = analysis
+        .hierarchy_levels
+        .get(level)
+        .map_or(analysis.groups.len(), Vec::len);
+    let mut local_by_hierarchy = vec![usize::MAX; vertex_count];
+    for (local, &hierarchy_vertex) in focus_vertices.iter().enumerate() {
+        let slot = local_by_hierarchy.get_mut(hierarchy_vertex)?;
+        if *slot != usize::MAX {
+            return None;
+        }
+        *slot = local;
+    }
+    let mut covered_base_communities = vec![false; analysis.groups.len()];
+    if let Some(level_groups) = analysis.hierarchy_levels.get(level) {
+        for &hierarchy_vertex in focus_vertices {
+            for &base_community in level_groups.get(hierarchy_vertex)? {
+                if !focus_communities.contains(&base_community) {
+                    return None;
+                }
+                let covered = covered_base_communities.get_mut(base_community)?;
+                if *covered {
+                    return None;
+                }
+                *covered = true;
+            }
+        }
+    } else {
+        for &base_community in focus_vertices {
+            if !focus_communities.contains(&base_community) {
+                return None;
+            }
+            *covered_base_communities.get_mut(base_community)? = true;
+        }
+    }
+    if covered_base_communities
+        .iter()
+        .enumerate()
+        .any(|(base_community, covered)| focus_communities.contains(&base_community) != *covered)
+    {
+        return None;
+    }
+
+    let internal_out = analysis.hierarchy_internal_out_volumes.get(level)?;
+    let internal_in = analysis.hierarchy_internal_in_volumes.get(level)?;
+    let mut arcs = Vec::new();
+    for (local, &hierarchy_vertex) in focus_vertices.iter().enumerate() {
+        let out = *internal_out.get(hierarchy_vertex)?;
+        let incoming = *internal_in.get(hierarchy_vertex)?;
+        if out != incoming {
+            return None;
+        }
+        if out > 0 {
+            arcs.push((local, local, out));
+        }
+    }
+    for summary in analysis.hierarchy_interactions.get(level)? {
+        let (Some(&first), Some(&second)) = (
+            local_by_hierarchy.get(summary.first_community),
+            local_by_hierarchy.get(summary.second_community),
+        ) else {
+            continue;
+        };
+        if first == usize::MAX || second == usize::MAX || first == second {
+            continue;
+        }
+        if summary.distinct_first_to_second_arc_count > 0 {
+            arcs.push((first, second, summary.distinct_first_to_second_arc_count));
+        }
+        if summary.distinct_second_to_first_arc_count > 0 {
+            arcs.push((second, first, summary.distinct_second_to_first_arc_count));
+        }
+    }
+    let partition: Vec<Vec<_>> = (0..focus_vertices.len())
+        .map(|vertex| vec![vertex])
+        .collect();
+    community::directed_modularity_micros(focus_vertices.len(), &arcs, &partition)
 }
 
 fn dense_topology_focus_render_data(
@@ -43413,6 +43495,13 @@ fn dense_topology_focus_render_data(
             })
             .collect()
     };
+    let focus_hierarchy_directed_modularity_micros = hierarchy_vertices_by_level
+        .iter()
+        .enumerate()
+        .map(|(level, vertices)| {
+            dense_topology_focus_directed_modularity_micros(analysis, level, vertices, &communities)
+        })
+        .collect();
     let mut focus_hierarchy_bridges_by_level =
         Vec::with_capacity(hierarchy_vertices_by_level.len());
     let mut focus_hierarchy_two_edge_cut_flags_by_level =
@@ -43710,6 +43799,7 @@ fn dense_topology_focus_render_data(
     let mut render_data = DenseTopologyFocusRenderData {
         communities,
         hierarchy_vertices_by_level,
+        focus_hierarchy_directed_modularity_micros,
         focus_hierarchy_bridges_by_level,
         focus_hierarchy_two_edge_cut_flags_by_level,
         focus_hierarchy_two_edge_cut_merge_guard_flags_by_level,
@@ -44519,6 +44609,49 @@ fn directed_quotient_screen_component_roots_with_scc_policy(
 
 fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> String {
     dense_community_graph_node_hover_text_with_proxy_anchor(node, None)
+}
+
+fn dense_topology_modularity_label(
+    analysis: &CommunityAnalysis,
+    hierarchy_level: usize,
+    focus_render_data: Option<&DenseTopologyFocusRenderData>,
+    focus_selected: bool,
+) -> String {
+    let (score, scope) = if focus_selected {
+        let Some(focus_render_data) = focus_render_data else {
+            return "HIERARCHY MODULARITY · Q pending · focused graph".to_owned();
+        };
+        let Some(score) = focus_render_data
+            .focus_hierarchy_directed_modularity_micros
+            .get(hierarchy_level)
+        else {
+            return "HIERARCHY MODULARITY · Q n/a · focused score unavailable".to_owned();
+        };
+        (*score, "focused graph")
+    } else {
+        let Some(score) = analysis
+            .hierarchy_directed_modularity_micros
+            .get(hierarchy_level)
+        else {
+            return "HIERARCHY MODULARITY · Q n/a · source score unavailable".to_owned();
+        };
+        (*score, "source graph")
+    };
+    score.map_or_else(
+        || {
+            if focus_selected {
+                "HIERARCHY MODULARITY · Q n/a · focused score unavailable".to_owned()
+            } else {
+                format!("HIERARCHY MODULARITY · Q n/a · no arcs in {scope}")
+            }
+        },
+        |score| {
+            format!(
+                "HIERARCHY MODULARITY · Q {:+.3} · {scope} distinct arcs",
+                f64::from(score) / 1_000_000.0,
+            )
+        },
+    )
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
@@ -76328,6 +76461,59 @@ mod tests {
         assert!(overview.community_to_node[2].is_none());
         assert!(overview.community_to_node[3].is_none());
         assert_eq!(overview.boundary_record_count, 5);
+    }
+
+    #[test]
+    fn focused_hierarchy_modularity_uses_induced_arcs_and_labels_scope() {
+        let hierarchy_interactions = vec![
+            super::HierarchyInteractionSummary {
+                first_community: 0,
+                second_community: 1,
+                relationship_record_count: 2,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                distinct_second_to_first_arc_count: 1,
+                ..Default::default()
+            },
+            super::HierarchyInteractionSummary {
+                first_community: 2,
+                second_community: 3,
+                relationship_record_count: 2,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                distinct_second_to_first_arc_count: 1,
+                ..Default::default()
+            },
+        ];
+        let analysis = super::CommunityAnalysis {
+            groups: (1..=4)
+                .map(|entity| vec![Uuid::from_u128(entity)])
+                .collect(),
+            hierarchy_levels: vec![(0..4).map(|community| vec![community]).collect()],
+            hierarchy_directed_modularity_micros: vec![Some(-250_000)],
+            hierarchy_neighbors: vec![vec![vec![1], vec![0], vec![3], vec![2]]],
+            hierarchy_interactions: vec![hierarchy_interactions],
+            hierarchy_internal_out_volumes: vec![vec![0; 4]],
+            hierarchy_internal_in_volumes: vec![vec![0; 4]],
+            ..Default::default()
+        };
+
+        let both_pairs =
+            super::dense_topology_focus_render_data(&analysis, HashSet::from([0, 1, 2, 3]));
+        let one_pair = super::dense_topology_focus_render_data(&analysis, HashSet::from([0, 1]));
+        assert_eq!(
+            both_pairs.focus_hierarchy_directed_modularity_micros,
+            vec![Some(-250_000)]
+        );
+        assert_eq!(
+            one_pair.focus_hierarchy_directed_modularity_micros,
+            vec![Some(-500_000)],
+            "the score uses only the selected parent-induced graph"
+        );
+        let label = super::dense_topology_modularity_label(&analysis, 0, Some(&one_pair), true);
+        assert!(label.contains("Q -0.500") && label.contains("focused graph"));
+        let source_label = super::dense_topology_modularity_label(&analysis, 0, None, false);
+        assert!(source_label.contains("Q -0.250") && source_label.contains("source graph"));
     }
 
     #[test]

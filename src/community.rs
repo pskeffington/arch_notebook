@@ -420,7 +420,7 @@ where
 /// Directed Leicht–Newman modularity Q, scaled to millionths. The score uses
 /// unique weighted arcs and the original graph's in/out strengths; None means
 /// the graph has no structural arcs or the supplied partition is incomplete.
-fn directed_modularity_micros(
+pub(super) fn directed_modularity_micros(
     node_count: usize,
     arcs: &[(usize, usize, usize)],
     partition: &[Vec<usize>],
