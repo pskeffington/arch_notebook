@@ -23323,6 +23323,34 @@ fn quotient_graph_articulation_vertices(neighbors: &[Vec<usize>]) -> HashSet<usi
     articulation_vertices
 }
 
+/// Label weak components of a simple quotient graph and return each
+/// component's vertex count. Direction is ignored only for this component
+/// partition; every interaction remains directed in the rendered summaries.
+fn quotient_graph_weak_component_labels(neighbors: &[Vec<usize>]) -> (Vec<usize>, Vec<usize>) {
+    let mut component_by_vertex = vec![usize::MAX; neighbors.len()];
+    let mut component_sizes = Vec::new();
+    for start in 0..neighbors.len() {
+        if component_by_vertex[start] != usize::MAX {
+            continue;
+        }
+        let component = component_sizes.len();
+        component_by_vertex[start] = component;
+        let mut stack = vec![start];
+        let mut size = 0usize;
+        while let Some(vertex) = stack.pop() {
+            size = size.saturating_add(1);
+            for &neighbor in &neighbors[vertex] {
+                if neighbor < neighbors.len() && component_by_vertex[neighbor] == usize::MAX {
+                    component_by_vertex[neighbor] = component;
+                    stack.push(neighbor);
+                }
+            }
+        }
+        component_sizes.push(size);
+    }
+    (component_by_vertex, component_sizes)
+}
+
 fn network_analysis_method_card(case: &CaseFile) -> NetworkAnalysisMethodCard {
     let entity_ids: HashSet<Uuid> = case.entities.iter().map(|entity| entity.id).collect();
     let mut linked_entities = HashSet::new();
@@ -34759,6 +34787,12 @@ impl eframe::App for App {
                                     .iter()
                                     .map(|node| node.internal_interaction_count)
                                     .sum();
+                                let hierarchy_internal_pair_count: usize =
+                                    community_graph_overview
+                                        .nodes
+                                        .iter()
+                                        .map(|node| node.within_hierarchy_distinct_pair_count)
+                                        .sum();
                                 let aggregate_edge_status = if full_reachability_backbone_active {
                                     "GLOBAL REACHABILITY BACKBONE · DETAIL EDGE PAGE AVAILABLE"
                                 } else if community_graph_overview.aggregate_edges_complete {
@@ -34776,13 +34810,14 @@ impl eframe::App for App {
                                     rect.left_top() + egui::vec2(16.0, 46.0),
                                     egui::Align2::LEFT_TOP,
                                     format!(
-                                        "GRAPH LOD · level {}/{} · {} topology groups → {} on-screen nodes · {} external aggregate edges · {} internal ties · {}",
+                                        "GRAPH LOD · level {}/{} · {} topology groups → {} on-screen nodes · ext {} · folded {} · group-internal pairs {} · {}",
                                         community_graph_overview.hierarchy_level + 1,
                                         community_graph_overview.hierarchy_level_count,
                                         community_graph_overview.topology_community_count,
                                         community_graph_overview.nodes.len(),
                                         external_edge_count,
                                         internal_tie_count,
+                                        hierarchy_internal_pair_count,
                                         aggregate_edge_status,
                                     ),
                                     egui::FontId::proportional(8.0),
@@ -42149,6 +42184,7 @@ fn chart_link_cycle_candidates_from_indices(
 const AUTO_RELATIONSHIP_LABEL_LIMIT: usize = 36;
 const DENSE_CHART_RELATIONSHIP_LIMIT: usize = 2_000;
 const DENSE_CHART_ENTITY_LIMIT: usize = 1_000;
+const DENSE_TOPOLOGY_SMALL_COMPONENT_SUMMARY_LIMIT: usize = 4;
 const DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD: usize = 10_000;
 const DENSE_CHART_SNAPSHOT_BATCH_SIZE: usize = 8_192;
 const DENSE_CHART_RANKING_SNAPSHOT_BATCH_SIZE: usize = 8_192;
@@ -42252,6 +42288,9 @@ struct DenseCommunityGraphNode {
     /// Number of represented hierarchy quotient vertices grouped because
     /// their weighted directed in/out contact profiles are identical.
     role_equivalent_quotient_vertex_count: usize,
+    /// This mark summarizes one or more complete small weak components at
+    /// large overview LOD, retaining their internal ties in node details.
+    is_disconnected_component_tile: bool,
     center: egui::Pos2,
     entity_count: usize,
     /// Distinct adjacent on-screen quotient nodes, independent of edge paging.
@@ -42280,7 +42319,7 @@ struct DenseCommunityGraphNode {
     /// Directed strongly connected components represented at this screen LOD.
     quotient_strong_component_count: usize,
     /// Weakly disconnected quotient components represented by this screen node.
-    /// Large overview isolate summaries may intentionally represent several.
+    /// Large overview component summaries may intentionally represent several.
     quotient_connected_component_count: usize,
     /// Conductance of this screen-compressed vertex in the full active
     /// directed-record quotient, symmetrized by in+out degree volume.
@@ -43968,7 +44007,7 @@ fn directed_screen_merge_preserves_conductance(
 /// Fold unprotected quotient vertices that have identical weighted directed
 /// contacts into a role summary. Unlike modularity contraction, this groups
 /// structural twins that need not be adjacent to one another. Empty profiles
-/// are omitted (large-view isolates have their own explicit summary path).
+/// are omitted (large-view component summaries handle them).
 /// The profile uses the post-contraction quotient, so parallel hierarchy ties
 /// are already represented by exact aggregate in/out weights.
 fn directed_screen_fold_structural_twins(
@@ -44457,9 +44496,11 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
             contacts.distinct_in_community_contacts,
         )
     });
-    let compression_summary = if node.quotient_vertex_count > 1 {
+    let compression_summary = if node.quotient_vertex_count > 1
+        || node.is_disconnected_component_tile
+    {
         format!(
-            "screen compression: {} quotient vertices represented across {} weakly connected component{}; exact directed role-equivalent vertices grouped={}; {}; screen-folded ties={} distinct endpoint pairs / {} records ({} detected 2-edge-cut members); ties already internal to hierarchy groups={} endpoint pairs / {} records; ordinary merge rule=connected directed-modularity contraction constrained by conductance and structural cuts; role grouping adds no internal ties; large-view isolate summaries add no ties",
+            "screen compression: {} quotient vertices represented across {} weakly connected component{}; exact directed role-equivalent vertices grouped={}; {}; screen-folded ties={} distinct endpoint pairs / {} records ({} detected 2-edge-cut members); ties already internal to hierarchy groups={} endpoint pairs / {} records; ordinary merge rule=connected directed-modularity contraction constrained by conductance and structural cuts; role grouping adds no internal ties; component tiles add no cross-component ties and retain their internal tie counts",
             node.quotient_vertex_count,
             node.quotient_connected_component_count,
             if node.quotient_connected_component_count == 1 {
@@ -45069,18 +45110,20 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             },
         ));
     }
-    let mut has_external_quotient_tie = vec![false; topology_community_count];
+    let mut weak_component_neighbors = vec![Vec::new(); topology_community_count];
     for &(first, second, forward, reverse, _) in &quotient_edges {
         if forward.saturating_add(reverse) == 0 {
             continue;
         }
-        if let Some(slot) = has_external_quotient_tie.get_mut(first) {
-            *slot = true;
-        }
-        if let Some(slot) = has_external_quotient_tie.get_mut(second) {
-            *slot = true;
-        }
+        weak_component_neighbors[first].push(second);
+        weak_component_neighbors[second].push(first);
     }
+    for adjacent in &mut weak_component_neighbors {
+        adjacent.sort_unstable();
+        adjacent.dedup();
+    }
+    let (weak_component_by_vertex, weak_component_sizes) =
+        quotient_graph_weak_component_labels(&weak_component_neighbors);
     let mut screen_internal_out_volumes = vec![0; topology_community_count];
     let mut screen_internal_in_volumes = vec![0; topology_community_count];
     if let Some(internal_volumes) = analysis.hierarchy_internal_volumes.get(hierarchy_level) {
@@ -45144,8 +45187,43 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         Some(&strong_component_by_vertex),
         preserve_sccs,
     );
-    let summarize_large_view_isolates =
-        focus_communities.is_none() && topology_community_count > DENSE_CHART_GROUP_OVERVIEW_LIMIT;
+    let summarize_large_view_components = focus_communities.is_none()
+        && !preserve_sccs
+        && topology_community_count > DENSE_CHART_GROUP_OVERVIEW_LIMIT;
+    let mut weak_component_members = vec![Vec::new(); weak_component_sizes.len()];
+    for (vertex, &component) in weak_component_by_vertex.iter().enumerate() {
+        if let Some(members) = weak_component_members.get_mut(component) {
+            members.push(vertex);
+        }
+    }
+    let mut small_component_summary_cell = vec![None; weak_component_sizes.len()];
+    if summarize_large_view_components {
+        for (component, members) in weak_component_members.iter().enumerate() {
+            if weak_component_sizes[component] > DENSE_TOPOLOGY_SMALL_COMPONENT_SUMMARY_LIMIT
+                || members.len() != weak_component_sizes[component]
+            {
+                continue;
+            }
+            let mut center = egui::Pos2::ZERO;
+            let mut visible_count = 0.0_f32;
+            for &vertex in members {
+                let Some(position) = visible_positions.get(vertex).copied().flatten() else {
+                    visible_count = 0.0;
+                    break;
+                };
+                center += position.to_vec2();
+                visible_count += 1.0;
+            }
+            if visible_count == 0.0 {
+                continue;
+            }
+            center = egui::pos2(center.x / visible_count, center.y / visible_count);
+            small_component_summary_cell[component] = Some((
+                (center.x / screen_cell_size).floor() as i32,
+                (center.y / screen_cell_size).floor() as i32,
+            ));
+        }
+    }
     let mut cell_groups = BTreeMap::<(i32, i32, usize), Vec<(usize, egui::Pos2)>>::new();
     let grouped_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
         Some(vertices) => Box::new(vertices.iter().copied()),
@@ -45158,18 +45236,22 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         ) else {
             continue;
         };
-        let root = if summarize_large_view_isolates
-            && !has_external_quotient_tie
-                .get(hierarchy_community)
-                .copied()
-                .unwrap_or(false)
-        {
-            // In a large overview, isolated quotient vertices in this cell
-            // become one explicit disconnected-component summary. This adds
-            // no ties and leaves focused detail unaggregated.
-            usize::MAX
+        let component = weak_component_by_vertex[hierarchy_community];
+        let summary_cell = small_component_summary_cell
+            .get(component)
+            .copied()
+            .flatten();
+        let (cell, root) = if let Some(summary_cell) = summary_cell {
+            // A complete small weak component becomes a component tile at its
+            // centroid. Different disconnected components may share this
+            // summary node; their own ties become internal counts, never
+            // cross-component edges.
+            (summary_cell, usize::MAX)
         } else {
-            quotient_screen_component_root(&mut screen_compression.roots, hierarchy_community)
+            (
+                cell,
+                quotient_screen_component_root(&mut screen_compression.roots, hierarchy_community),
+            )
         };
         cell_groups
             .entry((cell.0, cell.1, root))
@@ -45189,7 +45271,7 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     };
     let mut hierarchy_vertex_to_node = vec![None; topology_community_count];
     let mut node_cells = Vec::new();
-    for ((cell_x, cell_y, _), members) in cell_groups {
+    for ((cell_x, cell_y, component_summary_root), members) in cell_groups {
         let cell_proxy_representative = members
             .iter()
             .filter_map(|(hierarchy_community, _)| {
@@ -45201,11 +45283,13 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             .or_else(|| proxy_representative_by_cell.get(&(cell_x, cell_y)).copied());
         let node_id = overview.nodes.len();
         let mut node = DenseCommunityGraphNode::default();
+        node.is_disconnected_component_tile = component_summary_root == usize::MAX;
         let mut x = 0.0;
         let mut y = 0.0;
         let mut component_root = None;
         let mut represented_strong_components = HashSet::new();
-        let mut represented_quotient_components = HashSet::new();
+        let mut represented_weak_components = HashSet::new();
+        let mut represented_screen_roots = HashSet::new();
         let member_count = members.len() as f32;
         for (hierarchy_community, position) in members {
             node.quotient_vertex_count += 1;
@@ -45255,7 +45339,7 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             hierarchy_vertex_to_node[hierarchy_community] = Some(node_id);
             let screen_root =
                 quotient_screen_component_root(&mut screen_compression.roots, hierarchy_community);
-            if represented_quotient_components.insert(screen_root) {
+            if represented_screen_roots.insert(screen_root) {
                 node.role_equivalent_quotient_vertex_count =
                     node.role_equivalent_quotient_vertex_count.saturating_add(
                         screen_compression
@@ -45265,7 +45349,14 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                             .unwrap_or(0),
                     );
             }
-            component_root = Some(screen_root);
+            let weak_component = weak_component_by_vertex[hierarchy_community];
+            represented_weak_components.insert(weak_component);
+            component_root = small_component_summary_cell
+                .get(weak_component)
+                .copied()
+                .flatten()
+                .is_none()
+                .then_some(screen_root);
             if let Some(core_number) = core_numbers.get(hierarchy_community).copied() {
                 node.quotient_core_range = Some(
                     node.quotient_core_range
@@ -45330,7 +45421,7 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             y += position.y;
         }
         node.quotient_strong_component_count = represented_strong_components.len();
-        node.quotient_connected_component_count = represented_quotient_components.len();
+        node.quotient_connected_component_count = represented_weak_components.len();
         node.center = egui::pos2(x / member_count, y / member_count);
         node.conductance = (node.quotient_connected_component_count == 1)
             .then(|| component_root)
@@ -76671,6 +76762,104 @@ mod tests {
                 }
             ))
         }));
+    }
+
+    #[test]
+    fn large_topology_overview_summarizes_small_components_without_cross_ties() {
+        const VERTEX_COUNT: usize = 1_300;
+        const PAIR_COMPONENT_COUNT: usize = 98;
+        let mut neighbors = vec![Vec::new(); VERTEX_COUNT];
+        let mut interactions = Vec::new();
+        for component in 0..PAIR_COMPONENT_COUNT {
+            let first = component * 2;
+            let second = first + 1;
+            neighbors[first].push(second);
+            neighbors[second].push(first);
+            interactions.push(super::HierarchyInteractionSummary {
+                first_community: first,
+                second_community: second,
+                relationship_record_count: 1,
+                first_to_second_record_count: 1,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                source_interaction_count: 1,
+                ..Default::default()
+            });
+        }
+        let analysis = super::CommunityAnalysis {
+            groups: (0..VERTEX_COUNT)
+                .map(|index| vec![Uuid::from_u128(index as u128 + 1)])
+                .collect(),
+            hierarchy_levels: vec![(0..VERTEX_COUNT).map(|community| vec![community]).collect()],
+            hierarchy_neighbors: vec![neighbors],
+            hierarchy_interactions: vec![interactions],
+            quotient_positions: (0..VERTEX_COUNT)
+                .map(|vertex| {
+                    let column = vertex % 36;
+                    let row = vertex / 36;
+                    (1_200 + column as u16 * 1_700, 1_200 + row as u16 * 1_700)
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_440.0, 900.0));
+        let overview =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+
+        assert!(
+            overview.nodes.len() < 400,
+            "small components condense to screen-cell tiles: {}",
+            overview.nodes.len()
+        );
+        println!(
+            "SMALL_COMPONENT_SUMMARY vertices={VERTEX_COUNT} disconnected_components={} internal_ties={} screen_nodes={} external_edges={}",
+            VERTEX_COUNT - PAIR_COMPONENT_COUNT,
+            PAIR_COMPONENT_COUNT,
+            overview.nodes.len(),
+            overview.edges.len()
+        );
+        assert!(overview.edges.is_empty());
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.quotient_vertex_count)
+                .sum::<usize>(),
+            VERTEX_COUNT
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.quotient_connected_component_count)
+                .sum::<usize>(),
+            VERTEX_COUNT - PAIR_COMPONENT_COUNT
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.internal_distinct_endpoint_pair_count)
+                .sum::<usize>(),
+            PAIR_COMPONENT_COUNT
+        );
+        assert!(overview.nodes.iter().all(|node| {
+            node.external_in_record_count + node.external_out_record_count == 0
+                && super::dense_community_graph_node_hover_text(node)
+                    .contains("component tiles add no cross-component ties")
+        }));
+
+        let preserving = super::dense_community_graph_overview_with_scc_policy(
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+            true,
+        );
+        assert_eq!(preserving.nodes.len(), VERTEX_COUNT);
+        assert_eq!(preserving.edges.len(), PAIR_COMPONENT_COUNT);
     }
 
     #[test]

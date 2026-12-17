@@ -8,7 +8,7 @@
 
 The screen quotient now has a second, distinct way to summarize nodes. After ordinary connected-node contractions, it groups unprotected quotient vertices in the same screen cell when their weighted incoming and outgoing neighbor profiles match exactly. The vertices do not need an edge between them. Their separate identities remain represented by the compressed node, and their external directed ties aggregate onto the role node. The role fold creates no internal tie.
 
-The role pass skips empty profiles because large-view isolates already have an explicit summary path. It also skips profiles that touch an articulation vertex: otherwise equivalent nodes on opposite sides of a cut could be combined and make the cut disappear from the rendered quotient. Proxy, core, and other protected vertices remain separate. With **Preserve SCCs**, role members must also have the same directed SCC id.
+The role pass skips empty profiles because large-view component tiles summarize small complete weak components separately. It also skips profiles that touch an articulation vertex or a flagged bridge, weak tie, or certified two-edge cut: otherwise equivalent nodes could erase a separator from the rendered quotient. Proxy, core, and other protected vertices remain separate. With **Preserve SCCs**, role members must also have the same directed SCC id.
 
 This exact-profile pass is intentionally separate from positive-gain directed-modularity merges. It is a structural-equivalence quotient, not a claim that the grouped vertices are adjacent or interchangeable for paths and centrality. The node hover reports the number of represented quotient vertices grouped by exact directed role profile; the topology help describes the rule.
 
