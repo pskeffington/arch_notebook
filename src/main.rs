@@ -34794,7 +34794,7 @@ impl eframe::App for App {
                                         .map(|node| node.within_hierarchy_distinct_pair_count)
                                         .sum();
                                 let aggregate_edge_status = if full_reachability_backbone_active {
-                                    "GLOBAL REACHABILITY BACKBONE · DETAIL EDGE PAGE AVAILABLE"
+                                    "BACKBONE · DETAIL PAGE"
                                 } else if community_graph_overview.aggregate_edges_complete {
                                     "VISIBLE EDGES COMPLETE"
                                 } else {
@@ -34810,18 +34810,27 @@ impl eframe::App for App {
                                     rect.left_top() + egui::vec2(16.0, 46.0),
                                     egui::Align2::LEFT_TOP,
                                     format!(
-                                        "GRAPH LOD · level {}/{} · {} topology groups → {} on-screen nodes · ext {} · folded {} · group-internal pairs {} · {}",
+                                        "GRAPH LOD · level {}/{} · {} topology groups → {} on-screen nodes",
                                         community_graph_overview.hierarchy_level + 1,
                                         community_graph_overview.hierarchy_level_count,
                                         community_graph_overview.topology_community_count,
                                         community_graph_overview.nodes.len(),
+                                    ),
+                                    egui::FontId::proportional(8.0),
+                                    egui::Color32::from_rgb(145, 178, 190),
+                                );
+                                p.text(
+                                    rect.left_top() + egui::vec2(16.0, 62.0),
+                                    egui::Align2::LEFT_TOP,
+                                    format!(
+                                        "TIES · external {} · folded {} · hierarchy-internal {} · {}",
                                         external_edge_count,
                                         internal_tie_count,
                                         hierarchy_internal_pair_count,
                                         aggregate_edge_status,
                                     ),
                                     egui::FontId::proportional(8.0),
-                                    egui::Color32::from_rgb(145, 178, 190),
+                                    egui::Color32::from_rgb(177, 193, 205),
                                 );
                                 if community_graph_overview
                                     .nodes
@@ -34829,7 +34838,7 @@ impl eframe::App for App {
                                     .any(|node| node.is_disconnected_component_tile)
                                 {
                                     p.text(
-                                        rect.left_top() + egui::vec2(16.0, 82.0),
+                                        rect.left_top() + egui::vec2(16.0, 98.0),
                                         egui::Align2::LEFT_TOP,
                                         "TILE BADGE = weak components · hover = members and internal ties",
                                         egui::FontId::proportional(8.0),
@@ -34850,37 +34859,37 @@ impl eframe::App for App {
                                         "ties on this page"
                                     };
                                     p.text(
-                                        rect.left_top() + egui::vec2(16.0, 70.0),
+                                        rect.left_top() + egui::vec2(16.0, 82.0),
                                         egui::Align2::LEFT_TOP,
                                         if self.show_all_topology_edges {
                                             format!(
-                                                "ALL {} {edge_scope} SHOWN · arrows preserve direction · backbone mode available",
+                                                "ALL {} {edge_scope} SHOWN · arrows show direction",
                                                 community_graph_overview.edges.len(),
                                             )
                                         } else if full_reachability_backbone_active {
                                             format!(
-                                                "DIRECTED SCC-CONDENSATION REACHABILITY BACKBONE · {} / {} full quotient ties shown · detail page remains available",
+                                                "DIRECTED SCC-CONDENSATION REACHABILITY BACKBONE · {} / {} ties",
                                                 overview_draw_edges.len(),
                                                 community_graph_overview.reachability_backbone_source_edge_count,
                                             )
                                         } else {
                                             format!(
-                                                "{} · {} / {} {edge_scope} shown · select Show all ties to inspect the rest",
+                                                "{} · {} / {} ties · Show all for detail",
                                                 if overview_uses_reachability_reduction
                                                     && self.preserve_topology_sccs
                                                     && community_graph_overview.aggregate_edges_complete
                                                 {
-                                                    "DIRECTED SCC-CONDENSATION REACHABILITY BACKBONE + CERTIFIED 2-EDGE CUTS"
+                                                    "DIRECTED SCC-CONDENSATION REACHABILITY BACKBONE"
                                                 } else if overview_uses_reachability_reduction {
-                                                    "DIRECTED DAG TRANSITIVE REDUCTION + CERTIFIED 2-EDGE CUTS"
+                                                    "DIRECTED DAG TRANSITIVE REDUCTION"
                                                 } else if self.preserve_topology_sccs
                                                     && !community_graph_overview.aggregate_edges_complete
                                                 {
-                                                    "UNDIRECTED MAXIMUM SPANNING FOREST · PAGE ONLY · FULL-GRAPH REACHABILITY NOT ASSERTED"
+                                                    "UNDIRECTED MAXIMUM SPANNING FOREST · PAGE ONLY"
                                                 } else if self.preserve_topology_sccs {
-                                                    "UNDIRECTED MAXIMUM SPANNING FOREST · DIRECTED REACHABILITY NOT PRESERVED"
+                                                    "UNDIRECTED MAXIMUM SPANNING FOREST"
                                                 } else {
-                                                    "UNDIRECTED MAXIMUM SPANNING FOREST + CERTIFIED 2-EDGE CUTS"
+                                                    "UNDIRECTED MAXIMUM SPANNING FOREST"
                                                 },
                                                 overview_edge_indices.len(),
                                                 overview_draw_edges.len(),
@@ -34893,7 +34902,7 @@ impl eframe::App for App {
                             }
                             if self.chart_topology_focus.is_some() {
                                 p.text(
-                                    rect.left_top() + egui::vec2(16.0, 58.0),
+                                    rect.left_top() + egui::vec2(16.0, 118.0),
                                     egui::Align2::LEFT_TOP,
                                     format!(
                                         "PARENT DETAIL · {} communities · {} boundary ties / {} endpoint pairs / {} records",
@@ -73821,11 +73830,28 @@ mod tests {
         let mut frame = eframe::Frame::_new_kittest();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            let shapes = render_headless_app_frame(&context, &mut app, &mut frame, 0.0, Vec::new());
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                0.0,
+                Vec::new(),
+                egui::vec2(1440.0, 900.0),
+            );
             let texts = collect_headless_texts(&shapes);
-            if let Some(graph_lod) = texts.iter().find(|text| text.starts_with("GRAPH LOD ·")) {
-                assert!(graph_lod.contains("240 EDGE BUDGET · DETAIL PAGE"));
-                assert!(!graph_lod.contains("VISIBLE EDGES COMPLETE"));
+            if texts.iter().any(|text| text.starts_with("GRAPH LOD ·")) {
+                let graph_lod = texts
+                    .iter()
+                    .find(|text| text.starts_with("GRAPH LOD ·"))
+                    .expect("graph LOD line exists");
+                assert!(headless_text_fits_clip(&shapes, graph_lod));
+                let tie_status = texts
+                    .iter()
+                    .find(|text| text.starts_with("TIES ·"))
+                    .expect("graph tie status is disclosed separately from LOD counts");
+                assert!(headless_text_fits_clip(&shapes, tie_status));
+                assert!(tie_status.contains("240 EDGE BUDGET · DETAIL PAGE"));
+                assert!(!tie_status.contains("VISIBLE EDGES COMPLETE"));
                 break;
             }
             assert!(
@@ -75178,6 +75204,24 @@ mod tests {
             shapes = render(&mut app, &mut frame, time);
         }
 
+        time += 1.0 / 60.0;
+        let narrow_shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            egui::vec2(920.0, 738.0),
+        );
+        let narrow_texts = collect_headless_texts(&narrow_shapes);
+        let narrow_edge_label = narrow_texts
+            .iter()
+            .find(|text| text.starts_with("DIRECTED DAG TRANSITIVE REDUCTION"))
+            .expect("narrow chart keeps its DAG reduction status");
+        assert!(headless_text_fits_clip(&narrow_shapes, narrow_edge_label));
+        time += 1.0 / 60.0;
+        shapes = render(&mut app, &mut frame, time);
+
         let overview = &app
             .topology_graph_overview_cache
             .as_ref()
@@ -75251,10 +75295,12 @@ mod tests {
         );
         let texts = collect_headless_texts(&shapes);
         assert!(texts.iter().any(|text| text == "Show all ties"));
-        assert!(texts.iter().any(|text| {
-            text.starts_with("DIRECTED DAG TRANSITIVE REDUCTION")
-                && text.contains("7 / 28 aggregate ties shown")
-        }));
+        let edge_page_label = texts
+            .iter()
+            .find(|text| text.starts_with("DIRECTED DAG TRANSITIVE REDUCTION"))
+            .expect("DAG edge reduction is disclosed in the chart");
+        assert!(edge_page_label.contains("7 / 28 ties"));
+        assert!(headless_text_fits_clip(&shapes, edge_page_label));
         fn count_lines(shape: &egui::epaint::Shape, colors: &[egui::Color32]) -> usize {
             match shape {
                 egui::epaint::Shape::LineSegment { stroke, .. }
@@ -75837,12 +75883,34 @@ mod tests {
         let context = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let mut time = 0.0;
+        let _ = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        time += 1.0 / 60.0;
+        let narrow = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            Vec::new(),
+            egui::vec2(920.0, 738.0),
+        );
+        let narrow_texts = collect_headless_texts(&narrow);
+        let narrow_ties = narrow_texts
+            .iter()
+            .find(|text| text.starts_with("TIES ·"))
+            .expect("narrow cyclic chart shows its tie totals");
+        assert!(headless_text_fits_clip(&narrow, narrow_ties));
+        let narrow_backbone = narrow_texts
+            .iter()
+            .find(|text| text.starts_with("DIRECTED SCC-CONDENSATION REACHABILITY BACKBONE"))
+            .expect("narrow cyclic chart labels its reachability backbone");
+        assert!(headless_text_fits_clip(&narrow, narrow_backbone));
+        time += 1.0 / 60.0;
         let initial = render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
         let initial_texts = collect_headless_texts(&initial);
         assert!(
             initial_texts.iter().any(|text| {
-                text.contains("DIRECTED SCC-CONDENSATION REACHABILITY BACKBONE")
-                    && text.contains("full quotient ties shown")
+                text.starts_with("DIRECTED SCC-CONDENSATION REACHABILITY BACKBONE")
+                    && text.ends_with("ties")
             }),
             "the production chart labels the global reachability backbone: {initial_texts:?}"
         );
@@ -77049,6 +77117,18 @@ mod tests {
             .find(|text| text.starts_with("TILE BADGE = weak components"))
             .expect("component badge legend is in the production chart frame");
         assert!(headless_text_fits_clip(&component_tile_frame.0, legend));
+        let graph_lod = component_tile_frame
+            .1
+            .iter()
+            .find(|text| text.starts_with("GRAPH LOD ·"))
+            .expect("production chart frame discloses graph LOD");
+        assert!(headless_text_fits_clip(&component_tile_frame.0, graph_lod));
+        let ties = component_tile_frame
+            .1
+            .iter()
+            .find(|text| text.starts_with("TIES ·"))
+            .expect("production chart frame discloses tie counts");
+        assert!(headless_text_fits_clip(&component_tile_frame.0, ties));
         assert!(component_tile_frame.1.iter().any(|text| {
             text.ends_with('c')
                 && text[..text.len().saturating_sub(1)]
