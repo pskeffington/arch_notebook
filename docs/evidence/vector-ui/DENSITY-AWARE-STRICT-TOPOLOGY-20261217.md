@@ -35,6 +35,16 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline screen_
 
 **PASS**, exit 0; 18 passed, 0 failed, 1 opt-in scale test ignored. Coverage includes positive directed-modularity gain, SCC merge priority, aggregate cross-arcs after contraction, conductance constraints, bridges and articulation protections, negative modularity separation, directional core summaries, disconnected components, and aggregate count conservation.
 
+## Full debug suite
+
+Command:
+
+```sh
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- --test-threads=1
+```
+
+**PASS**, exit 0; 322 passed, 0 failed, 26 ignored in 290.25 s. Ignored checks include opt-in large scale benchmarks and the real Clinton-corpus UI case, whose locally retained input is unavailable. Several Clinton-scale synthetic fixtures did run and pass as part of the suite.
+
 ## Result and open acceptance
 
-The previous strict geometry assertion failed with two nodes at the same center. After density-aware sizing, strict and hub-skew stress checks passed without changing graph-level contraction policy. The strict canvas still exceeded 16.7 ms in this debug build, so optimized runtime performance remains unverified. Native desktop interaction and rendered appearance, graph compression on the Clinton corpus, release-mode performance, and a full suite run remain open. This evidence does not establish those acceptance gates.
+The previous strict geometry assertion failed with two nodes at the same center. After density-aware sizing, strict and hub-skew stress checks passed without changing graph-level contraction policy. The strict canvas warmed-frame diagnostic was 15.447 ms in this debug build, but the first complete frame exceeded 16.7 ms and optimized runtime performance remains unverified. The clearance assertion covers marker circles, not outer topology-ring spacing. Native desktop interaction and rendered appearance, graph compression on the Clinton corpus, and release-mode performance remain open. This evidence does not establish those acceptance gates.
