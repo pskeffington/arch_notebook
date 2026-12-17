@@ -7683,9 +7683,8 @@ impl App {
                         "COMMUNITY RESULT DISCARDED · CHART CHANGED WHILE ANALYZING".into();
                     return;
                 }
-                let hierarchy_level_count = result.analysis.hierarchy_levels.len().max(1);
                 let large_chart_initial_zoom =
-                    dense_topology_coarsest_overview_zoom(hierarchy_level_count);
+                    dense_topology_initial_overview_zoom(&result.analysis);
                 self.community_analysis = Some(std::sync::Arc::new(result.analysis));
                 if self.case.entities.len() > DENSE_CHART_GROUP_OVERVIEW_LIMIT
                     && self.chart_focus_group.is_none()
@@ -34109,9 +34108,8 @@ impl eframe::App for App {
                                             self.topology_focus_render_data = None;
                                             self.topology_focus_worker = None;
                                             self.community_graph_edge_offset = 0;
-                                            self.chart_zoom = dense_topology_coarsest_overview_zoom(
-                                                analysis.hierarchy_levels.len(),
-                                            );
+                                            self.chart_zoom =
+                                                dense_topology_initial_overview_zoom(analysis);
                                             self.chart_pan = egui::Vec2::ZERO;
                                             self.sync_active_chart_viewport();
                                         }
@@ -42252,6 +42250,9 @@ struct DenseCommunityGraphNode {
     quotient_out_core_range: Option<(usize, usize)>,
     /// Directed strongly connected components represented at this screen LOD.
     quotient_strong_component_count: usize,
+    /// Weakly disconnected quotient components represented by this screen node.
+    /// Large overview isolate summaries may intentionally represent several.
+    quotient_connected_component_count: usize,
     /// Conductance of this screen-compressed vertex in the full active
     /// directed-record quotient, symmetrized by in+out degree volume.
     conductance: Option<f64>,
@@ -43616,6 +43617,26 @@ fn dense_topology_coarsest_overview_zoom(level_count: usize) -> f32 {
     (level_boundary - 0.01).max(coarse_center)
 }
 
+fn dense_topology_initial_overview_zoom(analysis: &CommunityAnalysis) -> f32 {
+    let level_count = analysis.hierarchy_levels.len().max(1);
+    let coarsest_level = level_count - 1;
+    let informative_level = (0..level_count)
+        .rev()
+        .find(|&level| {
+            analysis
+                .hierarchy_interactions
+                .get(level)
+                .is_some_and(|interactions| {
+                    interactions.iter().any(|interaction| {
+                        interaction.first_community != interaction.second_community
+                            && interaction.distinct_endpoint_pair_count > 0
+                    })
+                })
+        })
+        .unwrap_or(coarsest_level);
+    dense_topology_zoom_for_level(informative_level, level_count)
+}
+
 fn dense_topology_zoom_in(zoom: f32, level_count: usize) -> f32 {
     let current_level = dense_topology_hierarchy_level(level_count, zoom);
     if current_level > 0 {
@@ -44283,8 +44304,14 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
     });
     let compression_summary = if node.quotient_vertex_count > 1 {
         format!(
-            "compression: {} connected quotient vertices represented; {}; internal screen ties={} distinct endpoint pairs / {} records ({} members of detected 2-edge cut pairs); hierarchy-internal ties={} endpoint pairs / {} records; merge rule=prefer same SCC, positive directed modularity gain, non-worsening conductance, and retained bridges, weak ties, and uniquely paired 2-edge separators",
+            "compression: {} quotient vertices represented across {} weakly connected component{}; {}; internal screen ties={} distinct endpoint pairs / {} records ({} members of detected 2-edge cut pairs); hierarchy-internal ties={} endpoint pairs / {} records; merge rule=graph-connected modularity/conductance contraction plus explicit large-view summaries for disconnected isolates; bridges, weak ties, and uniquely paired 2-edge separators remain protected",
             node.quotient_vertex_count,
+            node.quotient_connected_component_count,
+            if node.quotient_connected_component_count == 1 {
+                ""
+            } else {
+                "s"
+            },
             strong_component_summary,
             node.internal_distinct_endpoint_pair_count,
             node.internal_record_count,
@@ -44966,6 +44993,18 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             },
         ));
     }
+    let mut has_external_quotient_tie = vec![false; topology_community_count];
+    for &(first, second, forward, reverse, _) in &quotient_edges {
+        if forward.saturating_add(reverse) == 0 {
+            continue;
+        }
+        if let Some(slot) = has_external_quotient_tie.get_mut(first) {
+            *slot = true;
+        }
+        if let Some(slot) = has_external_quotient_tie.get_mut(second) {
+            *slot = true;
+        }
+    }
     let mut screen_internal_out_volumes = vec![0; topology_community_count];
     let mut screen_internal_in_volumes = vec![0; topology_community_count];
     if let Some(internal_volumes) = analysis.hierarchy_internal_volumes.get(hierarchy_level) {
@@ -45029,6 +45068,8 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         Some(&strong_component_by_vertex),
         preserve_sccs,
     );
+    let summarize_large_view_isolates =
+        focus_communities.is_none() && topology_community_count > DENSE_CHART_GROUP_OVERVIEW_LIMIT;
     let mut cell_groups = BTreeMap::<(i32, i32, usize), Vec<(usize, egui::Pos2)>>::new();
     let grouped_vertices: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
         Some(vertices) => Box::new(vertices.iter().copied()),
@@ -45041,8 +45082,19 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         ) else {
             continue;
         };
-        let root =
-            quotient_screen_component_root(&mut screen_compression.roots, hierarchy_community);
+        let root = if summarize_large_view_isolates
+            && !has_external_quotient_tie
+                .get(hierarchy_community)
+                .copied()
+                .unwrap_or(false)
+        {
+            // In a large overview, isolated quotient vertices in this cell
+            // become one explicit disconnected-component summary. This adds
+            // no ties and leaves focused detail unaggregated.
+            usize::MAX
+        } else {
+            quotient_screen_component_root(&mut screen_compression.roots, hierarchy_community)
+        };
         cell_groups
             .entry((cell.0, cell.1, root))
             .or_default()
@@ -45062,14 +45114,22 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     let mut hierarchy_vertex_to_node = vec![None; topology_community_count];
     let mut node_cells = Vec::new();
     for ((cell_x, cell_y, _), members) in cell_groups {
-        let cell_proxy_representative =
-            proxy_representative_by_cell.get(&(cell_x, cell_y)).copied();
+        let cell_proxy_representative = members
+            .iter()
+            .filter_map(|(hierarchy_community, _)| {
+                let cell = visible_cells.get(*hierarchy_community).copied().flatten()?;
+                let candidate = proxy_representative_by_cell.get(&cell).copied()?;
+                (candidate.1 == *hierarchy_community).then_some(candidate)
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .or_else(|| proxy_representative_by_cell.get(&(cell_x, cell_y)).copied());
         let node_id = overview.nodes.len();
         let mut node = DenseCommunityGraphNode::default();
         let mut x = 0.0;
         let mut y = 0.0;
         let mut component_root = None;
         let mut represented_strong_components = HashSet::new();
+        let mut represented_quotient_components = HashSet::new();
         let member_count = members.len() as f32;
         for (hierarchy_community, position) in members {
             node.quotient_vertex_count += 1;
@@ -45117,10 +45177,10 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                 }
             }
             hierarchy_vertex_to_node[hierarchy_community] = Some(node_id);
-            component_root = Some(quotient_screen_component_root(
-                &mut screen_compression.roots,
-                hierarchy_community,
-            ));
+            let screen_root =
+                quotient_screen_component_root(&mut screen_compression.roots, hierarchy_community);
+            represented_quotient_components.insert(screen_root);
+            component_root = Some(screen_root);
             if let Some(core_number) = core_numbers.get(hierarchy_community).copied() {
                 node.quotient_core_range = Some(
                     node.quotient_core_range
@@ -45185,8 +45245,11 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             y += position.y;
         }
         node.quotient_strong_component_count = represented_strong_components.len();
+        node.quotient_connected_component_count = represented_quotient_components.len();
         node.center = egui::pos2(x / member_count, y / member_count);
-        node.conductance = component_root
+        node.conductance = (node.quotient_connected_component_count == 1)
+            .then(|| component_root)
+            .flatten()
             .and_then(|root| directed_screen_component_conductance(&screen_compression, root));
         overview.nodes.push(node);
         node_cells.push((cell_x, cell_y));
@@ -74841,7 +74904,7 @@ mod tests {
         );
         assert!(
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
-                .contains("compression: 2 connected quotient vertices represented")
+                .contains("compression: 2 quotient vertices represented across 1 weakly connected component")
         );
         assert!(
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
@@ -74856,9 +74919,10 @@ mod tests {
             "{compression_hover}"
         );
         assert!(compression_hover.contains("hierarchy-internal ties=0 endpoint pairs / 0 records"));
-        assert!(compression_hover.contains(
-            "merge rule=prefer same SCC, positive directed modularity gain, non-worsening conductance"
-        ));
+        assert!(
+            compression_hover
+                .contains("merge rule=graph-connected modularity/conductance contraction")
+        );
 
         let focus = HashSet::from([0, 1]);
         let focused = super::dense_community_graph_overview_with_focus(
@@ -76158,6 +76222,72 @@ mod tests {
             1,
             "internal interaction totals are scoped to the selected edge page"
         );
+    }
+
+    #[test]
+    fn large_topology_overview_summarizes_isolates_without_inventing_ties() {
+        const ISOLATE_COUNT: usize = super::DENSE_CHART_GROUP_OVERVIEW_LIMIT + 100;
+        let same_position = (32_768, 32_768);
+        let analysis = super::CommunityAnalysis {
+            groups: (0..ISOLATE_COUNT)
+                .map(|index| vec![Uuid::from_u128(index as u128 + 1)])
+                .collect(),
+            hierarchy_levels: vec![
+                (0..ISOLATE_COUNT)
+                    .map(|community| vec![community])
+                    .collect(),
+            ],
+            hierarchy_neighbors: vec![vec![Vec::new(); ISOLATE_COUNT]],
+            hierarchy_interactions: vec![Vec::new()],
+            quotient_positions: vec![same_position; ISOLATE_COUNT],
+            ..Default::default()
+        };
+        let overview = super::dense_community_graph_overview(
+            &analysis,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0)),
+            1.0,
+            egui::Vec2::ZERO,
+            0,
+            0,
+        );
+
+        assert_eq!(overview.nodes.len(), 1);
+        assert!(overview.edges.is_empty());
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.quotient_vertex_count)
+                .sum::<usize>(),
+            ISOLATE_COUNT
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.quotient_connected_component_count)
+                .sum::<usize>(),
+            ISOLATE_COUNT
+        );
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .map(|node| node.entity_count)
+                .sum::<usize>(),
+            ISOLATE_COUNT
+        );
+        assert!(overview.nodes.iter().all(|node| {
+            super::dense_community_graph_node_hover_text(node).contains(&format!(
+                "{} weakly connected component{}",
+                node.quotient_vertex_count,
+                if node.quotient_vertex_count == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ))
+        }));
     }
 
     #[test]
@@ -77897,6 +78027,59 @@ mod tests {
                 assert!(next_zoom > current_zoom);
             }
         }
+    }
+
+    #[test]
+    fn initial_topology_zoom_chooses_coarsest_level_with_external_ties() {
+        let analysis = super::CommunityAnalysis {
+            groups: (0..4)
+                .map(|index| vec![Uuid::from_u128(index + 1)])
+                .collect(),
+            hierarchy_levels: vec![
+                vec![vec![0], vec![1], vec![2], vec![3]],
+                vec![vec![0, 1], vec![2, 3]],
+                vec![vec![0, 1, 2, 3]],
+            ],
+            hierarchy_interactions: vec![
+                vec![super::HierarchyInteractionSummary {
+                    first_community: 0,
+                    second_community: 1,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                }],
+                vec![super::HierarchyInteractionSummary {
+                    first_community: 0,
+                    second_community: 1,
+                    distinct_endpoint_pair_count: 1,
+                    ..Default::default()
+                }],
+                Vec::new(),
+            ],
+            ..Default::default()
+        };
+
+        let zoom = super::dense_topology_initial_overview_zoom(&analysis);
+
+        assert_eq!(
+            super::dense_topology_hierarchy_level(analysis.hierarchy_levels.len(), zoom),
+            1,
+            "skip the edge-free coarsest partition when a finer graph has external ties"
+        );
+
+        let disconnected = super::CommunityAnalysis {
+            hierarchy_levels: analysis.hierarchy_levels.clone(),
+            hierarchy_interactions: vec![Vec::new(), Vec::new(), Vec::new()],
+            ..Default::default()
+        };
+        let disconnected_zoom = super::dense_topology_initial_overview_zoom(&disconnected);
+        assert_eq!(
+            super::dense_topology_hierarchy_level(
+                disconnected.hierarchy_levels.len(),
+                disconnected_zoom
+            ),
+            2,
+            "fully disconnected graphs retain the coarsest overview"
+        );
     }
 
     #[test]
