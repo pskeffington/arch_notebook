@@ -4299,6 +4299,7 @@ struct App {
     proximity_analysis_snapshot: Option<ProximityAnalysisSnapshot>,
     proximity_analysis_worker: Option<Receiver<ProximityAnalysisWorkerResult>>,
     community_analysis_worker: Option<Receiver<CommunityAnalysisWorkerResult>>,
+    open_topology_after_case_load: bool,
     selected_proximity_group: Option<usize>,
     selected_proximity_interaction: Option<(usize, usize)>,
     analysis_method_card: Option<(Uuid, NetworkAnalysisMethodCard)>,
@@ -5086,6 +5087,7 @@ impl Default for App {
             proximity_analysis_snapshot: None,
             proximity_analysis_worker: None,
             community_analysis_worker: None,
+            open_topology_after_case_load: false,
             selected_proximity_group: None,
             selected_proximity_interaction: None,
             analysis_method_card: None,
@@ -10824,6 +10826,7 @@ impl App {
             proximity_analysis_snapshot: None,
             proximity_analysis_worker: None,
             community_analysis_worker: None,
+            open_topology_after_case_load: false,
             selected_proximity_group: None,
             selected_proximity_interaction: None,
             analysis_method_card: None,
@@ -11575,6 +11578,7 @@ impl App {
         }
         let requested_path = self.case_path_input.trim().to_string();
         if requested_path.is_empty() {
+            self.open_topology_after_case_load = false;
             self.status = "LOAD FAILED · case path cannot be empty".into();
             return;
         }
@@ -11629,6 +11633,7 @@ impl App {
                 let _ = sender.send((worker_path, result));
             });
         if let Err(error) = spawn_result {
+            self.open_topology_after_case_load = false;
             self.status = format!("LOAD FAILED · could not start background loader: {error}");
             return;
         }
@@ -11648,12 +11653,18 @@ impl App {
         let state = self.case_load_worker.as_ref().map(Receiver::try_recv);
         match state {
             Some(Ok((path, result))) => {
+                let start_topology = self.open_topology_after_case_load && result.is_ok();
+                self.open_topology_after_case_load = false;
                 self.case_load_worker = None;
                 self.case_load_cancellation = None;
                 self.case_load_progress = None;
                 self.apply_loaded_case(path, result);
+                if start_topology {
+                    self.start_community_analysis(ctx);
+                }
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.open_topology_after_case_load = false;
                 self.case_load_worker = None;
                 self.case_load_cancellation = None;
                 self.case_load_progress = None;
@@ -11683,6 +11694,7 @@ impl App {
 
     fn cancel_case_load(&mut self) {
         if self.case_load_worker.is_some() {
+            self.open_topology_after_case_load = false;
             if let Some(cancellation) = self.case_load_cancellation.take() {
                 cancellation.store(true, Ordering::Release);
             }
@@ -60823,6 +60835,43 @@ fn parse_batch_selection_args(
     )
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct DesktopLaunchOptions {
+    case_path: Option<String>,
+    open_topology: bool,
+}
+
+fn parse_desktop_launch_options(args: &[String]) -> Result<DesktopLaunchOptions, &'static str> {
+    let usage = "usage: arch-notebook [--open-case <case.json> [--open-topology]]";
+    match args {
+        [] => Ok(DesktopLaunchOptions {
+            case_path: None,
+            open_topology: false,
+        }),
+        [flag, path] if flag == "--open-case" && !path.trim().is_empty() => {
+            Ok(DesktopLaunchOptions {
+                case_path: Some(path.clone()),
+                open_topology: false,
+            })
+        }
+        [flag, path, topology_flag]
+            if flag == "--open-case"
+                && !path.trim().is_empty()
+                && topology_flag == "--open-topology" =>
+        {
+            Ok(DesktopLaunchOptions {
+                case_path: Some(path.clone()),
+                open_topology: true,
+            })
+        }
+        [path] if path.to_ascii_lowercase().ends_with(".case.json") => Ok(DesktopLaunchOptions {
+            case_path: Some(path.clone()),
+            open_topology: false,
+        }),
+        _ => Err(usage),
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args
@@ -60928,7 +60977,9 @@ fn main() -> eframe::Result<()> {
         println!(
             "  Attach TRANS candidate provenance with --attach-transcription-candidates <case.json> <manifest.json> [--json]."
         );
-        println!("  arch-notebook --open-case <case.json> opens a case in the desktop app.");
+        println!(
+            "  arch-notebook --open-case <case.json> [--open-topology] opens a case, optionally building its topology graph."
+        );
         println!("  arch-notebook <case.json> accepts case-file associations from the desktop.");
         println!(
             "  SQL automation and query preflight commands accept --progress for job status and long-query heartbeats on standard error."
@@ -62525,12 +62576,11 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    let desktop_case_path = match args.as_slice() {
-        [] => None,
-        [flag, path] if flag == "--open-case" && !path.trim().is_empty() => Some(path.clone()),
-        [path] if path.to_ascii_lowercase().ends_with(".case.json") => Some(path.clone()),
-        _ => report_cli_usage_error("usage: arch-notebook [--open-case <case.json>]", false),
-    };
+    let DesktopLaunchOptions {
+        case_path: desktop_case_path,
+        open_topology,
+    } = parse_desktop_launch_options(&args)
+        .unwrap_or_else(|usage| report_cli_usage_error(usage, false));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1440.0, 900.0])
@@ -62548,6 +62598,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |_| {
             let mut app = App::default();
+            app.open_topology_after_case_load = open_topology;
             if let Some(case_path) = desktop_case_path {
                 app.case_path_input = case_path;
                 app.load();
@@ -62572,6 +62623,62 @@ mod tests {
         sql_seed_identities_for_entity, sql_seed_identity_label,
     };
     use std::sync::mpsc;
+
+    #[test]
+    fn desktop_launch_options_can_request_topology_after_case_open() {
+        let case_path = "/tmp/demo.case.json".to_owned();
+        let plain = super::parse_desktop_launch_options(&["--open-case".into(), case_path.clone()])
+            .expect("valid desktop case path");
+        assert_eq!(plain.case_path.as_deref(), Some(case_path.as_str()));
+        assert!(!plain.open_topology);
+
+        let topology = super::parse_desktop_launch_options(&[
+            "--open-case".into(),
+            case_path.clone(),
+            "--open-topology".into(),
+        ])
+        .expect("topology launch option follows the case path");
+        assert_eq!(topology.case_path.as_deref(), Some(case_path.as_str()));
+        assert!(topology.open_topology);
+
+        assert!(super::parse_desktop_launch_options(&["--open-topology".into()]).is_err());
+        assert!(
+            super::parse_desktop_launch_options(&[
+                "--open-case".into(),
+                " ".into(),
+                "--open-topology".into(),
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn open_topology_launch_starts_analysis_after_successful_case_load() {
+        let case = super::demo_case();
+        let case_path = "/tmp/open-topology-after-load.case.json".to_owned();
+        let disk_case_json = serde_json::to_string(&case).expect("serialize fixture case");
+        let saved_fingerprint = super::case_fingerprint(&case).expect("fingerprint fixture case");
+        let (sender, receiver) = mpsc::channel::<super::CaseLoadWorkerResult>();
+        sender
+            .send((
+                case_path.clone(),
+                Ok((case, disk_case_json, saved_fingerprint)),
+            ))
+            .expect("send successful background load");
+
+        let mut app = App::automation_context(super::demo_case(), &case_path);
+        app.open_topology_after_case_load = true;
+        app.case_load_worker = Some(receiver);
+        let context = egui::Context::default();
+        app.poll_case_load_worker(&context);
+
+        assert!(!app.open_topology_after_case_load);
+        assert!(app.community_analysis.is_none());
+        assert!(app.community_analysis_worker.is_some());
+        assert!(app.status.contains("COMMUNITY DETECTION RUNNING"));
+        finish_community_analysis_worker(&mut app);
+        assert!(app.community_analysis.is_some());
+    }
 
     #[test]
     fn screen_merge_modularity_gain_matches_configuration_model_expectation() {
