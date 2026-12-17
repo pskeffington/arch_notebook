@@ -64197,6 +64197,20 @@ mod tests {
             maximum_overview_phase_ns as f64 / 1_000_000.0
         );
 
+        let analysis = std::sync::Arc::make_mut(app.community_analysis.as_mut().unwrap());
+        analysis.hierarchy_positions = vec![
+            (0..VERTEX_COUNT)
+                .map(|vertex| {
+                    let angle = std::f32::consts::TAU * vertex as f32 / VERTEX_COUNT as f32;
+                    let x = 0.5 + angle.cos() * 0.35;
+                    let y = 0.5 + angle.sin() * 0.35;
+                    (
+                        (x * u16::MAX as f32).round() as u16,
+                        (y * u16::MAX as f32).round() as u16,
+                    )
+                })
+                .collect(),
+        ];
         app.preserve_topology_sccs = true;
         app.topology_graph_overview_cache = None;
         app.topology_graph_overview_worker = None;
@@ -64294,6 +64308,122 @@ mod tests {
             strict_first_complete_frame_ns as f64 / 1_000_000.0,
             maximum_strict_warmed_frame_ns as f64 / 1_000_000.0,
             maximum_strict_frame_ns as f64 / 1_000_000.0,
+        );
+
+        const ZOOMED_STRICT_ZOOM: f32 = 1.8;
+        app.chart_zoom = ZOOMED_STRICT_ZOOM;
+        app.chart_pan = egui::Vec2::ZERO;
+        app.topology_graph_overview_cache = None;
+        app.topology_graph_overview_worker = None;
+        let zoomed_strict_deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let mut zoomed_strict_frame_count = 0usize;
+        let mut maximum_zoomed_strict_frame_ns = 0u128;
+        let first_zoomed_strict_frame = loop {
+            time += 1.0 / 60.0;
+            let started = Instant::now();
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            let frame_ns = started.elapsed().as_nanos();
+            maximum_zoomed_strict_frame_ns = maximum_zoomed_strict_frame_ns.max(frame_ns);
+            zoomed_strict_frame_count += 1;
+            let zoomed_overview_ready =
+                app.topology_graph_overview_cache
+                    .as_ref()
+                    .is_some_and(|cache| {
+                        cache.key.zoom_bits == ZOOMED_STRICT_ZOOM.to_bits()
+                            && cache.key.preserve_sccs
+                            && cache.overview.topology_community_count == VERTEX_COUNT
+                            && cache.overview.nodes.len() < VERTEX_COUNT
+                    });
+            if zoomed_overview_ready
+                && collect_headless_texts(&shapes)
+                    .iter()
+                    .any(|text| text.starts_with("GRAPH LOD ·"))
+            {
+                break (shapes, frame_ns);
+            }
+            assert!(
+                Instant::now() < zoomed_strict_deadline,
+                "zoomed strict 10k-SCC view settles within 60 seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        let zoomed_cache = app
+            .topology_graph_overview_cache
+            .as_ref()
+            .expect("zoomed strict topology overview is cached");
+        let zoomed_rect_bits = zoomed_cache.key.rect_bits;
+        let zoomed_rect = egui::Rect::from_min_max(
+            egui::pos2(
+                f32::from_bits(zoomed_rect_bits[0]),
+                f32::from_bits(zoomed_rect_bits[1]),
+            ),
+            egui::pos2(
+                f32::from_bits(zoomed_rect_bits[2]),
+                f32::from_bits(zoomed_rect_bits[3]),
+            ),
+        );
+        let zoomed_visible_nodes = zoomed_cache
+            .overview
+            .nodes
+            .iter()
+            .filter(|node| zoomed_rect.contains(node.center))
+            .count();
+        assert!(
+            zoomed_visible_nodes > 0 && zoomed_visible_nodes < VERTEX_COUNT,
+            "zoomed viewport should show only a subset of strict SCC nodes; visible={zoomed_visible_nodes} total={VERTEX_COUNT}"
+        );
+        let graph_lod = collect_headless_texts(&first_zoomed_strict_frame.0)
+            .into_iter()
+            .find(|text| text.starts_with("GRAPH LOD ·"))
+            .expect("zoomed strict graph frame reports its LOD count");
+        let rendered_nodes: usize = graph_lod
+            .rsplit(" → ")
+            .next()
+            .and_then(|tail| tail.split(" nodes").next())
+            .expect("zoomed graph LOD ends in rendered node count")
+            .parse()
+            .expect("zoomed rendered node count is numeric");
+        assert_eq!(rendered_nodes, zoomed_cache.overview.nodes.len());
+        let zoomed_first_complete_frame_ns = first_zoomed_strict_frame.1;
+        let mut maximum_zoomed_strict_warmed_frame_ns = 0u128;
+        for _ in 0..30 {
+            time += 1.0 / 60.0;
+            let started = Instant::now();
+            let _ = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            let frame_ns = started.elapsed().as_nanos();
+            maximum_zoomed_strict_frame_ns = maximum_zoomed_strict_frame_ns.max(frame_ns);
+            maximum_zoomed_strict_warmed_frame_ns =
+                maximum_zoomed_strict_warmed_frame_ns.max(frame_ns);
+            zoomed_strict_frame_count += 1;
+        }
+        if !cfg!(debug_assertions) {
+            assert!(
+                zoomed_first_complete_frame_ns < 16_700_000
+                    && maximum_zoomed_strict_warmed_frame_ns < 16_700_000,
+                "zoomed strict 10k-SCC frames took {:.3} ms first and {:.3} ms warm",
+                zoomed_first_complete_frame_ns as f64 / 1_000_000.0,
+                maximum_zoomed_strict_warmed_frame_ns as f64 / 1_000_000.0,
+            );
+        }
+        println!(
+            "PRODUCTION_DAG_CANVAS_STRICT_ZOOMED vertices={VERTEX_COUNT} zoom={ZOOMED_STRICT_ZOOM:.1} visible_nodes={zoomed_visible_nodes} total_nodes={strict_node_count} frames={zoomed_strict_frame_count} first_complete_frame_ms={:.3} max_warmed_frame_ms={:.3} max_transition_frame_ms={:.3}",
+            zoomed_first_complete_frame_ns as f64 / 1_000_000.0,
+            maximum_zoomed_strict_warmed_frame_ns as f64 / 1_000_000.0,
+            maximum_zoomed_strict_frame_ns as f64 / 1_000_000.0,
         );
     }
 
