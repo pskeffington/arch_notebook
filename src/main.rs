@@ -44267,8 +44267,8 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         },
     );
     let conductance = node.conductance.map_or_else(
-        || "symmetrized conductance n/a".to_owned(),
-        |value| format!("symmetrized conductance {value:.3}"),
+        || "directed-volume conductance n/a".to_owned(),
+        |value| format!("directed-volume conductance {value:.3}"),
     );
     let strong_component_summary = match node.quotient_strong_component_count {
         0 => "directed SCC count at this level unavailable".to_owned(),
@@ -44304,7 +44304,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
     });
     let compression_summary = if node.quotient_vertex_count > 1 {
         format!(
-            "compression: {} quotient vertices represented across {} weakly connected component{}; {}; internal screen ties={} distinct endpoint pairs / {} records ({} members of detected 2-edge cut pairs); hierarchy-internal ties={} endpoint pairs / {} records; merge rule=graph-connected modularity/conductance contraction plus explicit large-view summaries for disconnected isolates; bridges, weak ties, and uniquely paired 2-edge separators remain protected",
+            "screen compression: {} quotient vertices represented across {} weakly connected component{}; {}; screen-folded ties={} distinct endpoint pairs / {} records ({} detected 2-edge-cut members); ties already internal to hierarchy groups={} endpoint pairs / {} records; merge rule=connected directed-modularity contraction constrained by conductance and structural cuts; large-view isolate summaries add no ties",
             node.quotient_vertex_count,
             node.quotient_connected_component_count,
             if node.quotient_connected_component_count == 1 {
@@ -44322,7 +44322,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         )
     } else {
         format!(
-            "compression: one quotient vertex at this screen resolution; {}; hierarchy-internal ties={} endpoint pairs / {} records",
+            "screen compression: one quotient vertex at this screen resolution; {}; ties already internal to hierarchy groups={} endpoint pairs / {} records",
             strong_component_summary,
             node.within_hierarchy_distinct_pair_count,
             node.within_hierarchy_directed_record_count
@@ -44330,7 +44330,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         )
     };
     format!(
-        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · boundary activity: {} directed records in / {} out / {} undirected · {} proxy entities{}{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} · {} · {} screen-folded interaction groups / {} distinct endpoint pairs / {} records ({} directed, {} undirected) · {} hierarchy-internal interaction groups / {} distinct endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · boundary records: {} directed in / {} directed out / {} undirected · {} proxy entities{}{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} · screen compression details: {} · screen-folded layer: {} interaction groups / {} endpoint pairs / {} records ({} directed, {} undirected) · hierarchy-internal layer: {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
         node.communities.len(),
         node.entity_count,
         node.distinct_neighbor_node_count,
@@ -44352,7 +44352,6 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         node.internal_record_count,
         node.internal_directed_record_count,
         node.internal_undirected_record_count,
-        node.within_hierarchy_distinct_pair_count,
         node.within_hierarchy_distinct_pair_count,
         node.within_hierarchy_directed_record_count + node.within_hierarchy_undirected_record_count,
         node.within_hierarchy_directed_record_count,
@@ -74860,15 +74859,15 @@ mod tests {
         );
         assert!(
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
-                .contains("boundary activity: 4 directed records in / 3 out / 0 undirected")
+                .contains("boundary records: 4 directed in / 3 directed out / 0 undirected")
         );
         assert!(
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
-                .contains("symmetrized conductance")
+                .contains("directed-volume conductance")
         );
         assert!(
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
-                .contains("compression: 2 quotient vertices represented across 1 weakly connected component")
+                .contains("screen compression: 2 quotient vertices represented across 1 weakly connected component")
         );
         assert!(
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first])
@@ -74878,15 +74877,16 @@ mod tests {
             super::dense_community_graph_node_hover_text(&overview.nodes[compressed_first]);
         assert!(
             compression_hover.contains(
-                "1 screen-folded interaction groups / 5 distinct endpoint pairs / 5 records"
+                "screen-folded layer: 1 interaction groups / 5 endpoint pairs / 5 records"
             ),
             "{compression_hover}"
         );
-        assert!(compression_hover.contains("hierarchy-internal ties=0 endpoint pairs / 0 records"));
-        assert!(
-            compression_hover
-                .contains("merge rule=graph-connected modularity/conductance contraction")
-        );
+        assert!(compression_hover.contains(
+            "hierarchy-internal layer: 0 interaction groups / 0 endpoint pairs / 0 records"
+        ));
+        assert!(compression_hover.contains(
+            "merge rule=connected directed-modularity contraction constrained by conductance"
+        ));
 
         let focus = HashSet::from([0, 1]);
         let focused = super::dense_community_graph_overview_with_focus(
