@@ -24,6 +24,32 @@ Run the community workflow against `community-review.case.json` (12 entities, 22
 - [ ] Save the reviewed fixture copy, then export an analyst packet from that saved copy with default options. `finding.md` reports 12 entities and 22 relationship records, includes community and cross-community summaries, and keeps entity names/IDs redacted. `network.svg` parses and shows the same 12 entities and 22 records.
 - [ ] Confirm the saved case copy and the committed fixture remain unchanged by packet export; record the packet source-case SHA-256 from the JSON response.
 
+## Dense topology and quotient drilldown
+
+From the repository checkout, build the debug app, then generate and launch a deterministic fictional dense chart (10,000 entities / 100,000 relationship records):
+
+```sh
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo build --locked --offline
+
+python3 -B scripts/generate-chart-fixtures.py \
+  --family dense --nodes 10000 \
+  --output /tmp/arch-notebook-native-dense-10k-100k.case.json
+
+XDG_DATA_HOME=/tmp/arch-notebook-dense-review-data \
+XDG_CONFIG_HOME=/tmp/arch-notebook-dense-review-config \
+XDG_CACHE_HOME=/tmp/arch-notebook-dense-review-cache \
+/tmp/arch-notebook-target/debug/arch-notebook \
+  --open-case /tmp/arch-notebook-native-dense-10k-100k.case.json \
+  --open-topology
+```
+
+- [ ] **Initial topology render:** case pane reports 10,000 entities and 100,000 records; topology status exposes graph LOD, hierarchy Q, screen Q, and tie/page scope. Review glyph bounds for overlap or clipping at the current window size.
+- [ ] **Parent hover and drilldown:** hover a visible parent/tile and verify its member and internal-tie summary; click it and confirm the focused graph scope changes and the selected members are represented. Check boundary pair, record, and direction totals against the focus summary.
+- [ ] **Navigation and recovery:** pan and zoom, toggle **Preserve SCCs** and edge detail, then return to the overview. Confirm the chart remains responsive and the source case is unchanged.
+- [ ] **No unexpected writes:** close without saving and compare the generated source-case SHA-256 with the pre-launch value.
+
+This review complements the automated 100k/1m quotient and click tests; it does not assume that headless pointer-event tests establish native readability.
+
 Record each result in `manual-review.json` (copy `manual-review.template.json`) using only `PASS`, `FAIL`, `BLOCKED`, or `PENDING`; include no real case content or free-form notes. The community and packet statuses apply to the `community-review` launch. Attach screenshots only after checking that the image contains no personal or sensitive data.
 
 ## Interpretation

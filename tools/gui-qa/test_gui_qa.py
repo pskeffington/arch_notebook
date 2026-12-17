@@ -213,6 +213,9 @@ class GuiQaSafetyTests(unittest.TestCase):
                     "community_partition_caveat": "PASS",
                     "cross_community_drilldown": "PASS",
                     "analyst_packet_redaction_and_counts": "BLOCKED",
+                    "large_topology_initial_render": "PASS",
+                    "large_topology_parent_drilldown": "BLOCKED",
+                    "large_topology_navigation_and_recovery": "PENDING",
                     "private_free_form_note": "local path and source text",
                 },
                 "note": "must not be sent",
@@ -221,6 +224,9 @@ class GuiQaSafetyTests(unittest.TestCase):
         self.assertEqual(sanitized["checks"]["community_partition_caveat"], "PASS")
         self.assertEqual(sanitized["checks"]["cross_community_drilldown"], "PASS")
         self.assertEqual(sanitized["checks"]["analyst_packet_redaction_and_counts"], "BLOCKED")
+        self.assertEqual(sanitized["checks"]["large_topology_initial_render"], "PASS")
+        self.assertEqual(sanitized["checks"]["large_topology_parent_drilldown"], "BLOCKED")
+        self.assertEqual(sanitized["checks"]["large_topology_navigation_and_recovery"], "PENDING")
         self.assertNotIn("private_free_form_note", sanitized["checks"])
         self.assertNotIn("note", sanitized)
 

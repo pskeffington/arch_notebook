@@ -134,6 +134,9 @@ MANUAL_CHECKS = {
     "quick_open_fit_chart",
     "resize_zoom_pan_fit_all",
     "crash_or_unexpected_write",
+    "large_topology_initial_render",
+    "large_topology_parent_drilldown",
+    "large_topology_navigation_and_recovery",
 }
 
 
