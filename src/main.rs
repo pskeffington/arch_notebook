@@ -44229,7 +44229,7 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs to keep the overview bounded. Preserve SCCs prevents screen merges across directed strongly connected components and may leave more visible nodes. Every merge still requires positive directed modularity gain and non-worsening conductance. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, the non-trivial k-core, weak ties, and uniquely paired two-edge cuts also constrain merges. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs to keep the overview bounded. Preserve SCCs prevents screen merges across directed strongly connected components and may leave more visible nodes. Every merge still requires positive directed modularity gain and non-worsening conductance. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_node_hover_text_with_proxy_anchor(
@@ -44633,79 +44633,6 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                 .or_insert(vertex);
         }
     }
-    let mut vertices_per_cell = HashMap::<(i32, i32), usize>::new();
-    for cell in visible_cells.iter().copied().flatten() {
-        *vertices_per_cell.entry(cell).or_default() += 1;
-    }
-    let maximum_in_core_number = focus_vertices.map_or_else(
-        || in_core_numbers.iter().copied().max().unwrap_or(0),
-        |vertices| {
-            vertices
-                .iter()
-                .filter_map(|&vertex| in_core_numbers.get(vertex).copied())
-                .max()
-                .unwrap_or(0)
-        },
-    );
-    let mut in_core_representative_by_cell = HashMap::<(i32, i32), usize>::new();
-    if maximum_in_core_number > 0 {
-        let core_candidates: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
-            Some(vertices) => Box::new(vertices.iter().copied()),
-            None => Box::new(0..topology_community_count),
-        };
-        for vertex in core_candidates {
-            let Some(cell) = visible_cells.get(vertex).copied().flatten() else {
-                continue;
-            };
-            if vertices_per_cell.get(&cell).copied().unwrap_or(0) <= 2 {
-                // When a collision cell has only a pair, keep the quotient
-                // compact and disclose its core ranges on the aggregate mark.
-                // Preserve a separate directed-core anchor once there are
-                // enough vertices to compress around it.
-                continue;
-            }
-            if in_core_numbers.get(vertex).copied() != Some(maximum_in_core_number) {
-                continue;
-            }
-            in_core_representative_by_cell
-                .entry(cell)
-                .and_modify(|representative| *representative = (*representative).min(vertex))
-                .or_insert(vertex);
-        }
-    }
-    let maximum_out_core_number = focus_vertices.map_or_else(
-        || out_core_numbers.iter().copied().max().unwrap_or(0),
-        |vertices| {
-            vertices
-                .iter()
-                .filter_map(|&vertex| out_core_numbers.get(vertex).copied())
-                .max()
-                .unwrap_or(0)
-        },
-    );
-    let mut out_core_representative_by_cell = HashMap::<(i32, i32), usize>::new();
-    if maximum_out_core_number > 0 {
-        let core_candidates: Box<dyn Iterator<Item = usize> + '_> = match focus_vertices {
-            Some(vertices) => Box::new(vertices.iter().copied()),
-            None => Box::new(0..topology_community_count),
-        };
-        for vertex in core_candidates {
-            let Some(cell) = visible_cells.get(vertex).copied().flatten() else {
-                continue;
-            };
-            if vertices_per_cell.get(&cell).copied().unwrap_or(0) <= 2 {
-                continue;
-            }
-            if out_core_numbers.get(vertex).copied() != Some(maximum_out_core_number) {
-                continue;
-            }
-            out_core_representative_by_cell
-                .entry(cell)
-                .and_modify(|representative| *representative = (*representative).min(vertex))
-                .or_insert(vertex);
-        }
-    }
-
     // Proxy lists are already ordered by betweenness, participation,
     // cross-community spread, and degree. Keep the strongest visible proxy
     // in each screen cell explicit; other proxy counts remain exact in the
@@ -44783,9 +44710,10 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     // Within each collision cell, merge only vertices joined by a real
     // quotient tie. Transitive merges therefore represent connected pieces of
     // the local quotient graph, and isolated vertices remain independently
-    // inspectable. The top-ranked proxy and one maximum-core representative
-    // per cell remain as anchors; all articulation entities and quotient
-    // articulation vertices remain explicit so their cut role is not hidden.
+    // inspectable. The top-ranked proxy and one undirected maximum-core
+    // representative per cell remain as anchors; articulation vertices stay
+    // explicit. Directional in/out-core values remain exact in aggregate
+    // ranges, so their separate anchor marks are unnecessary in compact LOD.
     // Other proxy counts remain disclosed in each compressed node summary.
     // Use the precomputed topology shortlist so edge pagination cannot alter
     // node identity or topology.
@@ -44802,12 +44730,6 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         let is_core_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
             core_representative_by_cell.get(&cell) == Some(&hierarchy_community)
         });
-        let is_in_core_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
-            in_core_representative_by_cell.get(&cell) == Some(&hierarchy_community)
-        });
-        let is_out_core_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
-            out_core_representative_by_cell.get(&cell) == Some(&hierarchy_community)
-        });
         let is_proxy_representative = visible_cells[hierarchy_community].is_some_and(|cell| {
             proxy_representative_by_cell
                 .get(&cell)
@@ -44817,8 +44739,6 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             .is_some_and(|vertices| vertices.contains(&hierarchy_community));
         protected_hierarchy_vertices[hierarchy_community] =
             is_core_representative
-                || is_in_core_representative
-                || is_out_core_representative
                 || is_proxy_representative
                 || is_quotient_articulation
                 || base_communities.iter().any(|&community_id| {
@@ -71444,6 +71364,9 @@ mod tests {
             dense_edges_complete,
             dense_backbone_segments,
             dense_all_edge_segments,
+            screen_folded_pair_count,
+            external_edge_pair_count,
+            expected_external_pair_count,
         ) = {
             let overview = &app
                 .topology_graph_overview_cache
@@ -71467,34 +71390,75 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             let all_indices: Vec<_> = (0..overview.edges.len()).collect();
+            let expected_external_pair_count = app
+                .community_analysis
+                .as_ref()
+                .and_then(|analysis| {
+                    analysis
+                        .hierarchy_interactions
+                        .get(overview.hierarchy_level)
+                })
+                .expect("active hierarchy has its complete interaction summaries")
+                .iter()
+                .filter(|summary| summary.first_community != summary.second_community)
+                .map(|summary| summary.distinct_endpoint_pair_count)
+                .sum::<usize>();
             (
                 overview.edges.len(),
                 backbone.len(),
                 overview.aggregate_edges_complete,
                 edge_segments(&backbone),
                 edge_segments(&all_indices),
+                overview
+                    .nodes
+                    .iter()
+                    .map(|node| node.internal_distinct_endpoint_pair_count)
+                    .sum::<usize>(),
+                overview
+                    .edges
+                    .iter()
+                    .map(|edge| edge.distinct_endpoint_pair_count)
+                    .sum::<usize>(),
+                expected_external_pair_count,
             )
         };
-        assert!(dense_page_edge_count <= super::DENSE_CHART_COMMUNITY_EDGE_LIMIT);
-        assert!(super::dense_community_graph_overview_is_dense(
-            rendered_node_count,
-            dense_page_edge_count
-        ));
-        assert!(
-            dense_backbone_edge_count < dense_page_edge_count,
-            "dense quotient page is reduced from {dense_page_edge_count} to {dense_backbone_edge_count} edges"
+        assert_eq!(
+            screen_folded_pair_count + external_edge_pair_count,
+            expected_external_pair_count,
+            "screen compression conserves every cross-hierarchy endpoint pair"
         );
-        assert!(initial_texts.iter().any(|text| {
-            let edge_scope = if dense_edges_complete {
-                "aggregate ties"
-            } else {
-                "ties on this page"
-            };
-            text.starts_with("UNDIRECTED MAXIMUM SPANNING FOREST")
-                && text.contains(&format!(
-                    "{dense_backbone_edge_count} / {dense_page_edge_count} {edge_scope} shown"
-                ))
-        }));
+        assert!(dense_page_edge_count <= super::DENSE_CHART_COMMUNITY_EDGE_LIMIT);
+        let initially_dense = super::dense_community_graph_overview_is_dense(
+            rendered_node_count,
+            dense_page_edge_count,
+        );
+        if initially_dense {
+            assert!(
+                dense_backbone_edge_count < dense_page_edge_count,
+                "dense quotient page is reduced from {dense_page_edge_count} to {dense_backbone_edge_count} edges"
+            );
+            assert!(initial_texts.iter().any(|text| {
+                let edge_scope = if dense_edges_complete {
+                    "aggregate ties"
+                } else {
+                    "ties on this page"
+                };
+                text.starts_with("UNDIRECTED MAXIMUM SPANNING FOREST")
+                    && text.contains(&format!(
+                        "{dense_backbone_edge_count} / {dense_page_edge_count} {edge_scope} shown"
+                    ))
+            }));
+        } else {
+            assert_eq!(
+                dense_backbone_edge_count, dense_page_edge_count,
+                "a sparse post-compression quotient shows every page edge"
+            );
+            assert!(
+                !initial_texts
+                    .iter()
+                    .any(|text| text.starts_with("UNDIRECTED MAXIMUM SPANNING FOREST"))
+            );
+        }
         fn count_quotient_edges(
             shape: &egui::Shape,
             expected_segments: &[(egui::Pos2, egui::Pos2)],
@@ -71547,7 +71511,7 @@ mod tests {
             dense_page_edge_count,
         );
         eprintln!(
-            "DENSE_QUOTIENT_BACKBONE_100K entities={ENTITY_COUNT} links=1000000 communities={COMMUNITY_COUNT} screen_nodes={rendered_node_count} page_edges={dense_page_edge_count} backbone_edges={dense_backbone_edge_count} backbone_painted={dense_backbone_painted_edges} all_ties_painted={dense_page_edge_count}"
+            "DENSE_QUOTIENT_BACKBONE_100K entities={ENTITY_COUNT} links=1000000 communities={COMMUNITY_COUNT} screen_nodes={rendered_node_count} initially_dense={initially_dense} page_edges={dense_page_edge_count} backbone_edges={dense_backbone_edge_count} backbone_painted={dense_backbone_painted_edges} all_ties_painted={dense_page_edge_count}"
         );
         app.show_all_topology_edges = false;
         time += 1.0 / 60.0;
@@ -75378,7 +75342,8 @@ mod tests {
             "Preserve SCCs prevents screen merges across directed strongly connected components",
             "non-worsening conductance",
             "Bridges, articulation vertices",
-            "non-trivial k-core",
+            "One undirected maximum k-core representative remains explicit per screen cell",
+            "directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen",
             "uniquely paired two-edge cuts",
             "Counts for folded ties and records remain available",
             "transitive-reduces the SCC condensation DAG",
@@ -77173,6 +77138,107 @@ mod tests {
                 && super::dense_community_graph_edge_stroke(edge).color
                     != super::DENSE_COMMUNITY_BRIDGE_COLOR
         }));
+    }
+
+    #[test]
+    fn dense_screen_compression_coarsens_directional_core_anchors_with_exact_ranges() {
+        let groups: Vec<_> = (0..5)
+            .map(|index| vec![Uuid::from_u128(index + 1)])
+            .collect();
+        let arcs = [
+            (0, 1),
+            (1, 2),
+            (2, 1),
+            (2, 3),
+            (2, 4),
+            (3, 0),
+            (3, 2),
+            (3, 4),
+            (4, 1),
+            (4, 2),
+            (4, 3),
+        ];
+        let mut pair_arcs = std::collections::BTreeMap::<(usize, usize), (usize, usize)>::new();
+        for (from, to) in arcs {
+            let pair = (from.min(to), from.max(to));
+            let counts = pair_arcs.entry(pair).or_default();
+            if from == pair.0 {
+                counts.0 += 1;
+            } else {
+                counts.1 += 1;
+            }
+        }
+        let interactions: Vec<super::CommunityInteraction> = pair_arcs
+            .iter()
+            .map(
+                |(&(first_community, second_community), &(forward, reverse))| {
+                    super::CommunityInteraction {
+                        first_community,
+                        second_community,
+                        first_to_second_record_count: forward,
+                        second_to_first_record_count: reverse,
+                        distinct_first_to_second_arc_count: forward,
+                        distinct_second_to_first_arc_count: reverse,
+                        distinct_endpoint_pair_count: 1,
+                        relationship_record_count: forward + reverse,
+                        ..Default::default()
+                    }
+                },
+            )
+            .collect();
+        let hierarchy_levels = vec![(0..5).map(|community| vec![community]).collect()];
+        let (hierarchy_interactions, hierarchy_neighbors) =
+            super::build_hierarchy_interactions(&interactions, &hierarchy_levels, 5);
+        let (in_core, out_core) =
+            super::quotient_directed_core_numbers(5, &hierarchy_interactions[0]);
+        assert_eq!(in_core, [1, 2, 2, 2, 2]);
+        assert_eq!(out_core, [1, 1, 2, 2, 2]);
+        let same_position = (32_768, 32_768);
+        let analysis = super::CommunityAnalysis {
+            groups,
+            hierarchy_levels,
+            hierarchy_neighbors,
+            hierarchy_interactions,
+            hierarchy_core_numbers: vec![vec![2; 5]],
+            quotient_positions: vec![same_position; 5],
+            interactions,
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+
+        let overview =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+
+        assert!(overview.nodes.len() < 5, "{}", overview.nodes.len());
+        let core_anchor = overview
+            .nodes
+            .iter()
+            .find(|node| node.communities == [0])
+            .expect("the undirected maximum-core anchor remains explicit");
+        assert_eq!(core_anchor.quotient_core_range, Some((2, 2)));
+        let directional_summary = overview
+            .nodes
+            .iter()
+            .find(|node| node.communities.contains(&1) && node.communities.contains(&2))
+            .expect("directional core representatives can coarsen together");
+        assert_eq!(directional_summary.quotient_in_core_range, Some((2, 2)));
+        assert_eq!(directional_summary.quotient_out_core_range, Some((1, 2)));
+        let hover = super::dense_community_graph_node_hover_text(directional_summary);
+        assert!(hover.contains("directed in-core 2"), "{hover}");
+        assert!(hover.contains("directed out-core 1-2"), "{hover}");
+        assert_eq!(
+            overview
+                .edges
+                .iter()
+                .map(|edge| edge.distinct_endpoint_pair_count)
+                .sum::<usize>()
+                + overview
+                    .nodes
+                    .iter()
+                    .map(|node| node.internal_distinct_endpoint_pair_count)
+                    .sum::<usize>(),
+            pair_arcs.len()
+        );
     }
 
     #[test]
