@@ -34810,7 +34810,11 @@ impl eframe::App for App {
                                     rect.left_top() + egui::vec2(16.0, 46.0),
                                     egui::Align2::LEFT_TOP,
                                     format!(
-                                        "GRAPH LOD · level {}/{} · {} topology groups → {} on-screen nodes",
+                                        "GRAPH LOD · {} entities → {} base groups · level {}/{}: {} → {} nodes",
+                                        self.case.entities.len(),
+                                        self.community_analysis
+                                            .as_deref()
+                                            .map_or(0, |analysis| analysis.groups.len()),
                                         community_graph_overview.hierarchy_level + 1,
                                         community_graph_overview.hierarchy_level_count,
                                         community_graph_overview.topology_community_count,
@@ -63046,7 +63050,7 @@ mod tests {
             .find(|label| label.starts_with("GRAPH LOD ·"))
             .expect("direct topology launch displays the quotient graph");
         assert!(
-            !graph_lod.contains("→ 0 on-screen nodes"),
+            !graph_lod.ends_with("→ 0 nodes"),
             "direct topology launch must paint its initial quotient: {graph_lod}"
         );
     }
@@ -63896,7 +63900,7 @@ mod tests {
         let canvas_node_count: usize = graph_lod
             .split(" → ")
             .nth(1)
-            .and_then(|tail| tail.split(" on-screen nodes").next())
+            .and_then(|tail| tail.split(" nodes").next())
             .expect("graph LOD reports its on-screen nodes")
             .parse()
             .expect("on-screen node count is numeric");
@@ -71616,7 +71620,7 @@ mod tests {
         assert!(
             collect_headless_texts(&coarse_shapes)
                 .iter()
-                .any(|text| text.starts_with("GRAPH LOD · level 2/2 · 1 topology groups")),
+                .any(|text| text.starts_with("GRAPH LOD ·") && text.contains("level 2/2: 1 →")),
             "zooming out selects the weighted parent quotient level"
         );
         fn merged_parent_node_center(shape: &egui::Shape) -> Option<egui::Pos2> {
@@ -71673,7 +71677,7 @@ mod tests {
         assert!(
             collect_headless_texts(&child_shapes)
                 .iter()
-                .any(|text| text.starts_with("GRAPH LOD · level 1/2 · 2 topology groups")),
+                .any(|text| text.starts_with("GRAPH LOD ·") && text.contains("level 1/2: 2 →")),
             "a rendered parent click reveals its two child communities: {:?}",
             collect_headless_texts(&child_shapes)
         );
@@ -71911,7 +71915,7 @@ mod tests {
         let rendered_node_count: usize = graph_lod
             .split(" → ")
             .nth(1)
-            .and_then(|tail| tail.split(" on-screen nodes").next())
+            .and_then(|tail| tail.split(" nodes").next())
             .expect("graph LOD includes a rendered-node count")
             .parse()
             .expect("rendered node count is numeric");
@@ -76658,7 +76662,7 @@ mod tests {
         let text = collect_headless_texts(&shapes);
         assert!(
             text.iter()
-                .any(|label| label.starts_with("GRAPH LOD · level 2/2")),
+                .any(|label| label.starts_with("GRAPH LOD ·") && label.contains("level 2/2:")),
             "the test must render the quotient graph before clicking"
         );
         let node_centers: Vec<_> = shapes
@@ -76732,7 +76736,7 @@ mod tests {
             .find(|label| label.starts_with("GRAPH LOD ·"))
             .expect("focused parent canvas should publish its graph LOD summary");
         assert!(
-            !graph_lod.contains("→ 0 on-screen nodes"),
+            !graph_lod.ends_with("→ 0 nodes"),
             "parent drill-down must keep at least one quotient node visible: {graph_lod}"
         );
         assert!(
@@ -77123,6 +77127,21 @@ mod tests {
             .find(|text| text.starts_with("GRAPH LOD ·"))
             .expect("production chart frame discloses graph LOD");
         assert!(headless_text_fits_clip(&component_tile_frame.0, graph_lod));
+        assert!(
+            graph_lod.contains(&format!(
+                "{VERTEX_COUNT} entities → {} base groups",
+                analysis.groups.len()
+            )) && graph_lod.contains("level 1/"),
+            "the LOD readout exposes source entities, detected groups, selected quotient groups, and visible marks: {graph_lod}"
+        );
+        assert!(
+            graph_lod
+                .rsplit(" → ")
+                .next()
+                .and_then(|tail| tail.strip_suffix(" nodes"))
+                .and_then(|count| count.parse::<usize>().ok())
+                .is_some_and(|count| count > 0)
+        );
         let ties = component_tile_frame
             .1
             .iter()
@@ -81443,7 +81462,7 @@ mod tests {
             .iter()
             .find(|text| text.starts_with("GRAPH LOD ·"))
             .expect("hub-skew chart discloses graph LOD");
-        assert!(graph_lod.contains("100 topology groups → 100 on-screen nodes"));
+        assert!(graph_lod.ends_with("→ 100 nodes"));
         let mut warm_graph_frame_ns = 0u128;
         for _ in 0..10 {
             render_time += 1.0 / 60.0;
