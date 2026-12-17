@@ -291,6 +291,19 @@ where
     E: IntoIterator<Item = (Uuid, &'a str)>,
     L: IntoIterator<Item = (Uuid, Uuid, bool)>,
 {
+    detected_directed_community_hierarchy_with_modularity(entities, edges).0
+}
+
+/// Directed modularity hierarchy with the directed modularity of each
+/// emitted partition, measured against the original distinct-arc graph.
+pub(super) fn detected_directed_community_hierarchy_with_modularity<'a, E, L>(
+    entities: E,
+    edges: L,
+) -> (Vec<Vec<Vec<Uuid>>>, Vec<Option<i32>>)
+where
+    E: IntoIterator<Item = (Uuid, &'a str)>,
+    L: IntoIterator<Item = (Uuid, Uuid, bool)>,
+{
     const MAX_LEVELS: usize = 8;
 
     let entities: Vec<_> = entities.into_iter().collect();
@@ -298,7 +311,7 @@ where
     ordered_entities.sort_unstable();
     ordered_entities.dedup();
     if ordered_entities.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let id_to_index: HashMap<_, _> = ordered_entities
         .iter()
@@ -318,11 +331,17 @@ where
             arcs.entry((to, from)).or_insert(1);
         }
     }
-    let weighted_arcs: Vec<_> = arcs
+    let mut weighted_arcs: Vec<_> = arcs
         .iter()
         .map(|(&(from, to), &weight)| (from, to, weight))
         .collect();
+    weighted_arcs.sort_unstable();
     let base_partition = partition_weighted_directed_graph(ordered_entities.len(), &weighted_arcs);
+    let mut modularity_scores = vec![directed_modularity_micros(
+        ordered_entities.len(),
+        &weighted_arcs,
+        &base_partition,
+    )];
     let mut current_groups: Vec<Vec<Uuid>> = base_partition
         .iter()
         .map(|members| {
@@ -333,7 +352,7 @@ where
         })
         .collect();
     if current_groups.len() < 2 {
-        return vec![current_groups];
+        return (vec![current_groups], modularity_scores);
     }
 
     let mut levels = vec![current_groups.clone()];
@@ -360,14 +379,20 @@ where
     }
 
     for _ in 1..MAX_LEVELS {
-        let weighted_arcs: Vec<_> = quotient_weights
+        let mut weighted_arcs: Vec<_> = quotient_weights
             .iter()
             .map(|(&(from, to), &weight)| (from, to, weight))
             .collect();
+        weighted_arcs.sort_unstable();
         let partition = partition_weighted_directed_graph(current_groups.len(), &weighted_arcs);
         if partition.len() >= current_groups.len() || partition.is_empty() {
             break;
         }
+        modularity_scores.push(directed_modularity_micros(
+            current_groups.len(),
+            &weighted_arcs,
+            &partition,
+        ));
         let mut current_to_next = vec![0; current_groups.len()];
         let mut next_groups = Vec::with_capacity(partition.len());
         for (next_id, children) in partition.iter().enumerate() {
@@ -389,7 +414,70 @@ where
         current_groups = next_groups;
         quotient_weights = next_weights;
     }
-    levels
+    (levels, modularity_scores)
+}
+
+/// Directed Leicht–Newman modularity Q, scaled to millionths. The score uses
+/// unique weighted arcs and the original graph's in/out strengths; None means
+/// the graph has no structural arcs or the supplied partition is incomplete.
+fn directed_modularity_micros(
+    node_count: usize,
+    arcs: &[(usize, usize, usize)],
+    partition: &[Vec<usize>],
+) -> Option<i32> {
+    if node_count == 0 || partition.is_empty() {
+        return None;
+    }
+    let mut community_by_node = vec![usize::MAX; node_count];
+    for (community, members) in partition.iter().enumerate() {
+        for &node in members {
+            let slot = community_by_node.get_mut(node)?;
+            if *slot != usize::MAX {
+                return None;
+            }
+            *slot = community;
+        }
+    }
+    if community_by_node.contains(&usize::MAX) {
+        return None;
+    }
+
+    let mut total_weight = 0_u128;
+    let mut out_strength = vec![0_u128; partition.len()];
+    let mut in_strength = vec![0_u128; partition.len()];
+    let mut internal_weight = vec![0_u128; partition.len()];
+    for &(from, to, weight) in arcs {
+        if weight == 0 {
+            continue;
+        }
+        let (Some(&from_community), Some(&to_community)) =
+            (community_by_node.get(from), community_by_node.get(to))
+        else {
+            continue;
+        };
+        let weight = weight as u128;
+        total_weight = total_weight.saturating_add(weight);
+        out_strength[from_community] = out_strength[from_community].saturating_add(weight);
+        in_strength[to_community] = in_strength[to_community].saturating_add(weight);
+        if from_community == to_community {
+            internal_weight[from_community] =
+                internal_weight[from_community].saturating_add(weight);
+        }
+    }
+    if total_weight == 0 {
+        return None;
+    }
+
+    let total_weight = total_weight as f64;
+    let total_weight_squared = total_weight * total_weight;
+    let modularity = (0..partition.len())
+        .map(|community| {
+            internal_weight[community] as f64 / total_weight
+                - (out_strength[community] as f64 * in_strength[community] as f64)
+                    / total_weight_squared
+        })
+        .sum::<f64>();
+    Some((modularity * 1_000_000.0).round() as i32)
 }
 
 /// Greedy directed modularity local moves (Leicht–Newman form) over a weighted
@@ -669,6 +757,7 @@ fn modularity_move_score(
 mod tests {
     use super::{
         detected_communities, detected_community_hierarchy, detected_directed_community_hierarchy,
+        detected_directed_community_hierarchy_with_modularity, directed_modularity_micros,
         partition_weighted_directed_graph, partition_weighted_graph,
     };
     use std::collections::{HashMap, HashSet, VecDeque};
@@ -795,6 +884,55 @@ mod tests {
         );
         assert_eq!(baseline, repeated);
         assert_eq!(baseline[0].len(), 2, "the two dense modules stay distinct");
+    }
+
+    #[test]
+    fn directed_modularity_matches_disconnected_reciprocal_pairs() {
+        let arcs = [(0, 1, 1), (1, 0, 1), (2, 3, 1), (3, 2, 1)];
+        assert_eq!(
+            directed_modularity_micros(4, &arcs, &[vec![0, 1], vec![2, 3]]),
+            Some(500_000),
+            "two isolated reciprocal pairs have Q=0.5 under the directed null model"
+        );
+        assert_eq!(
+            directed_modularity_micros(4, &arcs, &[vec![0, 1, 2, 3]]),
+            Some(0),
+            "placing every node in one group has Q=0"
+        );
+        assert_eq!(
+            directed_modularity_micros(4, &[], &[vec![0, 1, 2, 3]]),
+            None,
+            "an edgeless graph has no defined modularity score"
+        );
+    }
+
+    #[test]
+    fn directed_hierarchy_reports_modularity_from_distinct_arcs() {
+        let nodes: Vec<_> = (1..=4).map(|index| (id(index), "entity")).collect();
+        let edges = [
+            (id(1), id(2), true),
+            (id(2), id(1), true),
+            (id(3), id(4), false),
+        ];
+        let (hierarchy, scores) = detected_directed_community_hierarchy_with_modularity(
+            nodes.iter().map(|(entity, name)| (*entity, *name)),
+            edges,
+        );
+        assert_eq!(hierarchy[0].len(), 2);
+        assert_eq!(scores, vec![Some(500_000)]);
+
+        let (repeated_hierarchy, repeated_scores) =
+            detected_directed_community_hierarchy_with_modularity(
+                nodes.iter().map(|(entity, name)| (*entity, *name)),
+                [
+                    (id(1), id(2), true),
+                    (id(2), id(1), true),
+                    (id(3), id(4), false),
+                    (id(1), id(2), true),
+                ],
+            );
+        assert_eq!(repeated_hierarchy, hierarchy);
+        assert_eq!(repeated_scores, scores);
     }
 
     #[test]

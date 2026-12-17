@@ -998,6 +998,9 @@ struct CommunityAnalysis {
     /// of indexes into `groups` so the graph can switch levels without
     /// duplicating source entity IDs.
     hierarchy_levels: Vec<Vec<Vec<usize>>>,
+    /// Directed Leicht–Newman modularity Q for each hierarchy partition,
+    /// scaled to millionths and evaluated on the source distinct-arc graph.
+    hierarchy_directed_modularity_micros: Vec<Option<i32>>,
     /// Complete distinct-pair neighbors per quotient vertex and hierarchy
     /// level, derived once to bound frame-time topology coarsening work.
     hierarchy_neighbors: Vec<Vec<Vec<usize>>>,
@@ -22419,12 +22422,13 @@ fn detected_community_analysis_snapshot(
     entities: &[(Uuid, String)],
     links: &[(Uuid, Uuid, bool)],
 ) -> CommunityAnalysis {
-    let hierarchy = community::detected_directed_community_hierarchy(
-        entities.iter().map(|(id, name)| (*id, name.as_str())),
-        links
-            .iter()
-            .map(|(from, to, directed)| (*from, *to, *directed)),
-    );
+    let (hierarchy, hierarchy_directed_modularity_micros) =
+        community::detected_directed_community_hierarchy_with_modularity(
+            entities.iter().map(|(id, name)| (*id, name.as_str())),
+            links
+                .iter()
+                .map(|(from, to, directed)| (*from, *to, *directed)),
+        );
     let groups = hierarchy.first().cloned().unwrap_or_default();
     let base_community_by_entity: HashMap<Uuid, usize> = groups
         .iter()
@@ -22927,6 +22931,7 @@ fn detected_community_analysis_snapshot(
     CommunityAnalysis {
         groups,
         hierarchy_levels,
+        hierarchy_directed_modularity_micros,
         hierarchy_neighbors,
         hierarchy_interactions,
         hierarchy_internal_volumes,
@@ -34826,6 +34831,29 @@ impl eframe::App for App {
                                 p.text(
                                     rect.left_top() + egui::vec2(16.0, 62.0),
                                     egui::Align2::LEFT_TOP,
+                                    self.community_analysis
+                                        .as_deref()
+                                        .and_then(|analysis| {
+                                            analysis
+                                                .hierarchy_directed_modularity_micros
+                                                .get(community_graph_overview.hierarchy_level)
+                                        })
+                                        .and_then(|score| *score)
+                                        .map_or_else(
+                                            || "HIERARCHY MODULARITY · Q n/a · no structural arcs".to_owned(),
+                                            |score| {
+                                                format!(
+                                                    "HIERARCHY MODULARITY · Q {:+.3} · distinct arcs",
+                                                    f64::from(score) / 1_000_000.0,
+                                                )
+                                            },
+                                        ),
+                                    egui::FontId::proportional(8.0),
+                                    egui::Color32::from_rgb(154, 207, 220),
+                                );
+                                p.text(
+                                    rect.left_top() + egui::vec2(16.0, 78.0),
+                                    egui::Align2::LEFT_TOP,
                                     format!(
                                         "TIES · external {} · folded {} · hierarchy-internal {} · {}",
                                         external_edge_count,
@@ -34842,7 +34870,7 @@ impl eframe::App for App {
                                     .any(|node| node.is_disconnected_component_tile)
                                 {
                                     p.text(
-                                        rect.left_top() + egui::vec2(16.0, 98.0),
+                                        rect.left_top() + egui::vec2(16.0, 114.0),
                                         egui::Align2::LEFT_TOP,
                                         "TILE BADGE = weak components · hover = members and internal ties",
                                         egui::FontId::proportional(8.0),
@@ -34863,7 +34891,7 @@ impl eframe::App for App {
                                         "ties on this page"
                                     };
                                     p.text(
-                                        rect.left_top() + egui::vec2(16.0, 82.0),
+                                        rect.left_top() + egui::vec2(16.0, 98.0),
                                         egui::Align2::LEFT_TOP,
                                         if self.show_all_topology_edges {
                                             format!(
@@ -34906,7 +34934,7 @@ impl eframe::App for App {
                             }
                             if self.chart_topology_focus.is_some() {
                                 p.text(
-                                    rect.left_top() + egui::vec2(16.0, 118.0),
+                                    rect.left_top() + egui::vec2(16.0, 134.0),
                                     egui::Align2::LEFT_TOP,
                                     format!(
                                         "PARENT DETAIL · {} communities · {} boundary ties / {} endpoint pairs / {} records",
@@ -44494,7 +44522,7 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -75959,6 +75987,8 @@ mod tests {
         let help = super::dense_topology_compression_help_text();
         for phrase in [
             "directed modularity",
+            "directed modularity Q from distinct arcs",
+            "modularity has resolution limits",
             "tries same-SCC neighbors first",
             "may merge across SCCs",
             "Preserve SCCs prevents screen merges across directed strongly connected components",
@@ -76947,6 +76977,7 @@ mod tests {
                 .map(|index| vec![Uuid::from_u128(index as u128 + 1)])
                 .collect(),
             hierarchy_levels: vec![(0..VERTEX_COUNT).map(|community| vec![community]).collect()],
+            hierarchy_directed_modularity_micros: vec![Some(989_796)],
             hierarchy_neighbors: vec![neighbors],
             hierarchy_interactions: vec![interactions],
             quotient_positions: (0..VERTEX_COUNT)
@@ -77142,6 +77173,13 @@ mod tests {
                 .and_then(|count| count.parse::<usize>().ok())
                 .is_some_and(|count| count > 0)
         );
+        let modularity = component_tile_frame
+            .1
+            .iter()
+            .find(|text| text.starts_with("HIERARCHY MODULARITY ·"))
+            .expect("production chart shows the selected hierarchy's modularity score");
+        assert!(modularity.contains("Q +0.990") && modularity.contains("distinct arcs"));
+        assert!(headless_text_fits_clip(&component_tile_frame.0, modularity));
         let ties = component_tile_frame
             .1
             .iter()
@@ -81050,9 +81088,16 @@ mod tests {
             .find(|text| text.starts_with("GRAPH LOD ·"))
             .expect("the rendered topology discloses quotient LOD");
         assert!(graph_lod.contains(&format!(
-            "{} topology groups",
+            "level {}/{}: {} →",
+            coarsest_level + 1,
+            hierarchy_level_count,
             community_counts[coarsest_level]
         )));
+        let modularity_text = topology_text
+            .iter()
+            .find(|text| text.starts_with("HIERARCHY MODULARITY ·"))
+            .expect("the 100k/1m topology view reports directed modularity");
+        assert!(modularity_text.contains("Q ") && modularity_text.contains("distinct arcs"));
         let mut warm_quotient_frame_ns = 0u128;
         for _ in 0..10 {
             render_time += 1.0 / 60.0;
