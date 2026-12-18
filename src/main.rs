@@ -42970,6 +42970,13 @@ struct DenseCommunityGraphNode {
     /// Conductance of this screen-compressed vertex in the full active
     /// directed-record quotient, symmetrized by in+out degree volume.
     conductance: Option<f64>,
+    /// Boundary vertices that connect this compressed node to other groups,
+    /// when the exact portal summary completed.
+    portal_boundary_vertex_count: Option<usize>,
+    /// Reachable ordered boundary-portal transfers retained inside this node.
+    internal_portal_transfer_count: Option<usize>,
+    /// Exact shortest-hop range across those internal portal transfers.
+    internal_portal_hop_range: Option<(usize, usize)>,
     internal_interaction_count: usize,
     internal_two_edge_cut_interaction_count: usize,
     internal_record_count: usize,
@@ -43609,6 +43616,62 @@ struct DenseScreenPortalGraph {
     portals_by_node: Vec<Vec<usize>>,
     portal_outgoing: Vec<Vec<(usize, usize)>>,
     hierarchy_outgoing: Vec<Vec<usize>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DenseScreenPortalNodeSummary {
+    boundary_vertex_count: usize,
+    internal_transfer_count: usize,
+    internal_hop_range: Option<(usize, usize)>,
+}
+
+/// Summarize each display node from the exact directed portal transfer graph.
+/// Count tiles have no structural identity and therefore receive no summary.
+fn dense_screen_portal_node_summaries(
+    graph: &DenseScreenPortalGraph,
+) -> Vec<Option<DenseScreenPortalNodeSummary>> {
+    let mut summaries = vec![None; graph.display_node_to_structural_node.len()];
+    for (display_node, structural_node) in graph.display_node_to_structural_node.iter().enumerate()
+    {
+        let Some(structural_node) = structural_node else {
+            continue;
+        };
+        let Some(portals) = graph.portals_by_node.get(*structural_node) else {
+            continue;
+        };
+        let mut summary = DenseScreenPortalNodeSummary {
+            boundary_vertex_count: portals.len(),
+            ..Default::default()
+        };
+        let mut minimum_hops = usize::MAX;
+        let mut maximum_hops = 0;
+        for &source_portal in portals {
+            let Some(outgoing) = graph.portal_outgoing.get(source_portal) else {
+                continue;
+            };
+            for &(target_portal, hop_count) in outgoing {
+                let Some(&target_vertex) = graph.portal_vertices.get(target_portal) else {
+                    continue;
+                };
+                if graph
+                    .hierarchy_vertex_to_node
+                    .get(target_vertex)
+                    .copied()
+                    .flatten()
+                    != Some(*structural_node)
+                {
+                    continue;
+                }
+                summary.internal_transfer_count = summary.internal_transfer_count.saturating_add(1);
+                minimum_hops = minimum_hops.min(hop_count);
+                maximum_hops = maximum_hops.max(hop_count);
+            }
+        }
+        summary.internal_hop_range =
+            (summary.internal_transfer_count > 0).then_some((minimum_hops, maximum_hops));
+        summaries[display_node] = Some(summary);
+    }
+    summaries
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -47167,6 +47230,25 @@ fn dense_community_graph_component_tile_badge_rect(
         .map(|size| egui::Rect::from_center_size(node.center, size))
 }
 
+fn dense_community_graph_node_portal_summary_text(node: &DenseCommunityGraphNode) -> String {
+    match (
+        node.portal_boundary_vertex_count,
+        node.internal_portal_transfer_count,
+        node.internal_portal_hop_range,
+    ) {
+        (Some(boundaries), Some(0), _) => {
+            format!("portal boundary vertices={boundaries} · no internal portal transfer")
+        }
+        (Some(boundaries), Some(transfers), Some((minimum, maximum))) => format!(
+            "portal boundary vertices={boundaries} · exact internal directed transfers={transfers} · shortest-hop range={minimum}-{maximum}"
+        ),
+        (Some(boundaries), Some(transfers), None) => format!(
+            "portal boundary vertices={boundaries} · internal directed transfers={transfers} · exact hop range unavailable"
+        ),
+        _ => "exact portal transfer summary unavailable".to_owned(),
+    }
+}
+
 fn dense_community_graph_node_hover_text_with_proxy_anchor(
     node: &DenseCommunityGraphNode,
     proxy_anchor_name: Option<&str>,
@@ -47285,7 +47367,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         )
     };
     format!(
-        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · boundary records: {} directed in / {} directed out / {} undirected · {} proxy entities{}{}{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} · screen compression details: {} · screen-folded layer: {} interaction groups / {} endpoint pairs / {} records ({} directed, {} undirected) · hierarchy-internal layer: {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · boundary records: {} directed in / {} directed out / {} undirected · {} proxy entities{}{}{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} · screen compression details: {} · screen-folded layer: {} interaction groups / {} endpoint pairs / {} records ({} directed, {} undirected) · hierarchy-internal layer: {} endpoint pairs / {} records ({} directed, {} undirected) · {} · click to zoom or inspect members",
         node.communities.len(),
         node.entity_count,
         node.distinct_neighbor_node_count,
@@ -47312,6 +47394,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         node.within_hierarchy_directed_record_count + node.within_hierarchy_undirected_record_count,
         node.within_hierarchy_directed_record_count,
         node.within_hierarchy_undirected_record_count,
+        dense_community_graph_node_portal_summary_text(node),
     )
 }
 
@@ -48946,6 +49029,20 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             &structural_node_to_display_node,
             summaries,
         );
+        let portal_node_summaries = overview
+            .screen_portal_graph
+            .as_ref()
+            .map(dense_screen_portal_node_summaries);
+        if let Some(portal_node_summaries) = portal_node_summaries {
+            for (node, summary) in overview.nodes.iter_mut().zip(portal_node_summaries) {
+                let Some(summary) = summary else {
+                    continue;
+                };
+                node.portal_boundary_vertex_count = Some(summary.boundary_vertex_count);
+                node.internal_portal_transfer_count = Some(summary.internal_transfer_count);
+                node.internal_portal_hop_range = summary.internal_hop_range;
+            }
+        }
     } else {
         overview.screen_centrality_rank_audit = ScreenCentralityRankAudit::DirectionDataUnavailable;
         overview.screen_portal_hop_audit = ScreenPortalHopAudit::DirectionDataUnavailable;
@@ -66575,6 +66672,30 @@ mod tests {
         assert_eq!(portal_path.hierarchy_vertices, [0, 1, 2, 3]);
         assert_eq!(portal_path.screen_nodes, [0, 1, 2]);
         assert_eq!(portal_path.internal_hops_by_screen_node, [0, 1, 0]);
+        let node_summaries = super::dense_screen_portal_node_summaries(
+            portal_graph
+                .as_ref()
+                .expect("portal graph is retained for summaries"),
+        );
+        assert_eq!(node_summaries.len(), 3);
+        assert_eq!(
+            node_summaries[1],
+            Some(super::DenseScreenPortalNodeSummary {
+                boundary_vertex_count: 2,
+                internal_transfer_count: 1,
+                internal_hop_range: Some((1, 1)),
+            })
+        );
+        let folded_node = super::DenseCommunityGraphNode {
+            portal_boundary_vertex_count: Some(2),
+            internal_portal_transfer_count: Some(1),
+            internal_portal_hop_range: Some((1, 1)),
+            ..Default::default()
+        };
+        let hover = super::dense_community_graph_node_hover_text(&folded_node);
+        assert!(hover.contains("portal boundary vertices=2"));
+        assert!(hover.contains("exact internal directed transfers=1"));
+        assert!(hover.contains("shortest-hop range=1-1"));
         assert!(
             portal_graph
                 .as_ref()
