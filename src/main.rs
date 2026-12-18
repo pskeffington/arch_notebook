@@ -42390,6 +42390,10 @@ struct DenseCommunityGraphNode {
     /// Number of represented hierarchy quotient vertices grouped because
     /// their weighted directed in/out contact profiles are identical.
     role_equivalent_quotient_vertex_count: usize,
+    /// Accepted directed-modularity adjacency contractions represented here.
+    screen_modularity_merge_count: usize,
+    /// Sum of the accepted adjacency contractions' directed-modularity ΔQ.
+    screen_modularity_merge_delta_q: f64,
     /// This mark summarizes one or more complete small weak components at
     /// large overview LOD, retaining their internal ties in node details.
     is_disconnected_component_tile: bool,
@@ -44513,6 +44517,13 @@ struct DirectedScreenCompression {
     /// Number of hierarchy quotient vertices folded into each live root
     /// solely by exact directed structural-role equivalence.
     role_equivalent_vertex_count: Vec<usize>,
+    /// Number of accepted adjacency contractions in the directed-modularity
+    /// sequence represented by each live root.
+    modularity_merge_count: Vec<usize>,
+    /// Sum of the actual directed-modularity ΔQ for accepted adjacency
+    /// contractions represented by each live root. Exact role folds add no
+    /// ΔQ of their own and can still change the final screen partition score.
+    modularity_merge_delta_q: Vec<f64>,
     total_volume: usize,
 }
 
@@ -44648,6 +44659,22 @@ fn directed_screen_fold_structural_twins(
         compression.role_equivalent_vertex_count[root] = members.len();
         for &child in &members[1..] {
             compression.roots[child] = root;
+            let child_merge_count = compression
+                .modularity_merge_count
+                .get(child)
+                .copied()
+                .unwrap_or(0);
+            let child_merge_delta_q = compression
+                .modularity_merge_delta_q
+                .get(child)
+                .copied()
+                .unwrap_or(0.0);
+            if let Some(count) = compression.modularity_merge_count.get_mut(root) {
+                *count = count.saturating_add(child_merge_count);
+            }
+            if let Some(delta_q) = compression.modularity_merge_delta_q.get_mut(root) {
+                *delta_q += child_merge_delta_q;
+            }
             compression.component_volume[root] = compression.component_volume[root]
                 .saturating_add(compression.component_volume[child]);
             compression.internal_volume[root] = compression.internal_volume[root]
@@ -44655,6 +44682,12 @@ fn directed_screen_fold_structural_twins(
             compression.component_volume[child] = 0;
             compression.internal_volume[child] = 0;
             compression.role_equivalent_vertex_count[child] = 0;
+            if let Some(count) = compression.modularity_merge_count.get_mut(child) {
+                *count = 0;
+            }
+            if let Some(delta_q) = compression.modularity_merge_delta_q.get_mut(child) {
+                *delta_q = 0.0;
+            }
         }
     }
 }
@@ -44793,9 +44826,13 @@ fn directed_quotient_screen_component_roots_with_scc_policy(
                 .collect(),
             internal_volume,
             role_equivalent_vertex_count: vec![0; vertex_count],
+            modularity_merge_count: vec![0; vertex_count],
+            modularity_merge_delta_q: vec![0.0; vertex_count],
             total_volume,
         };
     }
+    let mut modularity_merge_count = vec![0_usize; vertex_count];
+    let mut modularity_merge_delta_q = vec![0.0; vertex_count];
     let mut candidates = Vec::new();
     for (first, second, cross_weight) in merge_edges {
         if incompatible[first].contains(&second) {
@@ -44878,6 +44915,11 @@ fn directed_quotient_screen_component_roots_with_scc_policy(
         } else {
             (second, first)
         };
+        modularity_merge_count[root] = modularity_merge_count[root]
+            .saturating_add(modularity_merge_count[child])
+            .saturating_add(1);
+        modularity_merge_delta_q[root] +=
+            modularity_merge_delta_q[child] + current_gain / total_arc_weight as f64;
         parent[child] = root;
         out_volume[root] = out_volume[root].saturating_add(out_volume[child]);
         in_volume[root] = in_volume[root].saturating_add(in_volume[child]);
@@ -44887,6 +44929,8 @@ fn directed_quotient_screen_component_roots_with_scc_policy(
         out_volume[child] = 0;
         in_volume[child] = 0;
         internal_volume[child] = 0;
+        modularity_merge_count[child] = 0;
+        modularity_merge_delta_q[child] = 0.0;
 
         // Contract quotient edges exactly. Reorient the child’s directional
         // weights to the surviving root before summing parallel ties.
@@ -44954,6 +44998,8 @@ fn directed_quotient_screen_component_roots_with_scc_policy(
             .collect(),
         internal_volume,
         role_equivalent_vertex_count: vec![0; vertex_count],
+        modularity_merge_count,
+        modularity_merge_delta_q,
         total_volume,
     };
     directed_screen_fold_structural_twins(
@@ -45299,6 +45345,10 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
             "{count} directed SCCs at this level represented; compression may overstate reachability"
         ),
     };
+    let modularity_merge_summary = format!(
+        "directed-modularity adjacency merges={} · cumulative accepted ΔQ {:+.3}",
+        node.screen_modularity_merge_count, node.screen_modularity_merge_delta_q,
+    );
     let proxy_anchor = match (proxy_anchor_name, node.proxy_anchor_betweenness_nano) {
         (Some(name), Some((directed, undirected))) => format!(
             " · top-ranked proxy anchor {name} · source-graph B→ {:.4} / B↔ {:.4}",
@@ -45328,7 +45378,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         || node.is_disconnected_component_tile
     {
         format!(
-            "screen compression: {} quotient vertices represented across {} weakly connected component{}; exact directed role-equivalent vertices grouped={}; {}; screen-folded ties={} distinct endpoint pairs / {} records ({} detected 2-edge-cut members); ties already internal to hierarchy groups={} endpoint pairs / {} records; ordinary merge rule=connected directed-modularity contraction constrained by conductance and structural cuts; role grouping adds no internal ties; component tiles add no cross-component ties and retain their internal tie counts",
+            "screen compression: {} quotient vertices represented across {} weakly connected component{}; exact directed role-equivalent vertices grouped={}; {}; {}; screen-folded ties={} distinct endpoint pairs / {} records ({} detected 2-edge-cut members); ties already internal to hierarchy groups={} endpoint pairs / {} records; ordinary merge rule=connected directed-modularity contraction constrained by conductance and structural cuts; role grouping adds no internal ties; component tiles add no cross-component ties and retain their internal tie counts",
             node.quotient_vertex_count,
             node.quotient_connected_component_count,
             if node.quotient_connected_component_count == 1 {
@@ -45338,6 +45388,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
             },
             node.role_equivalent_quotient_vertex_count,
             strong_component_summary,
+            modularity_merge_summary,
             node.internal_distinct_endpoint_pair_count,
             node.internal_record_count,
             node.internal_two_edge_cut_interaction_count,
@@ -46176,6 +46227,19 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                             .copied()
                             .unwrap_or(0),
                     );
+                node.screen_modularity_merge_count =
+                    node.screen_modularity_merge_count.saturating_add(
+                        screen_compression
+                            .modularity_merge_count
+                            .get(screen_root)
+                            .copied()
+                            .unwrap_or(0),
+                    );
+                node.screen_modularity_merge_delta_q += screen_compression
+                    .modularity_merge_delta_q
+                    .get(screen_root)
+                    .copied()
+                    .unwrap_or(0.0);
             }
             let weak_component = weak_component_by_vertex[hierarchy_community];
             represented_weak_components.insert(weak_component);
@@ -64915,6 +64979,8 @@ mod tests {
             component_volume: vec![4, 4, 8, 2],
             internal_volume: vec![0; 4],
             role_equivalent_vertex_count: vec![0; 4],
+            modularity_merge_count: vec![0; 4],
+            modularity_merge_delta_q: vec![0.0; 4],
             total_volume: 18,
         };
         let edges = [
@@ -64940,6 +65006,11 @@ mod tests {
         assert_eq!(
             compression.role_equivalent_vertex_count[compression.roots[0]],
             2
+        );
+        assert_eq!(compression.modularity_merge_count[compression.roots[0]], 0);
+        assert_eq!(
+            compression.modularity_merge_delta_q[compression.roots[0]],
+            0.0
         );
         assert_eq!(compression.roots[3], 3);
 
@@ -65003,6 +65074,8 @@ mod tests {
             component_volume: vec![2, 2, 4, 2],
             internal_volume: vec![0; 4],
             role_equivalent_vertex_count: vec![0; 4],
+            modularity_merge_count: vec![0; 4],
+            modularity_merge_delta_q: vec![0.0; 4],
             total_volume: 10,
         };
         super::directed_screen_fold_structural_twins(
@@ -65020,6 +65093,8 @@ mod tests {
             component_volume: vec![4, 4, 8, 2],
             internal_volume: vec![0; 4],
             role_equivalent_vertex_count: vec![0; 4],
+            modularity_merge_count: vec![0; 4],
+            modularity_merge_delta_q: vec![0.0; 4],
             total_volume: 18,
         };
         let matching_edges = [
@@ -65044,6 +65119,8 @@ mod tests {
             component_volume: vec![4, 4, 8, 2],
             internal_volume: vec![0; 4],
             role_equivalent_vertex_count: vec![0; 4],
+            modularity_merge_count: vec![0; 4],
+            modularity_merge_delta_q: vec![0.0; 4],
             total_volume: 18,
         };
         let mut cut_edges = matching_edges;
@@ -65079,6 +65156,8 @@ mod tests {
             component_volume: vec![0; VERTEX_COUNT],
             internal_volume: vec![0; VERTEX_COUNT],
             role_equivalent_vertex_count: vec![0; VERTEX_COUNT],
+            modularity_merge_count: vec![0; VERTEX_COUNT],
+            modularity_merge_delta_q: vec![0.0; VERTEX_COUNT],
             total_volume: 392,
         };
         super::directed_screen_fold_structural_twins(
@@ -80285,6 +80364,8 @@ mod tests {
                     second_community: second,
                     relationship_record_count: 1,
                     distinct_endpoint_pair_count: 1,
+                    distinct_first_to_second_arc_count: 1,
+                    distinct_second_to_first_arc_count: 1,
                     ..Default::default()
                 })
             })
@@ -80348,6 +80429,36 @@ mod tests {
         assert!(
             secondary_node.communities.len() > 1,
             "the lower-ranked proxy may coarsen with connected peers"
+        );
+        assert!(secondary_node.screen_modularity_merge_count > 0);
+        assert!(secondary_node.screen_modularity_merge_delta_q > 0.0);
+        let hover = super::dense_community_graph_node_hover_text(secondary_node);
+        assert!(hover.contains("directed-modularity adjacency merges="));
+        assert!(hover.contains("cumulative accepted ΔQ +"));
+        assert!(
+            overview
+                .nodes
+                .iter()
+                .all(|node| node.role_equivalent_quotient_vertex_count == 0),
+            "this fixture isolates adjacency contractions from exact role folds"
+        );
+        let recorded_merge_delta_q: f64 = overview
+            .nodes
+            .iter()
+            .map(|node| node.screen_modularity_merge_delta_q)
+            .sum();
+        let (screen_q, singleton_q, _) = super::dense_screen_partition_modularity_scores(
+            overview.nodes.len(),
+            &overview.community_to_node,
+            &[0; 4],
+            &[0; 4],
+            &analysis.hierarchy_interactions[0],
+        )
+        .expect("the complete four-node fixture has exact directed arc summaries");
+        let visible_partition_delta_q = f64::from(screen_q - singleton_q) / 1_000_000.0;
+        assert!(
+            (recorded_merge_delta_q - visible_partition_delta_q).abs() < 0.000_002,
+            "ordinary merge ΔQ should sum to the visible partition delta when no role folds occur: recorded={recorded_merge_delta_q}, visible={visible_partition_delta_q}"
         );
         assert_eq!(secondary_node.proxy_count, 1);
         assert_ne!(

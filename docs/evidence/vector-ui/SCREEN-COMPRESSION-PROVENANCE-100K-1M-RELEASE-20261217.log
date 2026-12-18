@@ -1,0 +1,14 @@
+   Compiling arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
+    Finished `release` profile [optimized] target(s) in 3m 24s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/61d7f5861b49ab99/out/arch_notebook-61d7f5861b49ab99)
+
+running 1 test
+test tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links ... DENSE_QUOTIENT_BACKBONE_100K entities=100000 links=1000000 communities=10000 screen_nodes=46 initially_dense=false page_edges=47 backbone_edges=47 backbone_painted=47 all_ties_painted=47
+DENSE_QUOTIENT_SCREEN_FOLD_10K groups=10000 nodes=2 edges=1 folded_pairs=99980 visible_pairs=20 folded_records=49999996 visible_records=5004 folded_cut_members=9998 visible_cut_members=2
+DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms=5.518 dense_overview_ms=0.198 chart_prepare_ms=0.001 scene_setup_ms=0.198 canvas_render_ms=1.493 canvas_panel_ms=1.544 total_update_ms=4.327
+DENSE_QUOTIENT_100K entities=100000 links=1000000 communities=10000 visible_nodes=46 source_ties_on_page=240 selected_quotient_edges=47 rendered_line_segments=132 center_matched_edge_segments=47 max_prepare_frame_ms=5.518 prepare_dense_overview_ms=0.198 max_warmed_frame_ms=1.379 warmed_dense_overview_ms=0.023
+DENSE_QUOTIENT_PHASES cold_chart_prepare_ms=0.001 cold_scene_setup_ms=0.198 cold_canvas_pre_scene_ms=0.013 cold_relationship_paint_ms=0.001 cold_entity_paint_ms=0.000 cold_canvas_render_ms=1.493 cold_canvas_panel_ms=1.544 cold_total_update_ms=4.327 warm_chart_prepare_ms=0.001 warm_scene_setup_ms=0.023 warm_canvas_pre_scene_ms=0.005 warm_relationship_paint_ms=0.000 warm_entity_paint_ms=0.011 warm_canvas_render_ms=0.085 warm_canvas_panel_ms=0.107 warm_total_update_ms=0.759
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 361 filtered out; finished in 3.34s
+

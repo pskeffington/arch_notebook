@@ -1,0 +1,51 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.30s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
+
+running 44 tests
+test tests::dense_entity_community_markers_cap_mixed_groups_per_screen_cell ... ok
+test tests::dense_screen_compression_coarsens_directional_core_anchors_with_exact_ranges ... ok
+test tests::dense_screen_compression_conserves_aggregate_counts_across_edge_pages ... ok
+test tests::dense_screen_compression_keeps_negative_modularity_communities_separate ... ok
+test tests::dense_screen_compression_keeps_top_proxy_and_discloses_coarsened_proxy ... ok
+test tests::dense_screen_compression_maps_base_ties_to_selected_hierarchy_level ... ok
+test tests::dense_screen_compression_preserves_disconnected_quotient_components ... ok
+test tests::dense_screen_compression_preserves_low_strength_multi_edge_cut_signal ... ok
+test tests::dense_screen_compression_preserves_proxy_and_articulation_vertices ... ok
+test tests::dense_screen_compression_preserves_quotient_articulation_vertices ... ok
+test tests::dense_screen_compression_preserves_quotient_bridge_cuts ... ok
+test tests::directed_scc_screen_compression_condenses_one_way_100k_node_band ... ignored, opt-in bounded and SCC-preserving 100k-node / 1m-arc compression scale check
+test tests::directed_screen_compression_keeps_a_visible_complement ... ok
+test tests::directed_screen_compression_keeps_protected_quotient_bridges_separate ... ok
+test tests::directed_screen_compression_matches_volume_oracle_for_all_four_vertex_digraphs ... ok
+test tests::directed_screen_compression_requires_positive_flow_modularity ... ok
+test tests::directed_screen_compression_uses_aggregated_cross_arcs_after_merge ... ok
+test tests::directed_screen_compression_uses_sccs_as_a_merge_priority ... ok
+test tests::directed_screen_conductance_blocks_boundary_worsening_merge ... ok
+test tests::directed_screen_conductance_uses_full_cut_and_degree_volumes ... ok
+test tests::directed_screen_merge_gain_uses_in_and_out_strengths ... ok
+test tests::directed_screen_role_fold_groups_exact_nonadjacent_contact_twins ... ok
+test tests::directed_screen_role_fold_respects_direction_and_protected_anchors ... ok
+test tests::directed_screen_role_fold_respects_preserve_scc_policy_in_production_path ... ok
+test tests::directed_screen_role_fold_scales_on_1300_vertices_and_196_ties ... ok
+test tests::headless_chart_paint_culls_offscreen_relationships_and_entities ... ok
+test tests::navigator_projection_maps_anomalous_entities_and_clips_offscreen_viewports ... ok
+test tests::quotient_bridges_match_edge_removal_oracle_and_survive_screen_compression ... ok
+test tests::screen_centrality_rank_matrix_covers_hub_and_articulation_motifs ... ok
+test tests::screen_compression_prefers_stronger_modularity_merge_before_protected_cut ... ok
+test tests::screen_compression_recomputes_modularity_after_each_component_merge ... ok
+test tests::screen_geodesic_audit_handles_10k_chain_with_three_screen_groups ... ok
+test tests::screen_geodesic_oracle_measures_distance_shortening_from_quotient_transit ... ok
+test tests::screen_merge_modularity_gain_matches_configuration_model_expectation ... ok
+test tests::screen_partition_modularity_compares_folds_on_the_same_visible_induced_graph ... ok
+test tests::screen_quotient_centrality_rank_audit_measures_singleton_retention ... ok
+test tests::screen_quotient_centrality_rank_is_stable_on_10k_chain_with_local_merge ... ok
+test tests::screen_quotient_fixture_exposes_betweenness_shift_on_unmerged_proxy ... ok
+test tests::screen_reachability_audit_bails_out_on_100k_vertices_and_one_million_summaries ... ok
+test tests::screen_reachability_audit_finds_paths_invented_by_node_contraction ... ok
+test tests::screen_reachability_audit_matches_oracle_for_protected_and_summarized_topologies ... ok
+test tests::screen_reachability_audit_matches_uncompressed_dag_quotient ... ok
+test tests::screen_reachability_audit_reports_budget_and_direction_limits ... ok
+test tests::topology_screen_cell_size_scales_with_canvas_and_stays_bounded ... ok
+
+test result: ok. 43 passed; 0 failed; 1 ignored; 0 measured; 318 filtered out; finished in 0.67s
+
