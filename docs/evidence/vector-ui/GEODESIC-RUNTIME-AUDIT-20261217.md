@@ -5,7 +5,8 @@
 - **Task / owner:** report shortest-hop distortion in the bounded screen audit / Codex implementer.
 - **Baseline:** `3de950b6e99efaffdffe2e6f182db992ff82debc` on `codex/ui-00-chart-nested-conditions`.
 - **Scope:** runtime audit and its visible summary in `src/main.rs`; merge policy is unchanged.
-- **Source digest:** `src/main.rs` SHA-256 `7e34f4b0b9fc69ba224a540bc6f288f4a24de76b7fd253e883e0048009f36b2a`.
+- **Source digest at full-suite run:** `src/main.rs` SHA-256 `7e34f4b0b9fc69ba224a540bc6f288f4a24de76b7fd253e883e0048009f36b2a`.
+- **Final source digest:** `src/main.rs` SHA-256 `47414ffe94fc5948aca1d5931bfbe2e6d8eeddbb32f3882fe745a3c35bff1fc0`. The post-suite edit clarified the help text and added an assertion for that wording; the focused help test passed afterward.
 
 ## Behavior
 
@@ -23,7 +24,7 @@ Full command:
 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- --test-threads=1
 ```
 
-Observed exit code: **0**. Result: **331 passed, 0 failed, 26 ignored**, 267.79 seconds. Raw output: [full debug suite log](GEODESIC-RUNTIME-AUDIT-FULL-DEBUG-20261217.log). Formatting and diff checks pass.
+Observed exit code: **0**. Result: **331 passed, 0 failed, 26 ignored**, 267.79 seconds. Raw output: [full debug suite log](GEODESIC-RUNTIME-AUDIT-FULL-DEBUG-20261217.log). After a follow-up help-text clarification, `tests::topology_compression_help_explains_graph_invariants_and_summary_limits` also passed (1 passed). Formatting and diff checks pass.
 
 ## Limits and next work
 
