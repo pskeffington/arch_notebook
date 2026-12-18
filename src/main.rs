@@ -34902,7 +34902,8 @@ impl eframe::App for App {
                                 p.text(
                                     rect.left_top() + egui::vec2(16.0, 128.0),
                                     egui::Align2::LEFT_TOP,
-                                    self.topology_portal_route_selection.label(),
+                                    self.topology_portal_route_selection
+                                        .label(&community_graph_overview),
                                     egui::FontId::proportional(8.0),
                                     egui::Color32::from_rgb(245, 195, 94),
                                 );
@@ -43293,12 +43294,19 @@ impl DensePortalRouteSelection {
         self.source_communities.is_some()
     }
 
-    fn label(&self) -> String {
+    fn label(&self, overview: &DenseCommunityGraphOverview) -> String {
         if let Some(hop_count) = self.hop_count {
-            let groups = self.path_communities.as_ref().map_or(0, Vec::len);
+            let Some(route_nodes) = self.route_node_indices(overview) else {
+                return "ROUTE GROUPS CHANGED · SHIFT-CLICK A NEW SOURCE · ESC CLEARS".to_owned();
+            };
+            let groups = route_nodes.len();
             return format!(
                 "DIRECTED PORTAL ROUTE · {hop_count} hops · {groups} displayed groups · Shift-click to replace · Esc clears"
             );
+        }
+        if self.source_communities.is_some() && self.source_node_index(overview).is_none() {
+            return "ROUTE SOURCE NOT VISIBLE AT THIS LOD · SHIFT-CLICK A NEW SOURCE · ESC CLEARS"
+                .to_owned();
         }
         self.status.clone().unwrap_or_else(|| {
             "SHIFT-CLICK A SOURCE GROUP, THEN A TARGET GROUP FOR AN EXACT DIRECTED ROUTE · ESC CLEARS"
@@ -65275,11 +65283,28 @@ mod tests {
 
         assert_eq!(selection.hop_count, Some(3));
         assert_eq!(selection.route_node_indices(&overview), Some(vec![0, 1, 2]));
-        assert!(selection.label().contains("3 hops"));
+        assert!(selection.label(&overview).contains("3 hops"));
+        let changed_overview = super::DenseCommunityGraphOverview {
+            nodes: vec![super::DenseCommunityGraphNode {
+                communities: vec![99],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(
+            selection
+                .label(&changed_overview)
+                .contains("ROUTE GROUPS CHANGED")
+        );
 
         selection.select_node(1, &overview);
         assert_eq!(selection.source_node_index(&overview), Some(1));
         assert!(selection.path_communities.is_none());
+        assert!(
+            selection
+                .label(&changed_overview)
+                .contains("ROUTE SOURCE NOT VISIBLE")
+        );
         selection.clear();
         assert!(!selection.has_state());
     }

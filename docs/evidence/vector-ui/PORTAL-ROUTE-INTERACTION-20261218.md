@@ -34,3 +34,15 @@ Source was rebuilt and all release commands used one exported target directory a
 - `cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` — **PASS**, exit 0; 1 passed in 3.34s. It verified 100,000 entities / 1,000,000 links, 46 overview nodes / 47 quotient edges, a 2-node forced 10k-group fold, exact route query `0→1` at one hop, and portal distance delta 0/2,162. The visual quotient still shortens 2,115/2,162 other hop pairs, maximum 9,685.
 
 Optimized diagnostic: max preparation frame 6.242 ms; dense quotient preparation 0.212 ms; max warmed frame 0.968 ms. These remain headless egui metrics.
+
+## LOD-change status follow-up — 2026-12-18
+
+The route label now validates its stored community identities against the current overview. If a completed path is no longer fully represented after zoom/focus changes, the canvas reports `ROUTE GROUPS CHANGED`; if only its selected source is stale, it reports `ROUTE SOURCE NOT VISIBLE AT THIS LOD`. The route overlay already required all stored identities to resolve, so this makes the status consistent with the rendered result.
+
+- `cargo fmt --all -- --check` — **PASS**, exit 0.
+- `git diff --check` — **PASS**, exit 0.
+- Debug `portal_route_selection_resolves_and_retains_displayed_group_path` — **PASS**, including both stale-path and stale-source label cases.
+- Debug `clicking_rendered_parent_node_starts_scoped_topology_drilldown` — **PASS**.
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline` — **PASS**, exit 0; 18 existing dead-code warnings, no route-code warnings.
+- Release `portal_route_selection_resolves_and_retains_displayed_group_path` — **PASS**, exit 0.
+- Release `clicking_rendered_parent_node_starts_scoped_topology_drilldown` — **PASS**, exit 0.
