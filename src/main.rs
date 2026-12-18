@@ -86378,6 +86378,89 @@ mod tests {
     }
 
     #[test]
+    fn large_topology_fallback_pages_external_edges_after_screen_mapping() {
+        const VERTEX_COUNT: usize = 5_001;
+        let interactions: Vec<_> = (0..VERTEX_COUNT - 1)
+            .map(|first| super::CommunityInteraction {
+                first_community: first,
+                second_community: first + 1,
+                relationship_record_count: 1,
+                first_to_second_record_count: 1,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            })
+            .collect();
+        let groups: Vec<_> = (0..VERTEX_COUNT)
+            .map(|vertex| vec![Uuid::from_u128(vertex as u128 + 1)])
+            .collect();
+        let hierarchy_levels = vec![(0..VERTEX_COUNT).map(|vertex| vec![vertex]).collect()];
+        let (hierarchy_interactions, hierarchy_neighbors) =
+            super::build_hierarchy_interactions(&interactions, &hierarchy_levels, VERTEX_COUNT);
+        let analysis = super::CommunityAnalysis {
+            groups,
+            interactions,
+            hierarchy_levels,
+            hierarchy_interactions,
+            hierarchy_neighbors,
+            proxy_counts_by_community: vec![1; VERTEX_COUNT],
+            quotient_positions: vec![(32_768, 32_768); VERTEX_COUNT],
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_440.0, 900.0));
+
+        let first_page =
+            super::dense_community_graph_overview(&analysis, rect, 1.0, egui::Vec2::ZERO, 0, 0);
+        assert_eq!(first_page.nodes.len(), VERTEX_COUNT);
+        assert!(!first_page.aggregate_edges_complete);
+        assert_eq!(
+            first_page.edges.len(),
+            super::DENSE_CHART_COMMUNITY_EDGE_LIMIT
+        );
+        let first_page_pairs = first_page
+            .edges
+            .iter()
+            .map(|edge| {
+                let first = first_page.nodes[edge.first_node].communities[0];
+                let second = first_page.nodes[edge.second_node].communities[0];
+                (first.min(second), first.max(second))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            first_page_pairs,
+            (0..super::DENSE_CHART_COMMUNITY_EDGE_LIMIT)
+                .map(|first| (first, first + 1))
+                .collect::<Vec<_>>(),
+            "the first page is filled with external ties after screen grouping"
+        );
+
+        let second_page = super::dense_community_graph_overview(
+            &analysis,
+            rect,
+            1.0,
+            egui::Vec2::ZERO,
+            super::DENSE_CHART_COMMUNITY_EDGE_LIMIT,
+            0,
+        );
+        let second_page_pairs = second_page
+            .edges
+            .iter()
+            .map(|edge| {
+                let first = second_page.nodes[edge.first_node].communities[0];
+                let second = second_page.nodes[edge.second_node].communities[0];
+                (first.min(second), first.max(second))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            second_page_pairs,
+            (super::DENSE_CHART_COMMUNITY_EDGE_LIMIT..super::DENSE_CHART_COMMUNITY_EDGE_LIMIT * 2)
+                .map(|first| (first, first + 1))
+                .collect::<Vec<_>>(),
+            "the next page advances across external graph ties"
+        );
+    }
+
+    #[test]
     fn dense_screen_compression_conserves_aggregate_counts_across_edge_pages() {
         const COMMUNITY_COUNT: usize = 25;
         let groups: Vec<_> = (0..COMMUNITY_COUNT)

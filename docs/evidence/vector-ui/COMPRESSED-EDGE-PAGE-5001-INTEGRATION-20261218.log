@@ -1,0 +1,15 @@
+Task: production overview-builder integration for screen-aware edge pagination
+Owner: Codex implementation session
+Baseline: ad0c6e8dc7115943bbbd584c0bca5a54dc7c1691 plus the large fallback integration test
+Input: synthetic directed chain with 5,001 protected hierarchy vertices and 5,000 ties
+Command: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::large_topology_fallback_pages_external_edges_after_screen_mapping -- --exact --nocapture` -> exit 0
+Result: PASS, 1 passed / 0 failed / 380 filtered out in 9.49 s. The production overview builder returns 5,001 graph nodes, a bounded 240-edge first page, and the next 240 consecutive external edges on page two.
+Raw output follows.
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
+
+running 1 test
+test tests::large_topology_fallback_pages_external_edges_after_screen_mapping ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 380 filtered out; finished in 9.49s\n
