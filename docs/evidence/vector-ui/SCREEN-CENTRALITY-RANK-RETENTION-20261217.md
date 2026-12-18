@@ -62,3 +62,6 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offli
 ```
 
 All three commands exited 0. The hub-fan 3/4 top-rank result is a measured limitation, not a test failure: the test checks expected distortion and the product continues to rank proxies on the source graph. Real-mailbox centrality validation remains open until the corpus is available in the active workspace. Raw output: [GRAPH-THEORY-COMPRESSION-RECHECK-20261218.log](GRAPH-THEORY-COMPRESSION-RECHECK-20261218.log), SHA-256 `efabb7a1c89b6ac39bd6b23766bb175d71b1899cca3e7148288cbecdfffd6a1b`.
+
+
+Additional graph-invariant verification on the same source commit exhaustively checked the compression volume/modularity accounting against an independent oracle for all 4,096 directed simple graphs on four vertices; reachability audits matched a Floyd–Warshall oracle for protected and summarized topologies; and the analyst-facing compression semantics test passed. All three release commands exited 0. Raw output: [GRAPH-THEORY-ORACLES-20261218.log](GRAPH-THEORY-ORACLES-20261218.log), SHA-256 `8b098dbd66721559ebc14e4a42bac548cf9f0704822033e79f211df08ad39683`.
