@@ -42983,6 +42983,8 @@ struct DenseCommunityGraphOverview {
     screen_reachability_audit: ScreenReachabilityAudit,
     /// Exact boundary-portal path summary audit for the compressed nodes.
     screen_portal_hop_audit: ScreenPortalHopAudit,
+    /// Bounded route graph retained with the cached overview for path queries.
+    screen_portal_graph: Option<DenseScreenPortalGraph>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43014,6 +43016,153 @@ enum ScreenPortalHopAudit {
     },
     WorkBudgetExceeded,
     DirectionDataUnavailable,
+}
+
+#[derive(Debug, Default)]
+struct DenseScreenPortalGraph {
+    hierarchy_vertex_to_node: Vec<Option<usize>>,
+    portal_vertices: Vec<usize>,
+    portals_by_node: Vec<Vec<usize>>,
+    portal_outgoing: Vec<Vec<(usize, usize)>>,
+    hierarchy_outgoing: Vec<Vec<usize>>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DenseScreenPortalPath {
+    hop_count: usize,
+    /// Hierarchy-quotient vertices along the exact route, including portal
+    /// interior vertices expanded inside each screen group.
+    hierarchy_vertices: Vec<usize>,
+    /// Consecutive displayed groups traversed by the route.
+    screen_nodes: Vec<usize>,
+}
+
+impl DenseScreenPortalGraph {
+    fn shortest_path(
+        &self,
+        source_node: usize,
+        target_node: usize,
+    ) -> Option<DenseScreenPortalPath> {
+        if source_node == target_node
+            || source_node >= self.portals_by_node.len()
+            || target_node >= self.portals_by_node.len()
+        {
+            return None;
+        }
+        let mut distance = vec![usize::MAX; self.portal_vertices.len()];
+        let mut previous = vec![None; self.portal_vertices.len()];
+        let mut is_target_portal = vec![false; self.portal_vertices.len()];
+        for &portal in &self.portals_by_node[target_node] {
+            is_target_portal[portal] = true;
+        }
+        let mut pending = std::collections::BinaryHeap::new();
+        for &portal in &self.portals_by_node[source_node] {
+            distance[portal] = 0;
+            pending.push(std::cmp::Reverse((0usize, portal)));
+        }
+        let mut reached_target = None;
+        while let Some(std::cmp::Reverse((hops, portal))) = pending.pop() {
+            if distance[portal] != hops {
+                continue;
+            }
+            if is_target_portal[portal] {
+                reached_target = Some(portal);
+                break;
+            }
+            for &(neighbor, weight) in &self.portal_outgoing[portal] {
+                let candidate = hops.saturating_add(weight);
+                if candidate < distance[neighbor] {
+                    distance[neighbor] = candidate;
+                    previous[neighbor] = Some(portal);
+                    pending.push(std::cmp::Reverse((candidate, neighbor)));
+                }
+            }
+        }
+        let mut portal_path = vec![reached_target?];
+        while let Some(portal) = portal_path.last().copied() {
+            let Some(parent) = previous[portal] else {
+                break;
+            };
+            portal_path.push(parent);
+        }
+        portal_path.reverse();
+        let &first_portal = portal_path.first()?;
+        let first_vertex = *self.portal_vertices.get(first_portal)?;
+        let mut hierarchy_vertices = vec![first_vertex];
+        for adjacent in portal_path.windows(2) {
+            let from_vertex = *self.portal_vertices.get(adjacent[0])?;
+            let to_vertex = *self.portal_vertices.get(adjacent[1])?;
+            let from_node = self
+                .hierarchy_vertex_to_node
+                .get(from_vertex)
+                .copied()
+                .flatten()?;
+            let to_node = self
+                .hierarchy_vertex_to_node
+                .get(to_vertex)
+                .copied()
+                .flatten()?;
+            if from_node == to_node {
+                let internal = self.internal_path(from_vertex, to_vertex, from_node)?;
+                hierarchy_vertices.extend(internal.into_iter().skip(1));
+            } else {
+                hierarchy_vertices.push(to_vertex);
+            }
+        }
+        let mut screen_nodes = Vec::new();
+        for &vertex in &hierarchy_vertices {
+            let node = self
+                .hierarchy_vertex_to_node
+                .get(vertex)
+                .copied()
+                .flatten()?;
+            if screen_nodes.last() != Some(&node) {
+                screen_nodes.push(node);
+            }
+        }
+        Some(DenseScreenPortalPath {
+            hop_count: distance[*portal_path.last()?],
+            hierarchy_vertices,
+            screen_nodes,
+        })
+    }
+
+    fn internal_path(
+        &self,
+        source: usize,
+        target: usize,
+        screen_node: usize,
+    ) -> Option<Vec<usize>> {
+        let mut previous = vec![usize::MAX; self.hierarchy_vertex_to_node.len()];
+        let mut pending = std::collections::VecDeque::new();
+        previous[source] = source;
+        pending.push_back(source);
+        while let Some(vertex) = pending.pop_front() {
+            if vertex == target {
+                break;
+            }
+            for &neighbor in &self.hierarchy_outgoing[vertex] {
+                if self.hierarchy_vertex_to_node[neighbor] != Some(screen_node)
+                    || previous[neighbor] != usize::MAX
+                {
+                    continue;
+                }
+                previous[neighbor] = vertex;
+                pending.push_back(neighbor);
+            }
+        }
+        if previous[target] == usize::MAX {
+            return None;
+        }
+        let mut path = vec![target];
+        let mut vertex = target;
+        while vertex != source {
+            vertex = previous[vertex];
+            path.push(vertex);
+        }
+        path.reverse();
+        Some(path)
+    }
 }
 
 /// Compare existential reachability between screen groups in the exact
@@ -43212,11 +43361,11 @@ fn dense_screen_reachability_audit(
 /// Audit a route-aware quotient that stores exact directed distances between
 /// the boundary portals of each screen group. Internal portal edges carry
 /// their uncompressed hop distance; cross-group edges retain unit cost.
-fn dense_screen_portal_hop_audit(
+fn dense_screen_portal_hop_audit_and_graph(
     screen_node_count: usize,
     hierarchy_vertex_to_node: &[Option<usize>],
     summaries: &[HierarchyInteractionSummary],
-) -> ScreenPortalHopAudit {
+) -> (ScreenPortalHopAudit, Option<DenseScreenPortalGraph>) {
     const MAX_PORTAL_AUDIT_WORK: usize = 80_000_000;
     const MAX_PORTAL_TRANSFER_SLOTS: usize = 2_000_000;
     const MAX_PORTAL_PREPARATION_WORK: usize = 10_000_000;
@@ -43226,24 +43375,27 @@ fn dense_screen_portal_hop_audit(
         .checked_mul(2)
         .and_then(|edge_slots| vertex_count.checked_add(edge_slots))
     else {
-        return ScreenPortalHopAudit::WorkBudgetExceeded;
+        return (ScreenPortalHopAudit::WorkBudgetExceeded, None);
     };
     if preparation_work > MAX_PORTAL_PREPARATION_WORK {
-        return ScreenPortalHopAudit::WorkBudgetExceeded;
+        return (ScreenPortalHopAudit::WorkBudgetExceeded, None);
     }
     if screen_node_count == 0 {
-        return ScreenPortalHopAudit::Computed {
-            compared_ordered_node_pairs: 0,
-            changed_hop_pairs: 0,
-            max_absolute_hop_delta: 0,
-        };
+        return (
+            ScreenPortalHopAudit::Computed {
+                compared_ordered_node_pairs: 0,
+                changed_hop_pairs: 0,
+                max_absolute_hop_delta: 0,
+            },
+            None,
+        );
     }
     if hierarchy_vertex_to_node
         .iter()
         .flatten()
         .any(|node| *node >= screen_node_count)
     {
-        return ScreenPortalHopAudit::DirectionDataUnavailable;
+        return (ScreenPortalHopAudit::DirectionDataUnavailable, None);
     }
 
     let mut hierarchy_outgoing = vec![Vec::<usize>::new(); vertex_count];
@@ -43251,7 +43403,7 @@ fn dense_screen_portal_hop_audit(
     for summary in summaries {
         let (first, second) = (summary.first_community, summary.second_community);
         if first >= vertex_count || second >= vertex_count {
-            return ScreenPortalHopAudit::DirectionDataUnavailable;
+            return (ScreenPortalHopAudit::DirectionDataUnavailable, None);
         }
         let (Some(Some(first_node)), Some(Some(second_node))) = (
             hierarchy_vertex_to_node.get(first),
@@ -43266,7 +43418,7 @@ fn dense_screen_portal_hop_audit(
             && summary.second_to_first_record_count == 0
             && summary.undirected_record_count == 0
         {
-            return ScreenPortalHopAudit::DirectionDataUnavailable;
+            return (ScreenPortalHopAudit::DirectionDataUnavailable, None);
         }
         let forward = summary.distinct_first_to_second_arc_count > 0
             || summary.first_to_second_record_count > 0
@@ -43293,17 +43445,26 @@ fn dense_screen_portal_hop_audit(
         .collect();
     let portal_count = portal_vertices.len();
     if portal_count == 0 {
-        return ScreenPortalHopAudit::Computed {
-            compared_ordered_node_pairs: 0,
-            changed_hop_pairs: 0,
-            max_absolute_hop_delta: 0,
-        };
+        return (
+            ScreenPortalHopAudit::Computed {
+                compared_ordered_node_pairs: 0,
+                changed_hop_pairs: 0,
+                max_absolute_hop_delta: 0,
+            },
+            Some(DenseScreenPortalGraph {
+                hierarchy_vertex_to_node: hierarchy_vertex_to_node.to_vec(),
+                portal_vertices,
+                portals_by_node: vec![Vec::new(); screen_node_count],
+                portal_outgoing: Vec::new(),
+                hierarchy_outgoing,
+            }),
+        );
     }
     let Some(portal_pair_slots) = portal_count.checked_mul(portal_count) else {
-        return ScreenPortalHopAudit::WorkBudgetExceeded;
+        return (ScreenPortalHopAudit::WorkBudgetExceeded, None);
     };
     if portal_pair_slots > MAX_PORTAL_TRANSFER_SLOTS {
-        return ScreenPortalHopAudit::WorkBudgetExceeded;
+        return (ScreenPortalHopAudit::WorkBudgetExceeded, None);
     }
     let dijkstra_factor = usize::BITS as usize - portal_count.max(1).leading_zeros() as usize;
     let Some(work_bound) = portal_count.checked_mul(preparation_work).and_then(|work| {
@@ -43312,10 +43473,10 @@ fn dense_screen_portal_hop_audit(
             .and_then(|work| work.checked_mul(dijkstra_factor))
             .and_then(|queries| work.checked_add(queries))
     }) else {
-        return ScreenPortalHopAudit::WorkBudgetExceeded;
+        return (ScreenPortalHopAudit::WorkBudgetExceeded, None);
     };
     if work_bound.saturating_add(preparation_work) > MAX_PORTAL_AUDIT_WORK {
-        return ScreenPortalHopAudit::WorkBudgetExceeded;
+        return (ScreenPortalHopAudit::WorkBudgetExceeded, None);
     }
 
     let mut portal_by_vertex = vec![None; vertex_count];
@@ -43363,7 +43524,7 @@ fn dense_screen_portal_hop_audit(
                 continue;
             }
             let Some(target_portal) = portal_by_vertex.get(neighbor).copied().flatten() else {
-                return ScreenPortalHopAudit::DirectionDataUnavailable;
+                return (ScreenPortalHopAudit::DirectionDataUnavailable, None);
             };
             portal_outgoing[portal].push((target_portal, 1));
         }
@@ -43449,11 +43610,29 @@ fn dense_screen_portal_hop_audit(
             }
         }
     }
-    ScreenPortalHopAudit::Computed {
-        compared_ordered_node_pairs,
-        changed_hop_pairs,
-        max_absolute_hop_delta,
-    }
+    (
+        ScreenPortalHopAudit::Computed {
+            compared_ordered_node_pairs,
+            changed_hop_pairs,
+            max_absolute_hop_delta,
+        },
+        Some(DenseScreenPortalGraph {
+            hierarchy_vertex_to_node: hierarchy_vertex_to_node.to_vec(),
+            portal_vertices,
+            portals_by_node,
+            portal_outgoing,
+            hierarchy_outgoing,
+        }),
+    )
+}
+
+fn dense_screen_portal_hop_audit(
+    screen_node_count: usize,
+    hierarchy_vertex_to_node: &[Option<usize>],
+    summaries: &[HierarchyInteractionSummary],
+) -> ScreenPortalHopAudit {
+    dense_screen_portal_hop_audit_and_graph(screen_node_count, hierarchy_vertex_to_node, summaries)
+        .0
 }
 
 #[derive(Clone)]
@@ -47127,16 +47306,18 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     } else {
         ScreenReachabilityAudit::IncompleteVisibleGraph
     };
-    overview.screen_portal_hop_audit = analysis.hierarchy_interactions.get(hierarchy_level).map_or(
-        ScreenPortalHopAudit::DirectionDataUnavailable,
-        |summaries| {
-            dense_screen_portal_hop_audit(
-                overview.nodes.len(),
-                &hierarchy_vertex_to_node,
-                summaries,
-            )
-        },
-    );
+    if let Some(summaries) = analysis.hierarchy_interactions.get(hierarchy_level) {
+        (
+            overview.screen_portal_hop_audit,
+            overview.screen_portal_graph,
+        ) = dense_screen_portal_hop_audit_and_graph(
+            overview.nodes.len(),
+            &hierarchy_vertex_to_node,
+            summaries,
+        );
+    } else {
+        overview.screen_portal_hop_audit = ScreenPortalHopAudit::DirectionDataUnavailable;
+    }
     overview.screen_modularity_uses_reciprocal_pair_fallback = screen_modularity_accumulator
         .as_ref()
         .is_some_and(|accumulator| accumulator.used_reciprocal_pair_fallback);
@@ -64724,13 +64905,27 @@ mod tests {
                 ..
             }
         ));
+        let (portal_audit, portal_graph) =
+            super::dense_screen_portal_hop_audit_and_graph(3, &mapping, &summaries);
         assert_eq!(
-            super::dense_screen_portal_hop_audit(3, &mapping, &summaries),
+            portal_audit,
             super::ScreenPortalHopAudit::Computed {
                 compared_ordered_node_pairs: 3,
                 changed_hop_pairs: 0,
                 max_absolute_hop_delta: 0,
             }
+        );
+        let portal_path = portal_graph
+            .as_ref()
+            .and_then(|graph| graph.shortest_path(0, 2))
+            .expect("portal route query expands the folded group's exact internal path");
+        assert_eq!(portal_path.hop_count, 3);
+        assert_eq!(portal_path.hierarchy_vertices, [0, 1, 2, 3]);
+        assert_eq!(portal_path.screen_nodes, [0, 1, 2]);
+        assert!(
+            portal_graph
+                .as_ref()
+                .is_some_and(|graph| graph.shortest_path(2, 0).is_none())
         );
     }
 
@@ -64777,8 +64972,10 @@ mod tests {
                 .collect();
             for mapping in &mappings {
                 let expected = floyd_screen_geodesic_distortion_oracle(2, mapping, &summaries).0;
+                let (portal_audit, portal_graph) =
+                    super::dense_screen_portal_hop_audit_and_graph(2, mapping, &summaries);
                 assert_eq!(
-                    super::dense_screen_portal_hop_audit(2, mapping, &summaries),
+                    portal_audit,
                     super::ScreenPortalHopAudit::Computed {
                         compared_ordered_node_pairs: expected,
                         changed_hop_pairs: 0,
@@ -64786,6 +64983,64 @@ mod tests {
                     },
                     "portal transfer distances must match all-pairs oracle for directed mask {mask:#05x} and mapping {mapping:?}"
                 );
+                let graph = portal_graph.expect("bounded fixture builds its portal graph");
+                let mut source_outgoing = vec![Vec::new(); 4];
+                for summary in &summaries {
+                    if summary.distinct_first_to_second_arc_count > 0 {
+                        source_outgoing[summary.first_community].push(summary.second_community);
+                    }
+                    if summary.distinct_second_to_first_arc_count > 0 {
+                        source_outgoing[summary.second_community].push(summary.first_community);
+                    }
+                }
+                for source_node in 0..2 {
+                    let mut distances = [usize::MAX; 4];
+                    let mut pending = std::collections::VecDeque::new();
+                    for (vertex, node) in mapping.iter().enumerate() {
+                        if *node == Some(source_node) {
+                            distances[vertex] = 0;
+                            pending.push_back(vertex);
+                        }
+                    }
+                    while let Some(vertex) = pending.pop_front() {
+                        for &neighbor in &source_outgoing[vertex] {
+                            if distances[neighbor] == usize::MAX {
+                                distances[neighbor] = distances[vertex] + 1;
+                                pending.push_back(neighbor);
+                            }
+                        }
+                    }
+                    for target_node in 0..2 {
+                        if source_node == target_node {
+                            continue;
+                        }
+                        let expected_hops = mapping
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, node)| **node == Some(target_node))
+                            .map(|(vertex, _)| distances[vertex])
+                            .min()
+                            .filter(|&hops| hops != usize::MAX);
+                        let path = graph.shortest_path(source_node, target_node);
+                        assert_eq!(
+                            path.as_ref().map(|path| path.hop_count),
+                            expected_hops,
+                            "portal path query must match source BFS for mask {mask:#05x}, mapping {mapping:?}, {source_node}->{target_node}"
+                        );
+                        if let Some(path) = path {
+                            assert_eq!(mapping[path.hierarchy_vertices[0]], Some(source_node));
+                            assert_eq!(
+                                mapping[*path.hierarchy_vertices.last().unwrap()],
+                                Some(target_node)
+                            );
+                            assert!(
+                                path.hierarchy_vertices
+                                    .windows(2)
+                                    .all(|step| source_outgoing[step[0]].contains(&step[1]))
+                            );
+                        }
+                    }
+                }
             }
         }
     }
@@ -65364,6 +65619,7 @@ mod tests {
             overview.screen_portal_hop_audit,
             super::ScreenPortalHopAudit::Computed { .. }
         ));
+        assert!(overview.screen_portal_graph.is_some());
         assert!(
             super::dense_screen_portal_hop_label(overview.screen_portal_hop_audit)
                 .starts_with("PORTAL ROUTES · exact hop summary")
