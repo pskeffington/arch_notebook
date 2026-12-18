@@ -3,7 +3,7 @@
 ## Handoff
 
 - **Task / owner:** explain graph-theory integration and verify proxy anchor handling during dense screen compression / Codex.
-- **Baseline:** `46df8f3242d566a54b25d287edc93c0fc0face18` on `codex/ui-00-chart-nested-conditions`.
+- **Baseline:** `46df8f3242d566a54b25d287edc93c0fc0face18`; proxy-anchor test added in `0a67bb9ec606c844e7d152e1053fd81c16751775` on `codex/ui-00-chart-nested-conditions`.
 - **Scope:** one production-style regression in `src/main.rs` and this evidence note. No runtime merge behavior changed.
 
 ## How compression uses graph theory
@@ -26,19 +26,19 @@ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::
 
 **PASS**, exit 0; 1 passed, 0 failed, 361 filtered out.
 
-The full-suite command was started:
+The full-suite command was initially interrupted without a result. It was rerun to completion on the same committed source:
 
 ```sh
 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- --test-threads=1
 ```
 
-The process ended without a retained exit code or `test result` summary. Its log stops while `connections_overview_virtualizes_pairs_and_opens_pair_records` is running. Full suite status is **BLOCKED / INCOMPLETE**, not PASS. The retained output is `/tmp/arch-notebook-proxy-anchor-suite.log` and is not committed because it has no completion record.
+Observed exit code: **0**; result **336 passed, 0 failed, 26 ignored**, 272.82 seconds. The million-record Connections integration test completed; the earlier quiet periods were long-running fixture processing, not a hang. Raw output and SHA-256 are recorded in [full-suite log](PROXY-ANCHOR-COMPRESSION-FULL-DEBUG-20261217.log) (`ebbf87c71cffba48a8ff55b49388936dc204fdbf917a8eee2e1cc66719aa144e`).
 
 ## Acceptance and limits
 
 - **PASS:** focused production-style proxy-anchor regression.
 - **PASS:** documented current distinction between graph objectives, structural constraints, and visual aggregation.
-- **BLOCKED:** full-suite completion evidence; rerun on a host that retains the process and final exit status.
+- **PASS:** complete offline debug suite, 336 passed / 0 failed / 26 ignored.
 - **NOT VERIFIED:** Clinton-case rank retention. The retained case file and NFS/SMB mount were absent during this session.
 - **OPEN:** native desktop readability and a broader graph-family centrality/rank-retention study.
 
