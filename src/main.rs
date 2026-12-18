@@ -42757,21 +42757,45 @@ fn dense_layout_screen_quotient_topologically(
     }
     // Disconnected components have no force-directed path between them.
     // Allocate each a region proportional to quotient volume so unrelated
-    // islands stay separate and larger/denser components get room.
+    // islands stay separate and larger/denser components get room. Order the
+    // regions by protected anchors and complete quotient volume, not vertex ID
+    // or the possibly sparse set of edges currently drawn.
     let mut component_tile_bounds = vec![rect; nodes.len()];
     if members_by_component.len() > 1 {
-        let component_weights: Vec<_> = members_by_component
-            .values()
-            .map(|members| {
-                members.iter().fold(0usize, |volume, &member| {
-                    volume.saturating_add(
-                        1usize.saturating_add(nodes[member].distinct_neighbor_node_count),
-                    )
-                })
+        let mut component_order: Vec<_> = members_by_component
+            .iter()
+            .map(|(&root, members)| {
+                let (anchor_count, degree_volume) =
+                    members
+                        .iter()
+                        .fold((0usize, 0usize), |(anchors, volume), &member| {
+                            (
+                                anchors.saturating_add(usize::from(
+                                    nodes[member].proxy_count > 0
+                                        || nodes[member].centrality_anchor_rank.is_some(),
+                                )),
+                                volume.saturating_add(nodes[member].distinct_neighbor_node_count),
+                            )
+                        });
+                let quotient_volume = members.len().saturating_add(degree_volume);
+                (root, members, anchor_count, quotient_volume, degree_volume)
             })
             .collect();
+        component_order.sort_by(|first, second| {
+            second
+                .2
+                .cmp(&first.2)
+                .then_with(|| second.3.cmp(&first.3))
+                .then_with(|| second.4.cmp(&first.4))
+                .then_with(|| second.1.len().cmp(&first.1.len()))
+                .then_with(|| first.0.cmp(&second.0))
+        });
+        let component_weights: Vec<_> = component_order
+            .iter()
+            .map(|component| component.3)
+            .collect();
         let component_tiles = dense_topology_component_tiles(&component_weights, rect);
-        for (component_index, members) in members_by_component.values().enumerate() {
+        for (component_index, (_, members, _, _, _)) in component_order.into_iter().enumerate() {
             let tile_rect = component_tiles[component_index];
             let padding_x = (tile_rect.width() * 0.08).min(12.0);
             let padding_y = (tile_rect.height() * 0.08).min(12.0);
@@ -82175,6 +82199,62 @@ mod tests {
     }
 
     #[test]
+    fn dense_screen_quotient_layout_prioritizes_richer_components_over_vertex_order() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        const COMPONENT_SIZE: usize = 128;
+        let mut nodes: Vec<_> = (0..COMPONENT_SIZE * 2)
+            .map(|vertex| {
+                let in_cycle = vertex >= COMPONENT_SIZE;
+                let local = vertex % COMPONENT_SIZE;
+                let degree = if in_cycle {
+                    2
+                } else if local == 0 || local + 1 == COMPONENT_SIZE {
+                    1
+                } else {
+                    2
+                };
+                super::DenseCommunityGraphNode {
+                    center: rect.center(),
+                    distinct_neighbor_node_count: degree,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let mut edges: Vec<_> = (0..COMPONENT_SIZE - 1)
+            .map(|vertex| super::DenseCommunityGraphEdge {
+                first_node: vertex,
+                second_node: vertex + 1,
+                distinct_endpoint_pair_count: 1,
+                ..Default::default()
+            })
+            .collect();
+        edges.extend(
+            (0..COMPONENT_SIZE).map(|vertex| super::DenseCommunityGraphEdge {
+                first_node: COMPONENT_SIZE + vertex,
+                second_node: COMPONENT_SIZE + (vertex + 1) % COMPONENT_SIZE,
+                distinct_endpoint_pair_count: 1,
+                ..Default::default()
+            }),
+        );
+
+        super::dense_layout_screen_quotient_topologically(&mut nodes, &edges, rect, true);
+
+        let path_center = nodes[..COMPONENT_SIZE]
+            .iter()
+            .fold(egui::Vec2::ZERO, |sum, node| sum + node.center.to_vec2())
+            / COMPONENT_SIZE as f32;
+        let cycle_center = nodes[COMPONENT_SIZE..]
+            .iter()
+            .fold(egui::Vec2::ZERO, |sum, node| sum + node.center.to_vec2())
+            / COMPONENT_SIZE as f32;
+        assert!(
+            cycle_center.x < path_center.x,
+            "the denser cycle should receive the first component region despite higher vertex IDs: cycle={cycle_center:?}, path={path_center:?}"
+        );
+        assert!(nodes.iter().all(|node| rect.contains(node.center)));
+    }
+
+    #[test]
     fn dense_screen_quotient_layout_tiles_many_disconnected_components() {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_468.0, 952.0));
         const COMPONENT_COUNT: usize = 165;
@@ -82378,6 +82458,13 @@ mod tests {
             analysis.hierarchy_levels.len(),
             super::dense_topology_initial_overview_zoom(analysis),
         );
+        let rank_protected_hierarchy_vertices = analysis
+            .hierarchy_betweenness_representative_ranks
+            .get(expected_auto_level)
+            .into_iter()
+            .flatten()
+            .filter(|rank| rank.is_some())
+            .count();
         let level_interaction_counts: Vec<_> = analysis
             .hierarchy_interactions
             .iter()
@@ -82577,6 +82664,47 @@ mod tests {
             initial_node_count,
             initial_edge_count,
             initial_layout_backbone_count,
+        );
+        let represented_hierarchy_vertices = overview
+            .nodes
+            .iter()
+            .map(|node| node.quotient_vertex_count)
+            .sum::<usize>();
+        let multi_vertex_nodes = overview
+            .nodes
+            .iter()
+            .filter(|node| node.quotient_vertex_count > 1)
+            .count();
+        let component_tiles = overview
+            .nodes
+            .iter()
+            .filter(|node| node.is_disconnected_component_tile)
+            .count();
+        let proxy_anchor_nodes = overview
+            .nodes
+            .iter()
+            .filter(|node| node.proxy_count > 0)
+            .count();
+        let betweenness_anchor_nodes = overview
+            .nodes
+            .iter()
+            .filter(|node| node.centrality_anchor_rank.is_some())
+            .count();
+        let articulation_nodes = overview
+            .nodes
+            .iter()
+            .filter(|node| node.quotient_articulation_count > 0)
+            .count();
+        println!(
+            "RETAINED_DENSE_COMPRESSION represented_hierarchy_vertices={} multi_vertex_nodes={} component_tiles={} proxy_anchor_nodes={} betweenness_anchor_nodes={} articulation_nodes={} rank_protected_hierarchy_vertices={} quotient_nodes_still_separate={}",
+            represented_hierarchy_vertices,
+            multi_vertex_nodes,
+            component_tiles,
+            proxy_anchor_nodes,
+            betweenness_anchor_nodes,
+            articulation_nodes,
+            rank_protected_hierarchy_vertices,
+            initial_node_count.saturating_sub(multi_vertex_nodes),
         );
         assert_eq!(
             initial_level, expected_auto_level,
