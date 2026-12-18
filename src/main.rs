@@ -43003,7 +43003,7 @@ fn dense_screen_reachability_audit(
     hierarchy_vertex_to_node: &[Option<usize>],
     summaries: &[HierarchyInteractionSummary],
 ) -> ScreenReachabilityAudit {
-    const MAX_REACHABILITY_AUDIT_WORK: usize = 20_000_000;
+    const MAX_REACHABILITY_AUDIT_WORK: usize = 80_000_000;
     if screen_node_count == 0 {
         return ScreenReachabilityAudit::Computed {
             compared_ordered_node_pairs: 0,
@@ -45288,7 +45288,7 @@ fn dense_screen_modularity_suffix(overview: &DenseCommunityGraphOverview) -> Str
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. It is not computed for incomplete edge pages, unknown direction data, or views above its explicit work budget. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. It can run while the canvas pages edge details because it uses complete hierarchy interaction summaries; it is not computed when those summaries or direction data are unavailable, or when the view exceeds its explicit work budget. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -46820,12 +46820,12 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     }
 
     overview.edges = edges.into_values().collect();
-    overview.screen_reachability_audit = if !aggregate_edges_complete {
-        ScreenReachabilityAudit::IncompleteVisibleGraph
-    } else if let Some(summaries) = analysis.hierarchy_interactions.get(hierarchy_level) {
+    overview.screen_reachability_audit = if let Some(summaries) =
+        analysis.hierarchy_interactions.get(hierarchy_level)
+    {
         dense_screen_reachability_audit(overview.nodes.len(), &hierarchy_vertex_to_node, summaries)
     } else {
-        ScreenReachabilityAudit::DirectionDataUnavailable
+        ScreenReachabilityAudit::IncompleteVisibleGraph
     };
     overview.screen_modularity_uses_reciprocal_pair_fallback = screen_modularity_accumulator
         .as_ref()
@@ -64863,9 +64863,9 @@ mod tests {
 
     #[test]
     fn screen_reachability_audit_reports_budget_and_direction_limits() {
-        let large_mapping: Vec<_> = (0..2_700).map(Some).collect();
+        let large_mapping: Vec<_> = (0..6_000).map(Some).collect();
         assert_eq!(
-            super::dense_screen_reachability_audit(2_700, &large_mapping, &[]),
+            super::dense_screen_reachability_audit(6_000, &large_mapping, &[]),
             super::ScreenReachabilityAudit::WorkBudgetExceeded
         );
 
@@ -78709,6 +78709,19 @@ mod tests {
         assert_eq!(overview.nodes.len(), COMMUNITY_COUNT);
         assert!(!overview.aggregate_edges_complete);
         assert_eq!(
+            overview.screen_reachability_audit,
+            super::ScreenReachabilityAudit::Computed {
+                compared_ordered_node_pairs: COMMUNITY_COUNT * (COMMUNITY_COUNT - 1),
+                overstated_pairs: 0,
+                understated_pairs: 0,
+                compared_geodesic_pairs: COMMUNITY_COUNT * (COMMUNITY_COUNT - 1),
+                shortened_geodesic_pairs: 0,
+                lengthened_geodesic_pairs: 0,
+                max_absolute_hop_delta: 0,
+            },
+            "complete source summaries support the quotient audit while canvas edges are paged"
+        );
+        assert_eq!(
             overview.edges.len(),
             super::DENSE_CHART_COMMUNITY_EDGE_LIMIT
         );
@@ -78853,7 +78866,7 @@ mod tests {
             "compares minimum directed hop counts",
             "maximum absolute hop change",
             "+ counts pairs reachable only in the compressed graph",
-            "not computed for incomplete edge pages",
+            "canvas pages edge details",
             "tries same-SCC neighbors first",
             "may merge across SCCs",
             "Preserve SCCs prevents screen merges across directed strongly connected components",

@@ -109,3 +109,20 @@ The previous strict geometry assertion failed with two nodes at the same center.
 ## Current release recheck — 2026-12-18
 
 The 100k/1m quotient and hub-skew tests were rerun on source commit `9db42e1b45b3867396d1064b5306bf3f8f9ca49a` with the optimized offline binary. Both passed. The quotient test again rendered 46 overview nodes / 47 painted ties and a 10k-group forced fold to 2 nodes / 1 edge, conserving 99,980 of 100,000 distinct pairs and 49,999,996 of 50,005,000 source records as folded. Its bounded audit found no reachability overstatement or loss among 2,162 reachable ordered pairs, but 2,115 pairs were shorter after compression and the maximum hop delta was 9,685. This is a severe distance-collapse diagnostic: the quotient is suitable only as a navigable overview at this forced LOD, not as a distance-preserving graph. The hub-skew fixture again retained 100 hubs/proxies/articulation entities across 100 nodes with no measured hop changes. Latest frame figures and exact output are in [GRAPH-COMPRESSION-100K-1M-RECHECK-20261218.log](GRAPH-COMPRESSION-100K-1M-RECHECK-20261218.log), SHA-256 `4d5f6093b151dc3f6d14c56aefe6e038c337b4a26e4bb334a11d852c5e96c1e8`.
+
+## Quotient hop-audit and compression-policy recheck — 2026-12-18
+
+A release recheck of the 100k-entity / 1m-link, 10k-group fixture reproduced the forced fold to 2 screen nodes and 1 tie, accounting for 99,980 folded pairs and 49,999,996 folded records. Its complete source-summary audit reports 0 reachability mismatches among 2,162 compared ordered pairs, but shortens 2,115 pairwise geodesics by as much as 9,685 hops. The graph remains a navigation overview; reachability preservation does not make its distances meaningful.
+
+The audit now runs from complete hierarchy interaction summaries even when the canvas edge list is paged. A separate 25-node dense SCC regression confirms the bounded audit returns exact unchanged reachability and hop counts while `aggregate_edges_complete` is false. The audit work preflight increased from 20m to 80m estimated operations so the 1,250-node / 10k-summary case can be checked; a 6,000-node no-edge regression still declines before allocating adjacency. The canvas continues to disclose the 240-tie detail page separately.
+
+A temporary depth-seven contraction-tree cap was evaluated and discarded. It increased the forced 10k quotient from 2 nodes to 1,250, yet still shortened 1,560,000 of 1,561,250 reachable quotient-node pairs by up to 8,736 hops. That is too little global distance improvement for the much larger picture, so no cap is included in the current implementation. The observed failure shows why a local contraction-depth bound alone cannot guarantee global geodesic preservation.
+
+Release validation on source baseline `1d2ab91d24377f0565e4bb36049a13a61e25c333` (candidate audit patch):
+
+- `tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links` — **PASS**, 100k/1m production chart and forced 10k-group quotient.
+- `tests::production_paged_cyclic_scc_overview_keeps_full_graph_backbone_separate_from_detail_page` — **PASS**, full-summary audit is available during edge paging.
+- `tests::screen_reachability_audit_reports_budget_and_direction_limits` — **PASS**, work-budget and unknown-direction fail-closed paths.
+- `tests::topology_compression_help_explains_graph_invariants_and_summary_limits` — **PASS**, analyst help text describes paging-independent audit scope.
+
+The four focused commands and the full `screen_` release filter (43 passed, 0 failed, 1 ignored) exited 0. The filter also reran modularity, conductance, role-fold, bridge/cut, centrality, geodesic, and reachability-oracle coverage. Raw log: [PAGED-QUOTIENT-REACHABILITY-AUDIT-20261218.log](PAGED-QUOTIENT-REACHABILITY-AUDIT-20261218.log), SHA-256 `9dc1052e86ea980f1f327df0631216450048c0d00fcfc936ea329972194d7986`.
