@@ -45061,6 +45061,41 @@ fn dense_community_graph_add_edge_summary(
     };
 }
 
+/// Select a bounded interaction page after screen compression so source ties
+/// that become internal to one displayed node do not consume the visible page.
+fn dense_external_interaction_page<'a>(
+    interactions: impl IntoIterator<Item = &'a CommunityInteraction>,
+    base_to_hierarchy: &[Option<usize>],
+    hierarchy_vertex_to_node: &[Option<usize>],
+    edge_offset: usize,
+    page_size: usize,
+) -> Vec<&'a CommunityInteraction> {
+    interactions
+        .into_iter()
+        .filter(|interaction| {
+            let (Some(Some(first)), Some(Some(second))) = (
+                base_to_hierarchy.get(interaction.first_community).copied(),
+                base_to_hierarchy.get(interaction.second_community).copied(),
+            ) else {
+                return false;
+            };
+            let (Some(Some(first_node)), Some(Some(second_node))) = (
+                hierarchy_vertex_to_node.get(first),
+                hierarchy_vertex_to_node.get(second),
+            ) else {
+                return false;
+            };
+            first_node != second_node
+        })
+        .skip(edge_offset)
+        .take(page_size)
+        .collect()
+}
+
+fn dense_external_edge_page_uses_screen_nodes(topology_community_count: usize) -> bool {
+    topology_community_count > DENSE_CHART_GROUP_OVERVIEW_LIMIT.saturating_mul(10)
+}
+
 fn dense_community_graph_reachability_backbone_from_summaries(
     node_count: usize,
     hierarchy_vertex_to_node: &[Option<usize>],
@@ -48669,19 +48704,28 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                 .flat_map(|data| {
                     data.internal_interaction_indices
                         .iter()
-                        .skip(edge_offset)
-                        .take(DENSE_CHART_COMMUNITY_EDGE_LIMIT)
                         .filter_map(|&index| analysis.interactions.get(index))
                 })
                 .collect()
         } else {
-            analysis
-                .interactions
-                .iter()
-                .skip(edge_offset)
-                .take(DENSE_CHART_COMMUNITY_EDGE_LIMIT)
-                .collect()
+            analysis.interactions.iter().collect()
         };
+        let local_interactions =
+            if dense_external_edge_page_uses_screen_nodes(topology_community_count) {
+                dense_external_interaction_page(
+                    local_interactions,
+                    &base_to_hierarchy,
+                    &hierarchy_vertex_to_node,
+                    edge_offset,
+                    DENSE_CHART_COMMUNITY_EDGE_LIMIT,
+                )
+            } else {
+                local_interactions
+                    .into_iter()
+                    .skip(edge_offset)
+                    .take(DENSE_CHART_COMMUNITY_EDGE_LIMIT)
+                    .collect()
+            };
         for interaction in local_interactions {
             let (Some(Some(first)), Some(Some(second))) = (
                 base_to_hierarchy.get(interaction.first_community).copied(),
@@ -77903,11 +77947,18 @@ mod tests {
                 expected_external_pair_count,
             )
         };
-        assert_eq!(
-            screen_folded_pair_count + external_edge_pair_count,
-            expected_external_pair_count,
-            "screen compression conserves every cross-hierarchy endpoint pair"
-        );
+        if dense_edges_complete {
+            assert_eq!(
+                screen_folded_pair_count + external_edge_pair_count,
+                expected_external_pair_count,
+                "complete screen compression conserves every cross-hierarchy endpoint pair"
+            );
+        } else {
+            assert!(
+                screen_folded_pair_count + external_edge_pair_count <= expected_external_pair_count,
+                "a paged screen overview cannot count more pairs than the complete source graph"
+            );
+        }
         assert!(dense_page_edge_count <= super::DENSE_CHART_COMMUNITY_EDGE_LIMIT);
         let initially_dense = super::dense_community_graph_overview_is_dense(
             rendered_node_count,
@@ -86266,6 +86317,64 @@ mod tests {
                 "unique cut-pair partner mismatch on sample {sample}"
             );
         }
+    }
+
+    #[test]
+    fn dense_external_edge_page_skips_ties_hidden_inside_compressed_nodes() {
+        assert!(!super::dense_external_edge_page_uses_screen_nodes(5_000));
+        assert!(super::dense_external_edge_page_uses_screen_nodes(5_001));
+        let interactions = [
+            super::CommunityInteraction {
+                first_community: 0,
+                second_community: 1,
+                distinct_endpoint_pair_count: 10,
+                ..Default::default()
+            },
+            super::CommunityInteraction {
+                first_community: 0,
+                second_community: 2,
+                distinct_endpoint_pair_count: 11,
+                ..Default::default()
+            },
+            super::CommunityInteraction {
+                first_community: 1,
+                second_community: 3,
+                distinct_endpoint_pair_count: 12,
+                ..Default::default()
+            },
+            super::CommunityInteraction {
+                first_community: 2,
+                second_community: 3,
+                distinct_endpoint_pair_count: 13,
+                ..Default::default()
+            },
+        ];
+        let base_to_hierarchy = [Some(0), Some(1), Some(2), Some(3)];
+        let hierarchy_vertex_to_node = [Some(0), Some(0), Some(1), Some(2)];
+
+        let first_page = super::dense_external_interaction_page(
+            interactions.iter(),
+            &base_to_hierarchy,
+            &hierarchy_vertex_to_node,
+            0,
+            2,
+        );
+        assert_eq!(
+            first_page
+                .iter()
+                .map(|interaction| interaction.distinct_endpoint_pair_count)
+                .collect::<Vec<_>>(),
+            [11, 12],
+            "the internal first tie does not consume a visible external-edge slot"
+        );
+        let later_page = super::dense_external_interaction_page(
+            interactions.iter(),
+            &base_to_hierarchy,
+            &hierarchy_vertex_to_node,
+            1,
+            1,
+        );
+        assert_eq!(later_page[0].distinct_endpoint_pair_count, 12);
     }
 
     #[test]
