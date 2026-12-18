@@ -17,7 +17,7 @@ The chart uses successive graph reductions, rather than embedding-distance clust
 
 Graph theory therefore governs the quotient partition, edge weights, connectivity, and layout. The readouts disclose scope and distortion; screen compression still does not promise preservation of shortest paths, betweenness, or other centrality.
 
-## Replay results
+## Replay results — baseline before centrality and tile follow-ups
 
 Production analysis on this input produced 5,000 base groups and hierarchy levels `[5000, 2215, 1300, 900]`.
 
@@ -40,7 +40,15 @@ The retained 10k synthetic layout case has no proxy representatives. Its `CENTRA
 
 Hierarchy analysis now computes sampled directed betweenness ranks off the render path. Screen compression protects the four highest non-zero ranked hierarchy vertices, including against the small weak-component tile summary. They remain separate blue-ringed nodes and their source rank is available on hover. The 2,813-vertex generated synthetic Clinton-scale production fixture passed with four distinct brokerage anchors visible.
 
-This is an identity/visibility safeguard, not centrality-score preservation. The retained 10k replay still reports ρ `-0.072` and screen-quotient top-four overlap `0/4` because contraction changes shortest-path brokerage values even when source leaders remain visible. Its default LOD remains 576 nodes; crossings remain 506 → 1 on the detail page and 24,717 → 73 on the complete scaffold. Graph-theoretic anchors do not resolve the dense overview's readability or rank distortion by themselves.
+This is an identity/visibility safeguard, not centrality-score preservation. Before component-tile refinement, the retained 10k replay reported ρ `-0.072` and screen-quotient top-four overlap `0/4` because contraction changes shortest-path brokerage values even when source leaders remain visible. The component-tile follow-up below updates the current UI result.
+
+## Weak-component tile fidelity follow-up
+
+Large-overview component summaries now keep each eligible linked weak component in its own tile instead of combining unrelated linked components in one node. Visible isolates, which have no internal path structure or ties, may share a count tile. A 1,300-vertex regression with 98 two-node components and 1,104 isolates now renders 99 nodes: 98 distinct linked-component tiles plus one isolate tile; there are still zero external edges. It checks that both endpoints of a linked component map to the same tile, different linked components map to different tiles, and the isolate tile reports its exact component count in hover details.
+
+On the retained 10k synthetic replay, the production UI default changed from 576 to 812 nodes. Its displayed centrality diagnostic changed from ρ `-0.072` to `+0.066`, but top-four overlap remains `0/4`; this is a small improvement, not a retention pass. It still has 526 overview scaffold edges, all certified cut ties. Detail-page crossings changed 507 → 2, full scaffold crossings 23,804 → 92, and median nearest-node spacing changed 12.000 px → 15.004 px. An isolated 1468 × 952 viewport sweep produced 4,365 / 787 / 401 / 1 nodes across the four levels; the first two linked levels reported ρ `-0.016` and `-0.024`, while the coarser levels were `n/a` (no signal) and `n/a` (too few nodes). UI and isolated viewport counts differ because the native UI canvas is smaller and viewport-clipped.
+
+The linked-component tile replay generated comparison images: [before](artifacts/RETAINED-10K-COMPONENT-TILES-BEFORE-20261218.png) and [after](artifacts/RETAINED-10K-COMPONENT-TILES-AFTER-20261218.png). Both are unlabeled synthetic topology previews used to inspect component separation; they are not a native desktop screenshot. SHA-256: before `46e439edc7e443e203ea8e0194b74be47128b8b8c35e3ff68a0de522ebcd9078`, after `85c66dcaeddaf876ac5a6b88eca355c42c90f351d6e702d04403872c7e0a1d9a`.
 
 The opt-in 100k entity / 1m link production worker stress also passed. It prepared two hierarchy levels (`[50000, 8]`), rendered the bounded quotient at 8 nodes / 19 edges while representing all 100,000 entities and proxies, and reported a cold quotient frame of 31.626 ms and warmed frame of 8.964 ms. The test took 287.92 s and peak RSS was 1,429,528 KiB; these are material deployment costs. The case is generated test data, not the Clinton corpus.
 
@@ -50,10 +58,10 @@ The retained 10k synthetic replay now measures the same standalone 1468 × 952 c
 
 | Level | Hierarchy vertices | Screen nodes | Screen ties | Rank audit |
 |---|---:|---:|---:|---|
-| 1/4 | 5,000 | 3,895 | 238 | ρ `-0.067`, top four `0/4` |
-| 2/4 | 2,215 | 543 | 62 | ρ `-0.109`, top four `0/4` |
-| 3/4 | 1,300 | 26 | 0 | `n/a · no varying betweenness` |
-| 4/4 | 900 | 14 | 0 | `n/a · no varying betweenness` |
+| 1/4 | 5,000 | 4,365 | 238 | ρ `-0.016`, top four `0/4` |
+| 2/4 | 2,215 | 787 | 62 | ρ `-0.024`, top four `0/4` |
+| 3/4 | 1,300 | 401 | 0 | `n/a · no varying betweenness` |
+| 4/4 | 900 | 1 | 0 | `n/a · fewer than 4 groups` |
 
 The no-signal classification fixes a false-perfect result: previously, all-zero scores in an edgeless view could compare as ρ `1.000` and top-four `4/4`. The production default still chooses a tie-bearing level; this audit fix does not repair rank distortion on meaningful views.
 
@@ -70,16 +78,18 @@ cargo test --locked --offline \
 **Acceptance:**
 
 - **PASS:** incomplete edge pages are no longer used as if they define full connectivity; the full scaffold is built from hierarchy summaries and rendered with a clear directed-reachability limitation.
-- **PASS:** auto-LOD skips the 28-node, zero-tie tile-only candidate and opens at level 2/4 with 576 screen nodes and 63 visible external ties.
-- **PASS:** deterministic topology layout, quotient-volume component placement, and marker spacing run on the retained 576-node case; the 165-component partition and 821-node/two-component regressions pass.
+- **PASS:** auto-LOD skips the 28-node, zero-tie tile-only candidate and opens at level 2/4 with 812 screen nodes and 63 visible detail ties after component-boundary refinement.
+- **PASS:** deterministic topology layout and quotient-volume component placement preserve linked component boundaries; the retained default is 812 nodes, while isolates share a count tile.
+- **PASS:** current component summaries keep eligible linked weak components in separate tiles and collect visible isolates in one count tile. The 1,300-vertex regression yields 99 nodes (98 linked-component tiles plus one 1,104-isolate tile), with no cross-component edges and distinct node identities for all 98 linked components.
+- **PASS WITH LIMITS:** current retained 10k UI replay displays 812 nodes, centrality ρ `+0.066`, detail crossings 507 → 2, scaffold crossings 23,804 → 92, and median spacing 15.004 px. The previous 576-node figures above are the baseline before component-boundary tiles.
 - **PASS:** the generated Clinton-scale production-overview fixture retains four globally top-ranked visible proxy anchors as separate nodes with their source identities; the two-proxy same-cell regression passes.
 - **PASS:** generated Clinton-scale and retained 10k synthetic fixtures retain their highest non-zero sampled directed-betweenness hierarchy vertices as separate blue-ringed nodes. The 100k/1m community-hierarchy worker stress passes at 8 rendered nodes / 19 quotient edges with all entities represented.
-- **FAIL:** source-anchor visibility does not fix quotient betweenness. The 10k screen audit remains ρ `-0.072` and `0/4` top-four rank overlap after all four source leaders remain distinct.
+- **FAIL:** source-anchor visibility and component-boundary tiles do not yet preserve top brokerage order. The current 10k UI audit reports ρ `+0.066` and `0/4` top-four rank overlap after all four source leaders remain distinct.
 - **PASS WITH LIMITS:** 100k/1m stress logged 31.626 ms cold and 8.964 ms warm quotient frames, but took 287.92 s and peaked at 1,429,528 KiB RSS.
 - **PASS:** centrality audit now returns `n/a · no varying betweenness` for empty or all-zero views rather than reporting a misleading perfect rank match. The four-level retained 10k sweep records 0/4 top-rank overlap at both tie-bearing levels.
-- **FAIL:** rank preservation remains unproven for the actual corpus. In the retained 10k no-proxy case, the sampled screen centrality readout is ρ `-0.072` with `0/4` top-four overlap; preserving source proxy anchors does not itself repair quotient betweenness distortion.
-- **PASS:** crossing counts fell for the 63 detail ties (506 → 1) and the full overview scaffold (24,717 → 73); the overview SVG was rasterized and visually inspected. Median nearest-node spacing is 14.411 px.
-- **FAIL:** 576 nodes still need stronger visual hierarchy and analyst interaction for quick interpretation. The retained graph has 165 small components, so many island motifs remain compact. All 526 overview ties are cut separators in this case, so graph theory correctly prevents further edge removal; meaningful component summaries and focused drill-down remain the next improvement. Graph UI QA remains active and launch readability is not accepted yet.
+- **FAIL:** rank preservation remains poor on synthetic linked views: the current 10k default reports ρ `+0.066` and `0/4` top-four overlap. The real Clinton corpus remains unverified.
+- **PASS WITH LIMITS:** crossings fell for the 63 detail ties (507 → 2) and the full overview scaffold (23,804 → 92); the updated standalone SVG was rasterized and visually inspected. Median nearest-node spacing is 15.004 px.
+- **FAIL:** 812 nodes still need stronger analyst hierarchy; the isolate count tile and linked-component tiles retain graph boundaries but the overall map remains dense. All 526 overview ties are cut separators in this case, so graph theory correctly prevents further edge removal. Graph UI QA remains active and launch readability is not accepted yet.
 - **BLOCKED:** no native GPU/pointer review in this replay; no fresh Clinton corpus run.
 
 This result demonstrates why a connectivity scaffold alone is insufficient. Follow-up should use a graph-theoretic overview selection (for example, meaningful separator / community boundaries and a sparse route-preserving or strength-ranked edge summary) and progressive drill-down, while retaining exact detail access and labeling any reachability guarantees narrowly.
@@ -92,7 +102,7 @@ Command, exit code 0:
 cargo fmt --all
 git diff --check
 ARCH_NOTEBOOK_TOPOLOGY_LAYOUT_CASE=/home/sysadmin/.cache/arch-notebook-dense-10k.case.json \
-ARCH_NOTEBOOK_TOPOLOGY_LAYOUT_ARTIFACT_DIR=/tmp/arch-notebook-topology-layout \
+ARCH_NOTEBOOK_TOPOLOGY_LAYOUT_ARTIFACT_DIR=/tmp/arch-notebook-topology-layout-isolate-tile \
 CARGO_TARGET_DIR=/tmp/arch-notebook-target \
 cargo test --locked --offline \
   tests::dense_screen_layout_replays_retained_10k_case_and_measures_crossings \
@@ -113,11 +123,11 @@ The 100k-entity / 1m-link quotient canvas stress test passed after component til
 
 Unlabeled SVG/PNG layout previews were generated in `/tmp/arch-notebook-topology-layout/`. After SVG rasterization, PNG SHA-256 values were:
 
-- Before: `1e406748e287c0503f08d91e4580e2ed578412f37f732172160064559421cb06`
-- After: `b31c5427bff3e206bc6c71e0a0b71233d2a571252a528835ba6bc65748aad0ed`
+- Before: `46e439edc7e443e203ea8e0194b74be47128b8b8c35e3ff68a0de522ebcd9078`
+- After: `85c66dcaeddaf876ac5a6b88eca355c42c90f351d6e702d04403872c7e0a1d9a`
 
 ## Handoff
 
 **Changed paths for this follow-up:** `src/main.rs`, `docs/notebook-workflows.md`, and this evidence report.
-**Unresolved risk:** the force layout and quotient-volume packing reduce crossings, but 576 nodes still need higher-level island summaries and analyst interaction. Betweenness anchors retain source leaders visually, but they do not correct quotient rank distortion; the 10k fixture remains ρ `-0.072` and `0/4`. The 100k/1m worker run uses 1.43 GiB peak RSS and took 287.92 s. The real Clinton corpus has not been replayed.
-**Next action:** change merge selection or centrality semantics so brokerage rank is meaningfully retained in the rendered quotient, then benchmark CPU/RSS and readability at 100k/1m and replay the actual Clinton corpus when available.
+**Unresolved risk:** linked-component boundaries are clearer and isolate marks are reduced to a count tile, but the retained map still has 812 nodes and top-four brokerage overlap remains 0/4 at ρ `+0.066`. The 100k/1m worker run uses 1.43 GiB peak RSS and took 287.92 s. The real Clinton corpus has not been replayed.
+**Next action:** improve analyst-level community summaries and meaningful-view centrality retention without merging unrelated components, then benchmark CPU/RSS and readability at 100k/1m and replay the actual Clinton corpus when available.
