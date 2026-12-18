@@ -1,0 +1,25 @@
+Task: evaluate whether retaining more sampled betweenness leaders improves compressed overview fidelity.
+Owner: Codex orchestrator / single-session experiment.
+Baseline/source commit: a3b336293c3dd0f97699ee2e637dc180e190f132.
+Temporary experiment override: DENSE_SCREEN_TOP_BETWEENNESS_ANCHOR_COUNT = 64 (not retained).
+Input: deterministic synthetic 100k-entity / 1m-link release stress; includes a separate later 10k-cycle phase.
+Command: CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1
+Build: Finished release profile in 4m56s. Test: exit 0, 1 passed / 0 failed / 0 ignored, 380 filtered out, 4.84s.
+
+Initial 100k-entity / 1m-link graph phase:
+DENSE_QUOTIENT_CENTRALITY CENTRALITY RANK · group vs best source node ρ -0.809 · top-four 0/4 · 110 groups
+DENSE_QUOTIENT_BACKBONE_100K entities=100000 links=1000000 communities=10000 screen_nodes=110 initially_dense=false page_edges=130 backbone_edges=130 backbone_painted=130 all_ties_painted=130
+
+Separate 10k-cycle phase:
+DENSE_QUOTIENT_SCREEN_FOLD_10K groups=10000 nodes=128 edges=128 folded_pairs=98720 visible_pairs=1280 folded_records=49354888 visible_records=650112 folded_cut_members=9872 visible_cut_members=128 portal_audit=Computed { compared_ordered_node_pairs: 16256, changed_hop_pairs: 0, max_absolute_hop_delta: 0 }
+DENSE_QUOTIENT_SCREEN_AUDIT SCREEN Q≈+0.970 · ΔQ +0.970 · 10000/10000 · PAIR EST.
+DENSE_QUOTIENT_REACHABILITY_AUDIT quotient reach +0/-0/30102 · PATHS SHORTER · hops ↓29864/↑0/30102 · max Δ9822
+DENSE_QUOTIENT_PORTAL_AUDIT PORTAL ROUTES · n/a · work budget
+DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms=5.487 dense_overview_ms=0.214 chart_prepare_ms=0.007 scene_setup_ms=0.214 canvas_render_ms=1.730 canvas_panel_ms=1.802 total_update_ms=4.188
+DENSE_QUOTIENT_100K entities=100000 links=1000000 communities=10000 visible_nodes=110 source_ties_on_page=240 selected_quotient_edges=174 rendered_line_segments=322 center_matched_edge_segments=174 max_prepare_frame_ms=5.487 prepare_dense_overview_ms=0.214 max_warmed_frame_ms=1.717 warmed_dense_overview_ms=0.055
+DENSE_QUOTIENT_PHASES cold_chart_prepare_ms=0.007 cold_scene_setup_ms=0.214 cold_canvas_pre_scene_ms=0.024 cold_relationship_paint_ms=0.001 cold_entity_paint_ms=0.000 cold_canvas_render_ms=1.730 cold_canvas_panel_ms=1.802 cold_total_update_ms=4.188 warm_chart_prepare_ms=0.001 warm_scene_setup_ms=0.055 warm_canvas_pre_scene_ms=0.005 warm_relationship_paint_ms=0.001 warm_entity_paint_ms=0.038 warm_canvas_render_ms=0.134 warm_canvas_panel_ms=0.165 warm_total_update_ms=0.470
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 380 filtered out; finished in 4.84s
+Exit code: 0
+
+Decision: REJECT 64 as a standalone policy. On the initial graph phase, the overview grew from 50 to 110 nodes versus the same-source 4-anchor baseline; Spearman rho changed from -0.492 to -0.809 and top-four retention stayed 0/4. In the separate cycle phase, shortened-path fraction rose from 2,804/2,862 (97.97%) to 29,864/30,102 (99.21%); denominators differ because the compressed node counts differ. The portal-route audit became n/a under the work budget (baseline: computed for 90 ordered screen-node pairs). The production anchor count was restored to 4. Execution passed; topology-fidelity acceptance failed.
