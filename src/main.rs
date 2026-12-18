@@ -84748,19 +84748,21 @@ mod tests {
         let mut case = super::demo_case();
         let entities = vec![
             layout_entity("Start", "PERSON", false),
+            layout_entity("Middle", "PERSON", false),
             layout_entity("Goal", "ORGANIZATION", false),
         ];
         let start = entities[0].id;
-        let goal = entities[1].id;
+        let middle = entities[1].id;
+        let goal = entities[2].id;
         let missing = Uuid::new_v4();
         case.entities = entities;
-        let link = |from, to| super::Link {
+        let link = |from, to, confidence| super::Link {
             from,
             to,
             connection_id: Uuid::new_v4().to_string(),
             label: "CONTACTS".into(),
             date: String::new(),
-            confidence: 2,
+            confidence,
             directed: true,
             notes: String::new(),
             source_notes: String::new(),
@@ -84768,17 +84770,31 @@ mod tests {
             ingest_source: None,
             attributes: Vec::new(),
         };
-        case.links = vec![link(start, missing), link(missing, goal)];
+        case.links = vec![link(start, missing, 2), link(missing, goal, 2)];
 
         assert!(
             super::shortest_path(&case, start, goal, false, super::PathTimeFlow::Any, None,)
                 .is_none()
         );
 
-        case.links.push(link(start, goal));
+        case.links
+            .extend([link(start, middle, 3), link(middle, goal, 3)]);
         assert_eq!(
             super::shortest_path(&case, start, goal, false, super::PathTimeFlow::Any, None,),
-            Some((vec![start, goal], vec![2])),
+            Some((vec![start, middle, goal], vec![2, 3])),
+        );
+
+        // Confidence is an evidence display level, not a path cost: the
+        // low-confidence one-hop edge wins over the two high-confidence hops.
+        case.links.push(link(start, goal, 1));
+        let low_confidence_direct =
+            super::shortest_path(&case, start, goal, false, super::PathTimeFlow::Any, None);
+        assert_eq!(low_confidence_direct, Some((vec![start, goal], vec![4])));
+        case.links[4].confidence = 3;
+        assert_eq!(
+            super::shortest_path(&case, start, goal, false, super::PathTimeFlow::Any, None,),
+            low_confidence_direct,
+            "changing confidence does not change unit-hop shortest path cost"
         );
     }
 
