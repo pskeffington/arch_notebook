@@ -5,11 +5,11 @@
 - **Task / owner:** verify graph-theory diagnostics on the rendered 100k-entity / 1m-link quotient and require the large-case audit to remain available / Codex.
 - **Baseline:** `18a63cb718c819e5f53c2deba822c248a75ce345` on `codex/screen-centrality-rank-retention-20261217`.
 - **Scope:** run the optimized production viewport stress, verify the screen Q, reachability, and hop-distortion readout is computed, and retain its performance and result evidence.
-- **Changed paths:** `src/main.rs`, `README.md`, this report, and the raw release log.
+- **Changed paths:** `src/main.rs`, `README.md`, this report, the raw release log, and focused screen-compression regression log.
 
 ## Results
 
-The 100k-entity / 1m-link generated case produced 10,000 hierarchy communities and 47 nodes in the complete screen quotient (46 canvas nodes visible in the test viewport). All 47 selected quotient edges were painted. The bounded reachability audit completed rather than returning a work-budget “n/a”:
+The 100k-entity / 1m-link generated case produced 10,000 hierarchy communities and 47 nodes in the complete screen quotient (46 canvas nodes visible in the test viewport). All 47 selected quotient edges were painted. The optimized large-case acceptance now requires the bounded reachability audit to complete with **zero** changed ordered-pair reachability, rather than returning a work-budget “n/a” or hiding false reachability changes:
 
 ```text
 SCREEN Q≈+0.969 · ΔQ +0.969 · 10000/10000 · PAIR EST. · quotient reach +0/-0/2162 · hops ↓2115/↑0/2162 · max Δ9685
@@ -24,10 +24,12 @@ The optimized viewport stress passed its 16.7 ms frame limits: maximum preparati
 | Check | Result |
 |---|---|
 | `cargo fmt --all -- --check` | **PASS** |
-| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` | **PASS**, 1 passed / 0 failed. The production test asserts the large viewport readout includes computed quotient reachability and hop distortion, as well as scoped Q and the pair-estimate marker. |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` | **PASS**, 1 passed / 0 failed. The production test asserts zero reachability overstatement / understatement, computed hop diagnostics, scoped Q, and the pair-estimate marker. |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline screen_ -- --nocapture --test-threads=1` | **PASS**, 43 passed / 0 failed / 1 ignored; includes directed-compression graph oracles, reachability-vs-Floyd checks, and centrality / geodesic regressions. |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_screen_compression_conserves_aggregate_counts_across_edge_pages -- --exact --nocapture --test-threads=1` | **PASS**, 1 passed / 0 failed; screen totals remain conserved across edge pages. |
 | `git diff --check` | **PASS** |
 
-Raw release log SHA-256: `23eaa84088c784f6fd79a65266d52f37e6d2523656887c0b0aedd64362fbac50` ([log](large-quotient-audit-100k-1m-release-20261218.log)).
+Raw large-case log SHA-256: `3c639da13599982892d46b903af29c431e0a2d6e27b94ff132e8c5d6d6126ba1` ([log](large-quotient-audit-100k-1m-release-20261218.log)). Focused screen regressions log SHA-256: `8c0be040c61b955f06b14b9306448896867fe3684413c02e49ee395b6f46cf2d` ([log](screen-compression-oracle-regressions-release-20261218.log)).
 
 ## Remaining verification
 

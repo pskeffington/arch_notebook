@@ -75178,9 +75178,9 @@ mod tests {
             screen_modularity_text.contains("ΔQ ")
                 && screen_modularity_text.contains("10000/10000")
                 && screen_modularity_text.contains("PAIR EST.")
-                && screen_modularity_text.contains("quotient reach +")
+                && screen_modularity_text.contains("quotient reach +0/-0/")
                 && screen_modularity_text.contains("hops ↓"),
-            "screen modularity, reachability, and hop distortion are available in the 100k / 1m viewport: {screen_modularity_text}"
+            "screen modularity and path audits are available, with reachability preserved in the 100k / 1m fixture: {screen_modularity_text}"
         );
         eprintln!("DENSE_QUOTIENT_SCREEN_AUDIT {screen_modularity_text}");
         eprintln!(
