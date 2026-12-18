@@ -1,0 +1,11 @@
+   Compiling arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
+    Finished `release` profile [optimized] target(s) in 4m 00s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::large_topology_overview_summarizes_small_components_without_cross_ties ... SMALL_COMPONENT_SUMMARY vertices=1300 disconnected_components=1202 internal_ties=98 screen_nodes=270 external_edges=0
+NATIVE_VIEWPORT_COMPONENT_TILES nodes=270 badges=270 overlaps=false
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 361 filtered out; finished in 0.03s
+

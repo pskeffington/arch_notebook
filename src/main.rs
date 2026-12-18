@@ -45225,7 +45225,7 @@ fn dense_screen_partition_modularity_scores(
 
 fn dense_screen_modularity_suffix(overview: &DenseCommunityGraphOverview) -> String {
     let reachability = match overview.screen_reachability_audit {
-        ScreenReachabilityAudit::NotComputed => "quotient reachability audit n/a".to_owned(),
+        ScreenReachabilityAudit::NotComputed => "quotient reach n/a".to_owned(),
         ScreenReachabilityAudit::Computed {
             compared_ordered_node_pairs,
             overstated_pairs,
@@ -45235,16 +45235,16 @@ fn dense_screen_modularity_suffix(overview: &DenseCommunityGraphOverview) -> Str
             lengthened_geodesic_pairs,
             max_absolute_hop_delta,
         } => format!(
-            "quotient reachability +{overstated_pairs}/-{understated_pairs} of {compared_ordered_node_pairs}; geodesic shorter/longer {shortened_geodesic_pairs}/{lengthened_geodesic_pairs} of {compared_geodesic_pairs}, max Δ {max_absolute_hop_delta} hops"
+            "quotient reach +{overstated_pairs}/-{understated_pairs}/{compared_ordered_node_pairs} · hops ↓{shortened_geodesic_pairs}/↑{lengthened_geodesic_pairs}/{compared_geodesic_pairs} · max Δ{max_absolute_hop_delta}"
         ),
         ScreenReachabilityAudit::WorkBudgetExceeded => {
-            "quotient reachability n/a · work budget".to_owned()
+            "quotient reach n/a · work budget".to_owned()
         }
         ScreenReachabilityAudit::DirectionDataUnavailable => {
-            "quotient reachability n/a · direction data unavailable".to_owned()
+            "quotient reach n/a · direction unavailable".to_owned()
         }
         ScreenReachabilityAudit::IncompleteVisibleGraph => {
-            "quotient reachability n/a · visible edge page incomplete".to_owned()
+            "quotient reach n/a · edge page incomplete".to_owned()
         }
     };
     let (Some(screen_score), Some(uncompressed_score)) = (
@@ -64867,8 +64867,9 @@ mod tests {
             super::ScreenReachabilityAudit::Computed { .. }
         ));
         let audit_label = super::dense_screen_modularity_suffix(&overview);
-        assert!(audit_label.contains("quotient reachability"));
-        assert!(audit_label.contains("geodesic shorter/longer"));
+        assert!(audit_label.contains("quotient reach"));
+        assert!(audit_label.contains("hops ↓") && audit_label.contains("↑"));
+        assert!(audit_label.contains("hops ↓") && audit_label.contains("↑"));
     }
 
     #[test]

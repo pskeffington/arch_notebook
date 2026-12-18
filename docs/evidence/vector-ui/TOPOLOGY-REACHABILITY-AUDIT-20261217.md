@@ -29,11 +29,13 @@ The production 10,000-SCC / 100,000-arc headless chart also computed and display
 
 ## UI scope clarification — 2026-12-17
 
-Inspection found the painted audit label could be read as a claim about the currently drawn edge subset. The audit actually compares reachability and hop counts on the **full compressed screen quotient**, using complete aggregate ties; the canvas may separately paint a transitive reduction or a maximum spanning forest. The label now says “quotient reachability,” and the topology help explains that scope and its relationship to the drawn edge set. This is a wording correction; the graph calculation and compression policy are unchanged.
+Inspection found the painted audit label could be read as a claim about the currently drawn edge subset. The audit actually compares reachability and hop counts on the **full compressed screen quotient**, using complete aggregate ties; the canvas may separately paint a transitive reduction or a maximum spanning forest. The label now uses compact “quotient reach” and down/up hop counts; topology help explains the full-quotient scope and its relationship to the drawn edge set. This is a wording correction; the graph calculation and compression policy are unchanged.
 
 - **PASS** — the production overview test confirms the quotient-specific label and geodesic counts. [Release output](TOPOLOGY-QUOTIENT-AUDIT-LABEL-RELEASE-20261217.log), SHA-256 `795f70bbc16747b2b0e6d8ded6bcedc333a186e850bbd3f71474483e875d026a`.
 - **PASS** — the topology-help regression confirms the full-quotient versus drawn-subset explanation. [Release output](TOPOLOGY-HELP-SCOPE-RELEASE-20261217.log), SHA-256 `f8e7d7e32d04f0669b9a38304d39148d0164f4e1e34ab941c7f627947c204afe`.
 - **PASS** — latest release reachability regression log: 5 passed, 0 failed. SHA-256 `64a246e40a22b0c1ab023674f0959b9b50157d532f404f6840102f15eb119d0e`.
+- **PASS** — the final optimized release suite passes **336 tests, 0 failures, 26 ignored** (30.05 s). The component-tile regression covers 1,300 hierarchy vertices, 1,202 disconnected components, and a 270-mark viewport; it now verifies the condensed readout fits. [Full-suite log](TOPOLOGY-FULL-RELEASE-SUITE-20261217-PASS.log), SHA-256 `f38e6b3ff0b6a44348a0ae34e0318fd7167b03395287d1390f117cda8b7c5e3b`.
+- Two initial full-suite attempts exposed and fixed the text overflow and an obsolete assertion for the previous long label. Their raw logs are retained as [first failure](TOPOLOGY-FULL-RELEASE-SUITE-20261217-FIRST-FAIL.log), SHA-256 `1c58f5e673292efeaaad0f0bfd17ed870d8ea198cdcbae9ff60f3a5f281a3a85`, and [second failure](TOPOLOGY-FULL-RELEASE-SUITE-20261217-SECOND-FAIL.log), SHA-256 `e695fada78b960a5973de1683c8669f320eee386d8c57c409034c41bb8cee818`. The focused component-fit test also passes; its output is [here](TOPOLOGY-COMPONENT-TILE-LABEL-FIX-RELEASE-20261217.log), SHA-256 `b4f4ccc0eadfd42449a69158d762bfa50a4be61f1b8718cf69543084c637fcf9`.
 
 Raw logs and SHA-256:
 
