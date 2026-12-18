@@ -75177,9 +75177,12 @@ mod tests {
         assert!(
             screen_modularity_text.contains("ΔQ ")
                 && screen_modularity_text.contains("10000/10000")
-                && screen_modularity_text.contains("PAIR EST."),
-            "screen modularity is scoped to visible quotient vertices: {screen_modularity_text}"
+                && screen_modularity_text.contains("PAIR EST.")
+                && screen_modularity_text.contains("quotient reach +")
+                && screen_modularity_text.contains("hops ↓"),
+            "screen modularity, reachability, and hop distortion are available in the 100k / 1m viewport: {screen_modularity_text}"
         );
+        eprintln!("DENSE_QUOTIENT_SCREEN_AUDIT {screen_modularity_text}");
         eprintln!(
             "DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms={:.3} dense_overview_ms={:.3} chart_prepare_ms={:.3} scene_setup_ms={:.3} canvas_render_ms={:.3} canvas_panel_ms={:.3} total_update_ms={:.3}",
             max_prepare_frame_ns as f64 / 1_000_000.0,
