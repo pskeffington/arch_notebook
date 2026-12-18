@@ -147,3 +147,15 @@ The failed variants demonstrate that preserving broker vertices alone does not p
 - **Performance:** headless synthetic overview preparation 5.954ms maximum; warmed frame maximum 0.594ms. These are not native desktop or real-corpus timings.
 
 **Acceptance:** **PASS** for reproducing the distinct direct-quotient and portal-geodesic behaviors at scale. **FAIL** for graph-view geodesic fidelity; future merge scoring needs to use path distortion itself, not assume exact route-query support makes the displayed quotient faithful.
+
+## Edge-betweenness merge-priority experiment — 2026-12-18
+
+- **Source baseline:** `9348cbf64cb0fac59bc21cd6a614e32611b48305`, branch `codex/screen-centrality-rank-retention-20261217`.
+- **Hypothesis:** Contracting candidate edges with lower sampled directed edge betweenness first would avoid shortening many source geodesics.
+- **Implementation tested:** Deterministic Brandes edge-betweenness estimates, capped at 80,000,000 estimated work units, used first as a merge-priority key and then as a tie-break after modularity. Existing positive-modularity, conductance, SCC, and cut checks remained in force.
+- **Unit evidence:** Exact normalized scores passed for a three-vertex directed chain (1/3 per edge) and a directed diamond (1/8 per edge); both candidate-order tests passed.
+- **Scale command:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` — **PASS** for both ordering variants, 1 test each.
+
+Both variants produced the same scale result: 46 visible nodes; centrality ρ +0.135 and top-four 2/4; 5,928/6,006 comparable ordinary-quotient paths shortened, maximum delta 9,837; portal distances changed 0/6,006. The forced 10,000-group fold retained 48 nodes and 48 edges (99,520 folded pairs), compared with the baseline fold's 2 nodes and 1 edge (99,980 folded pairs). The quotient modularity label rose to approximately +0.976, but that did not improve rank retention or path distortion. Because the compressed partitions differ, the two hop-pair denominators are not directly interchangeable.
+
+**Acceptance:** **FAIL** for this geodesic priority: it did not improve centrality, it still shortened nearly all comparable paths, and the forced fold was substantially less compact. The experimental edge score and merge-order changes were removed. The baseline production merge policy and its full-suite pass remain unchanged. This leaves a concrete gap: improving fidelity requires a merge objective that estimates the resulting partition’s path distortion, not merely the betweenness of the source edge being contracted.
