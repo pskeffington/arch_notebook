@@ -1,0 +1,15 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
+
+running 1 test
+test tests::production_quotient_overview_condenses_one_way_sccs_and_discloses_mixed_groups ... PRODUCTION_DAG_OVERVIEW vertices=10000 arcs=100000 sccs=10000 screen_nodes=4 maximum_sccs_per_node=5000 aggregate_edges=3 folded_pairs=99835 visible_pairs=165 folded_records=99835 visible_records=165 elapsed_ms=987.323
+PRODUCTION_DAG_OVERVIEW_STRICT vertices=10000 arcs=100000 screen_nodes=10000 represented_vertices=10000 node_scale=0.607..0.831 minimum_node_clearance_px=3.075 maximum_sccs_per_node=1 detail_edges=240 aggregate_edges_complete=false reachability_backbone_edges=9999 source_edges=100000 elapsed_ms=2098.155
+PRODUCTION_DAG_CANVAS vertices=10000 arcs=100000 screen_nodes=4 distinct_node_centers=4 max_frame_ms=41.758 max_dense_overview_phase_ms=1.717
+PRODUCTION_DAG_EDGE_PAGING vertices=10000 source_ties=100000 page_size=240 page_two_frame_ms=21.528 last_page_ties=160 last_page_frame_ms=18.889
+PRODUCTION_DAG_CANVAS_STRICT vertices=10000 arcs=100000 screen_nodes=10000 detail_edges=240 backbone_edges=9999 frames=1636 first_complete_frame_ms=26.737 max_warmed_frame_ms=14.916 max_transition_frame_ms=26.737
+PRODUCTION_DAG_CANVAS_STRICT_ZOOMED vertices=10000 zoom=1.8 visible_nodes=2180 total_nodes=10000 frames=237 first_complete_frame_ms=4.687 max_warmed_frame_ms=8.138 max_transition_frame_ms=8.138
+PRODUCTION_DAG_SCREEN_MODULARITY bounded="SCREEN Q +0.507 · ΔQ +0.507 · 10000/10000 · reachability audit not computed · work budget" strict="SCREEN Q -0.000 · ΔQ +0.000 · 10000/10000 · reachability audit not computed · visible edge page incomplete" zoomed="SCREEN Q -0.000 · ΔQ +0.000 · 2180/10000 · reachability audit not computed · visible edge page incomplete"
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 361 filtered out; finished in 33.92s
+

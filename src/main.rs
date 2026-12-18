@@ -34126,6 +34126,27 @@ impl eframe::App for App {
                                     if preserve_sccs_changed {
                                         self.community_graph_edge_offset = 0;
                                     }
+                                    let compression_mode = if self.preserve_topology_sccs {
+                                        "CROSS-SCC MERGES OFF"
+                                    } else {
+                                        "BOUNDED · SCC MIXING POSSIBLE"
+                                    };
+                                    let compression_mode_color = if self.preserve_topology_sccs {
+                                        egui::Color32::from_rgb(124, 205, 170)
+                                    } else {
+                                        egui::Color32::from_rgb(244, 187, 105)
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(compression_mode)
+                                            .small()
+                                            .strong()
+                                            .color(compression_mode_color),
+                                    )
+                                    .on_hover_text(if self.preserve_topology_sccs {
+                                        "Screen groups do not combine distinct directed strongly connected components. The SCC condensation backbone preserves reachability only when the complete bounded graph and reduction conditions are satisfied."
+                                    } else {
+                                        "The readable overview may combine directed strongly connected components. Inspect the node's SCC count and reachability audit, or enable Preserve SCCs for stricter grouping."
+                                    });
                                     let edge_count = self.chart_topology_focus.as_ref().map_or(
                                         analysis.interactions.len(),
                                         |_| {
@@ -66077,6 +66098,12 @@ mod tests {
                 .iter()
                 .any(|text| text.starts_with("TOPOLOGY GRAPH ·"))
         );
+        assert!(
+            first_complete_texts
+                .iter()
+                .any(|text| text == "BOUNDED · SCC MIXING POSSIBLE"),
+            "the default policy discloses that bounded compression may mix SCCs"
+        );
         let bounded_screen_modularity = first_complete_texts
             .iter()
             .find(|text| text.starts_with("SCREEN Q"))
@@ -66294,6 +66321,12 @@ mod tests {
                 .iter()
                 .any(|text| text.contains("Preserve SCCs")),
             "strict mode remains disclosed in the topology controls"
+        );
+        assert!(
+            strict_texts
+                .iter()
+                .any(|text| text == "CROSS-SCC MERGES OFF"),
+            "strict mode exposes its SCC merge constraint at a glance"
         );
         let strict_screen_modularity = strict_texts
             .iter()
