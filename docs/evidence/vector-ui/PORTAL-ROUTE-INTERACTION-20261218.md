@@ -159,3 +159,13 @@ The failed variants demonstrate that preserving broker vertices alone does not p
 Both variants produced the same scale result: 46 visible nodes; centrality ρ +0.135 and top-four 2/4; 5,928/6,006 comparable ordinary-quotient paths shortened, maximum delta 9,837; portal distances changed 0/6,006. The forced 10,000-group fold retained 48 nodes and 48 edges (99,520 folded pairs), compared with the baseline fold's 2 nodes and 1 edge (99,980 folded pairs). The quotient modularity label rose to approximately +0.976, but that did not improve rank retention or path distortion. Because the compressed partitions differ, the two hop-pair denominators are not directly interchangeable.
 
 **Acceptance:** **FAIL** for this geodesic priority: it did not improve centrality, it still shortened nearly all comparable paths, and the forced fold was substantially less compact. The experimental edge score and merge-order changes were removed. The baseline production merge policy and its full-suite pass remain unchanged. This leaves a concrete gap: improving fidelity requires a merge objective that estimates the resulting partition’s path distortion, not merely the betweenness of the source edge being contracted.
+
+## Cumulative geodesic-risk budget experiment — 2026-12-18
+
+- **Source baseline:** `e88e7341be21c9a38add1a3e533136b08e90fa22`, branch `codex/screen-centrality-rank-retention-20261217`.
+- **Hypothesis:** Treating candidate edge-betweenness as a cumulative budget could stop high-distortion contractions after lower-risk merges have spent 10% of total sampled shortest-path mass.
+- **Checks:** Directed chain and diamond edge-betweenness unit tests passed; merge ordering placed lower estimated risk first. The work estimate was capped at 80,000,000 units.
+- **Scale command:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` — **FAIL**, exit 101.
+- **Observed before failure:** The 100k/1m synthetic fixture produced 525 visible groups, centrality ρ +0.574 and top-four 0/4, but only 2 displayed page edges. The follow-up 10k-cycle fold did not meet its required 10× node reduction (`compressed.nodes.len() < 1,000`), so the run stopped before reporting path distortion.
+
+**Acceptance:** **FAIL**. Better Spearman correlation alone did not compensate for 0/4 top-broker retention, a sparse displayed edge page, and insufficient condensation. The cumulative-budget code and its temporary pagination-test adjustment were removed; production remains at the baseline policy. No path-fidelity improvement was demonstrated.
