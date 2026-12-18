@@ -45022,6 +45022,18 @@ fn dense_community_graph_node_hover_text(node: &DenseCommunityGraphNode) -> Stri
     dense_community_graph_node_hover_text_with_proxy_anchor(node, None)
 }
 
+fn format_signed_modularity_micros(value: i32) -> String {
+    let value = i64::from(value);
+    let rounded_thousandths = if value < 0 {
+        (value - 500) / 1_000
+    } else {
+        (value + 500) / 1_000
+    };
+    let magnitude = rounded_thousandths.unsigned_abs();
+    let sign = if rounded_thousandths < 0 { '-' } else { '+' };
+    format!("{sign}{}.{:03}", magnitude / 1_000, magnitude % 1_000)
+}
+
 fn dense_topology_modularity_label(
     analysis: &CommunityAnalysis,
     hierarchy_level: usize,
@@ -45058,8 +45070,8 @@ fn dense_topology_modularity_label(
         },
         |score| {
             format!(
-                "HIERARCHY MODULARITY · Q {:+.3} · {scope} distinct arcs",
-                f64::from(score) / 1_000_000.0,
+                "HIERARCHY MODULARITY · Q {} · {scope} distinct arcs",
+                format_signed_modularity_micros(score),
             )
         },
     )
@@ -45261,14 +45273,14 @@ fn dense_screen_modularity_suffix(overview: &DenseCommunityGraphOverview) -> Str
         .then_some(" · PAIR EST.")
         .unwrap_or_default();
     format!(
-        "SCREEN Q{}{:+.3} · ΔQ {:+.3} · {}/{}{} · {reachability}",
+        "SCREEN Q{}{} · ΔQ {} · {}/{}{} · {reachability}",
         if fallback_suffix.is_empty() {
             " "
         } else {
             "≈"
         },
-        screen_score as f64 / 1_000_000.0,
-        delta as f64 / 1_000_000.0,
+        format_signed_modularity_micros(screen_score),
+        format_signed_modularity_micros(delta),
         overview.screen_modularity_visible_vertex_count,
         overview.screen_modularity_total_vertex_count,
         fallback_suffix,
@@ -79231,6 +79243,15 @@ mod tests {
         assert!(label.contains("Q -0.500") && label.contains("focused graph"));
         let source_label = super::dense_topology_modularity_label(&analysis, 0, None, false);
         assert!(source_label.contains("Q -0.250") && source_label.contains("source graph"));
+    }
+
+    #[test]
+    fn modularity_readout_rounding_never_emits_negative_zero() {
+        assert_eq!(super::format_signed_modularity_micros(-1), "+0.000");
+        assert_eq!(super::format_signed_modularity_micros(-499), "+0.000");
+        assert_eq!(super::format_signed_modularity_micros(-500), "-0.001");
+        assert_eq!(super::format_signed_modularity_micros(-250_000), "-0.250");
+        assert_eq!(super::format_signed_modularity_micros(250_000), "+0.250");
     }
 
     #[test]
