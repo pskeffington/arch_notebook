@@ -35154,6 +35154,12 @@ impl eframe::App for App {
                         } else {
                             None
                         };
+                        let active_portal_route_hierarchy_vertices = if topology_quotient_mode {
+                            self.topology_portal_route_selection
+                                .route_hierarchy_vertices()
+                        } else {
+                            None
+                        };
                         if topology_quotient_mode {
                             let pointer = response.hover_pos();
                             let mut nearest_hover: Option<(f32, String)> = None;
@@ -35222,25 +35228,66 @@ impl eframe::App for App {
                                         );
                                     }
                                 }
-                                for pair in route_nodes.windows(2) {
-                                    let (Some(from_node), Some(to_node)) = (
-                                        community_graph_overview.nodes.get(pair[0]),
-                                        community_graph_overview.nodes.get(pair[1]),
-                                    ) else {
-                                        continue;
-                                    };
-                                    let route_color = egui::Color32::from_rgb(255, 211, 105);
-                                    p.line_segment(
-                                        [from_node.center, to_node.center],
-                                        egui::Stroke::new(2.5_f32, route_color),
-                                    );
-                                    paint_dense_community_arrow(
-                                        &p,
-                                        from_node.center,
-                                        to_node.center,
-                                        route_color,
-                                        2.5_f32,
-                                    );
+                                let route_color = egui::Color32::from_rgb(255, 211, 105);
+                                let route_trace = community_graph_overview
+                                    .screen_portal_graph
+                                    .as_ref()
+                                    .zip(active_portal_route_hierarchy_vertices)
+                                    .and_then(|(graph, vertices)| {
+                                        dense_screen_portal_route_trace(
+                                            graph,
+                                            vertices,
+                                            &community_graph_overview,
+                                        )
+                                    });
+                                if let Some(sections) = route_trace {
+                                    for (_, points) in &sections {
+                                        for pair in points.windows(2) {
+                                            p.line_segment(
+                                                [pair[0], pair[1]],
+                                                egui::Stroke::new(2.5_f32, route_color),
+                                            );
+                                        }
+                                    }
+                                    for pair in sections.windows(2) {
+                                        let (Some(from), Some(to)) = (
+                                            pair[0].1.last().copied(),
+                                            pair[1].1.first().copied(),
+                                        ) else {
+                                            continue;
+                                        };
+                                        p.line_segment(
+                                            [from, to],
+                                            egui::Stroke::new(2.5_f32, route_color),
+                                        );
+                                        paint_dense_community_arrow(
+                                            &p,
+                                            from,
+                                            to,
+                                            route_color,
+                                            2.5_f32,
+                                        );
+                                    }
+                                } else {
+                                    for pair in route_nodes.windows(2) {
+                                        let (Some(from_node), Some(to_node)) = (
+                                            community_graph_overview.nodes.get(pair[0]),
+                                            community_graph_overview.nodes.get(pair[1]),
+                                        ) else {
+                                            continue;
+                                        };
+                                        p.line_segment(
+                                            [from_node.center, to_node.center],
+                                            egui::Stroke::new(2.5_f32, route_color),
+                                        );
+                                        paint_dense_community_arrow(
+                                            &p,
+                                            from_node.center,
+                                            to_node.center,
+                                            route_color,
+                                            2.5_f32,
+                                        );
+                                    }
                                 }
                             }
                             if let Some((_, tooltip)) = nearest_hover {
@@ -43613,6 +43660,7 @@ struct DenseScreenPortalGraph {
     display_node_to_structural_node: Vec<Option<usize>>,
     structural_node_to_display_node: Vec<usize>,
     portal_vertices: Vec<usize>,
+    portal_by_vertex: Vec<Option<usize>>,
     portals_by_node: Vec<Vec<usize>>,
     portal_outgoing: Vec<Vec<(usize, usize)>>,
     hierarchy_outgoing: Vec<Vec<usize>>,
@@ -43844,6 +43892,7 @@ fn dense_screen_portal_route_internal_hop_badge(hop_count: usize) -> Option<Stri
 struct DensePortalRouteSelection {
     source_communities: Option<Vec<usize>>,
     path_communities: Option<Vec<Vec<usize>>>,
+    path_hierarchy_vertices: Option<Vec<usize>>,
     internal_hops_by_group: Option<Vec<usize>>,
     hop_count: Option<usize>,
     status: Option<String>,
@@ -43905,6 +43954,10 @@ impl DensePortalRouteSelection {
             .collect()
     }
 
+    fn route_hierarchy_vertices(&self) -> Option<&[usize]> {
+        self.path_hierarchy_vertices.as_deref()
+    }
+
     fn select_node(&mut self, target_node: usize, overview: &DenseCommunityGraphOverview) {
         let Some(target) = overview.nodes.get(target_node) else {
             return;
@@ -43919,6 +43972,7 @@ impl DensePortalRouteSelection {
         if self.source_communities.is_none() || self.path_communities.is_some() {
             self.source_communities = Some(target.communities.clone());
             self.path_communities = None;
+            self.path_hierarchy_vertices = None;
             self.internal_hops_by_group = None;
             self.hop_count = None;
             self.status =
@@ -43929,6 +43983,7 @@ impl DensePortalRouteSelection {
         let Some(source_node) = self.source_node_index(overview) else {
             self.source_communities = Some(target.communities.clone());
             self.path_communities = None;
+            self.path_hierarchy_vertices = None;
             self.internal_hops_by_group = None;
             self.hop_count = None;
             self.status = Some("GROUP VIEW CHANGED · ROUTE SOURCE RESET".to_owned());
@@ -43936,6 +43991,7 @@ impl DensePortalRouteSelection {
         };
         let Some(portal_graph) = overview.screen_portal_graph.as_ref() else {
             self.path_communities = None;
+            self.path_hierarchy_vertices = None;
             self.internal_hops_by_group = None;
             self.hop_count = None;
             self.status = Some("DIRECTED ROUTE SUMMARY UNAVAILABLE AT THIS VIEW".to_owned());
@@ -43953,6 +44009,7 @@ impl DensePortalRouteSelection {
         };
         let Some(path) = path else {
             self.path_communities = None;
+            self.path_hierarchy_vertices = None;
             self.internal_hops_by_group = None;
             self.hop_count = None;
             self.status = Some("NO DIRECTED ROUTE · SHIFT-CLICK ANOTHER TARGET".to_owned());
@@ -43976,10 +44033,74 @@ impl DensePortalRouteSelection {
             return;
         };
         self.hop_count = Some(path.hop_count);
+        self.path_hierarchy_vertices = Some(path.hierarchy_vertices);
         self.internal_hops_by_group = Some(path.internal_hops_by_screen_node);
         self.path_communities = Some(path_communities);
         self.status = None;
     }
+}
+
+/// Build a small, portal-anchored trace for the selected exact route. Each
+/// compressed group gets an interior curve between the actual entry and exit
+/// portals; inter-group hops connect those portal points instead of jumping
+/// from one group center to another.
+fn dense_screen_portal_route_trace(
+    graph: &DenseScreenPortalGraph,
+    hierarchy_vertices: &[usize],
+    overview: &DenseCommunityGraphOverview,
+) -> Option<Vec<(usize, Vec<egui::Pos2>)>> {
+    if hierarchy_vertices.is_empty() {
+        return None;
+    }
+    let structural_nodes: Vec<_> = hierarchy_vertices
+        .iter()
+        .map(|&vertex| {
+            graph
+                .hierarchy_vertex_to_node
+                .get(vertex)
+                .copied()
+                .flatten()
+        })
+        .collect::<Option<_>>()?;
+    let mut sections = Vec::new();
+    let mut start = 0;
+    while start < hierarchy_vertices.len() {
+        let structural_node = structural_nodes[start];
+        let mut end = start + 1;
+        while end < hierarchy_vertices.len() && structural_nodes[end] == structural_node {
+            end += 1;
+        }
+        let display_node = *graph.structural_node_to_display_node.get(structural_node)?;
+        let node = overview.nodes.get(display_node)?;
+        let portals = graph.portals_by_node.get(structural_node)?;
+        let portal_anchor = |vertex: usize| -> Option<egui::Pos2> {
+            let portal = graph.portal_by_vertex.get(vertex).copied().flatten()?;
+            let order = portals.iter().position(|candidate| *candidate == portal)?;
+            let angle = std::f32::consts::TAU * order as f32 / portals.len().max(1) as f32
+                - std::f32::consts::FRAC_PI_2;
+            let radius = dense_community_graph_node_visual_radius(node) + 2.5;
+            Some(node.center + egui::vec2(angle.cos(), angle.sin()) * radius)
+        };
+        let first = portal_anchor(hierarchy_vertices[start])?;
+        let mut points = vec![first];
+        if end - start > 1 {
+            let last = portal_anchor(hierarchy_vertices[end - 1])?;
+            // Eight short segments read as an internal route trace while
+            // keeping rendering bounded regardless of hidden hop count.
+            const INTERNAL_ROUTE_SEGMENTS: usize = 8;
+            for segment in 1..=INTERNAL_ROUTE_SEGMENTS {
+                let t = segment as f32 / INTERNAL_ROUTE_SEGMENTS as f32;
+                let inverse = 1.0 - t;
+                let point = first.to_vec2() * (inverse * inverse)
+                    + node.center.to_vec2() * (2.0 * inverse * t)
+                    + last.to_vec2() * (t * t);
+                points.push(egui::pos2(point.x, point.y));
+            }
+        }
+        sections.push((display_node, points));
+        start = end;
+    }
+    Some(sections)
 }
 
 /// Compare existential reachability between screen groups in the exact
@@ -44514,6 +44635,7 @@ fn dense_screen_portal_hop_audit_and_graph_with_display_mapping(
                 display_node_to_structural_node: display_node_to_structural_node.to_vec(),
                 structural_node_to_display_node: structural_node_to_display_node.to_vec(),
                 portal_vertices,
+                portal_by_vertex: vec![None; vertex_count],
                 portals_by_node: vec![Vec::new(); screen_node_count],
                 portal_outgoing: Vec::new(),
                 hierarchy_outgoing,
@@ -44681,6 +44803,7 @@ fn dense_screen_portal_hop_audit_and_graph_with_display_mapping(
             display_node_to_structural_node: display_node_to_structural_node.to_vec(),
             structural_node_to_display_node: structural_node_to_display_node.to_vec(),
             portal_vertices,
+            portal_by_vertex,
             portals_by_node,
             portal_outgoing,
             hierarchy_outgoing,
@@ -67093,6 +67216,10 @@ mod tests {
         selection.select_node(2, &overview);
 
         assert_eq!(selection.hop_count, Some(3));
+        assert_eq!(
+            selection.route_hierarchy_vertices(),
+            Some([0, 1, 2, 3].as_slice())
+        );
         assert_eq!(selection.internal_hops_by_group, Some(vec![0, 1, 0]));
         assert_eq!(selection.route_node_indices(&overview), Some(vec![0, 1, 2]));
         assert!(selection.label(&overview).contains("3 hops"));
@@ -67129,6 +67256,73 @@ mod tests {
         );
         selection.clear();
         assert!(!selection.has_state());
+    }
+
+    #[test]
+    fn portal_route_trace_uses_group_boundary_ports_and_shows_hidden_transfer() {
+        let mapping = [Some(0), Some(1), Some(1), Some(2)];
+        let summaries = [
+            super::HierarchyInteractionSummary {
+                first_community: 0,
+                second_community: 1,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            },
+            super::HierarchyInteractionSummary {
+                first_community: 1,
+                second_community: 2,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            },
+            super::HierarchyInteractionSummary {
+                first_community: 2,
+                second_community: 3,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            },
+        ];
+        let (_, graph) = super::dense_screen_portal_hop_audit_and_graph(3, &mapping, &summaries);
+        let overview = super::DenseCommunityGraphOverview {
+            nodes: vec![
+                super::DenseCommunityGraphNode {
+                    center: egui::pos2(100.0, 100.0),
+                    ..Default::default()
+                },
+                super::DenseCommunityGraphNode {
+                    center: egui::pos2(300.0, 100.0),
+                    ..Default::default()
+                },
+                super::DenseCommunityGraphNode {
+                    center: egui::pos2(500.0, 100.0),
+                    ..Default::default()
+                },
+            ],
+            screen_portal_graph: graph,
+            ..Default::default()
+        };
+        let trace = super::dense_screen_portal_route_trace(
+            overview.screen_portal_graph.as_ref().unwrap(),
+            &[0, 1, 2, 3],
+            &overview,
+        )
+        .expect("the exact route can be projected to boundary portals");
+
+        assert_eq!(
+            trace.iter().map(|(node, _)| *node).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        assert_eq!(trace[0].1.len(), 1);
+        assert_eq!(trace[1].1.len(), 9);
+        assert_eq!(trace[2].1.len(), 1);
+        assert!(trace[0].1[0].distance(overview.nodes[0].center) > 5.0);
+        assert!(trace[2].1[0].distance(overview.nodes[2].center) > 5.0);
+        assert!(
+            trace[1].1[4].distance(overview.nodes[1].center) < 0.01,
+            "the compressed group's hidden transfer is visible through its center"
+        );
     }
 
     #[test]

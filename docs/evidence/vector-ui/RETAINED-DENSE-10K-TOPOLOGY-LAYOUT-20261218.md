@@ -308,3 +308,24 @@ Evidence:
 On the same source commit and deterministic release stress, a temporary increase from 4 to 64 sampled-betweenness anchors was rejected. In the initial 100k-entity / 1m-link graph phase, the display grew from 50 to 110 nodes, Spearman ρ fell from `-0.492` to `-0.809`, and top-four retention stayed `0/4`. In the later, separate 10k-cycle phase, 4 anchors produced 2,804/2,862 shortened paths (97.97%) and a computed portal audit; 64 anchors produced 29,864/30,102 shortened paths (99.21%) and `PORTAL ROUTES · n/a · work budget`. Path comparison denominators differ because the resulting screen partitions differ. The release test itself passed in both runs; the larger-anchor topology candidate failed fidelity acceptance. The production count remains 4. This rules out simply increasing the number of protected brokers as a standalone remedy. See [4-anchor baseline log](BETWEENNESS-ANCHOR-SENSITIVITY-4-BASELINE-100K-1M-20261218.log) and [64-anchor experiment log](BETWEENNESS-ANCHOR-SENSITIVITY-100K-1M-20261218.log).
 
 Evidence SHA-256: 4-anchor baseline `f11898e6b77b5292844f992f2b8794d4ef86a315ed8190c63207e8dc8a350c32`; 64-anchor candidate `f0e245792b5ab4e1d0bfe38cd6b0e0ee9a2604c0418d0e7a40cc512b3a33e1f3`.
+
+## Exact portal route rendering inside compressed groups
+
+**Task / owner:** continue large-import topology UI/UX break-and-fix work / Codex
+**Baseline:** `f1bd35e1006283667e77fff2799827073f073488` on `codex/screen-centrality-rank-retention-20261217`
+**Input:** deterministic route fixtures and the existing offline test suite; not the retained Clinton corpus.
+
+The route selector already computed an exact expanded hierarchy path, but the chart discarded that path and painted only center-to-center links between compressed screen nodes. The selection now retains the hierarchy vertex sequence. The renderer maps each route section's entry and exit portals to the display-node boundary and draws a bounded eight-segment interior curve through the compressed node. Consecutive group sections connect at their boundary anchors. The route summary and hidden-hop badge continue to report the original exact route counts. If route geometry cannot be mapped, rendering falls back to the existing center-to-center path.
+
+**Focused verification:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline portal_route -- --nocapture` → exit 0, 3 passed; `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline portal_transfer_summary -- --nocapture` → exit 0, 2 passed. The new `tests::portal_route_trace_uses_group_boundary_ports_and_shows_hidden_transfer` verifies boundary anchors, an internal trace through the compressed group's center, and a fixed 9-point trace (8 segments). Route selection coverage also checks that the exact hierarchy vertex sequence is retained.
+
+**Full verification:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- --test-threads=1` → exit 0, **355 passed / 0 failed / 27 ignored** in 317.88 s. `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline` → exit 0 with 17 dead-code warnings. `cargo fmt --all -- --check` → exit 0. `git diff --check` → exit 0. The two corpus-dependent Clinton tests remain ignored because the source corpus is absent; synthetic Clinton-scale tests passed as part of the suite.
+
+**Acceptance:**
+
+- **PASS:** selected exact route hierarchy vertices survive selection and render with bounded portal-anchored traces through compressed groups.
+- **PASS:** full offline suite, focused route checks, Rust formatting check, and whitespace check.
+- **NOT VERIFIED:** native desktop visual inspection, the retained Clinton corpus, and GPU presentation. The synthetic test proves generated trace geometry, not native screenshot readability.
+- **FAIL / OPEN:** overview path-distance fidelity and broker-rank retention remain as recorded above; selected-route rendering does not fix those quotient-wide distortions.
+
+**Changed paths:** `src/main.rs` and this evidence report. **Next action:** run native viewport inspection and replay the real corpus when the mounted source is available; continue testing connected proxy-rich graphs and quotient path/rank distortion.
