@@ -34720,9 +34720,16 @@ impl eframe::App for App {
                                         .hierarchy_levels
                                         .get(hierarchy_level)
                                         .map_or(analysis.groups.len(), Vec::len);
+                                    let hierarchy_summary_count = analysis
+                                        .hierarchy_interactions
+                                        .get(hierarchy_level)
+                                        .map_or(0, Vec::len);
                                     if self.chart_topology_focus.is_none()
                                         && self.topology_focus_render_data.is_none()
-                                        && hierarchy_vertex_count > 600
+                                        && dense_screen_centrality_audit_requires_worker(
+                                            hierarchy_vertex_count,
+                                            hierarchy_summary_count,
+                                        )
                                     {
                                         deferred_async_dense_community_graph_overview_with_scc_policy(
                                             &mut self.topology_graph_overview_cache,
@@ -34893,6 +34900,13 @@ impl eframe::App for App {
                                 p.text(
                                     rect.left_top() + egui::vec2(16.0, 110.0),
                                     egui::Align2::LEFT_TOP,
+                                    dense_screen_reachability_label(&community_graph_overview),
+                                    egui::FontId::proportional(8.0),
+                                    egui::Color32::from_rgb(154, 207, 220),
+                                );
+                                p.text(
+                                    rect.left_top() + egui::vec2(16.0, 126.0),
+                                    egui::Align2::LEFT_TOP,
                                     dense_screen_portal_hop_label(
                                         community_graph_overview.screen_portal_hop_audit,
                                     ),
@@ -34900,12 +34914,19 @@ impl eframe::App for App {
                                     egui::Color32::from_rgb(154, 207, 220),
                                 );
                                 p.text(
-                                    rect.left_top() + egui::vec2(16.0, 128.0),
+                                    rect.left_top() + egui::vec2(16.0, 142.0),
                                     egui::Align2::LEFT_TOP,
                                     self.topology_portal_route_selection
                                         .label(&community_graph_overview),
                                     egui::FontId::proportional(8.0),
                                     egui::Color32::from_rgb(245, 195, 94),
+                                );
+                                p.text(
+                                    rect.left_top() + egui::vec2(16.0, 158.0),
+                                    egui::Align2::LEFT_TOP,
+                                    dense_screen_centrality_rank_label(&community_graph_overview),
+                                    egui::FontId::proportional(8.0),
+                                    egui::Color32::from_rgb(177, 193, 205),
                                 );
                                 if community_graph_overview
                                     .nodes
@@ -34913,7 +34934,7 @@ impl eframe::App for App {
                                     .any(|node| node.is_disconnected_component_tile)
                                 {
                                     p.text(
-                                        rect.left_top() + egui::vec2(16.0, 144.0),
+                                        rect.left_top() + egui::vec2(16.0, 190.0),
                                         egui::Align2::LEFT_TOP,
                                         "TILE BADGE = weak components · hover = members and internal ties",
                                         egui::FontId::proportional(8.0),
@@ -34934,7 +34955,7 @@ impl eframe::App for App {
                                         "ties on this page"
                                     };
                                     p.text(
-                                        rect.left_top() + egui::vec2(16.0, 112.0),
+                                        rect.left_top() + egui::vec2(16.0, 174.0),
                                         egui::Align2::LEFT_TOP,
                                         if self.show_all_topology_edges {
                                             format!(
@@ -34977,7 +34998,7 @@ impl eframe::App for App {
                             }
                             if self.chart_topology_focus.is_some() {
                                 p.text(
-                                    rect.left_top() + egui::vec2(16.0, 160.0),
+                                    rect.left_top() + egui::vec2(16.0, 206.0),
                                     egui::Align2::LEFT_TOP,
                                     format!(
                                         "PARENT DETAIL · {} communities · {} boundary ties / {} endpoint pairs / {} records",
@@ -43093,6 +43114,9 @@ struct DenseCommunityGraphOverview {
     screen_modularity_total_vertex_count: usize,
     screen_modularity_uses_reciprocal_pair_fallback: bool,
     screen_reachability_audit: ScreenReachabilityAudit,
+    /// Directed betweenness rank comparison for screen nodes versus their
+    /// strongest source hierarchy-vertex descendants.
+    screen_centrality_rank_audit: ScreenCentralityRankAudit,
     /// Exact boundary-portal path summary audit for the compressed nodes.
     screen_portal_hop_audit: ScreenPortalHopAudit,
     /// Bounded route graph retained with the cached overview for path queries.
@@ -43115,6 +43139,20 @@ enum ScreenReachabilityAudit {
     WorkBudgetExceeded,
     DirectionDataUnavailable,
     IncompleteVisibleGraph,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ScreenCentralityRankAudit {
+    #[default]
+    NotComputed,
+    Computed {
+        screen_node_count: usize,
+        spearman_milli: i32,
+        top_four_retained: usize,
+    },
+    WorkBudgetExceeded,
+    DirectionDataUnavailable,
+    TooFewScreenNodes,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43592,6 +43630,215 @@ fn dense_screen_reachability_audit(
         lengthened_geodesic_pairs,
         max_absolute_hop_delta,
     }
+}
+
+/// Compare screen-quotient betweenness ranks with the strongest source
+/// hierarchy-vertex descendant of each screen node. This is a rank-retention
+/// diagnostic, not a claim that a merged group has single-vertex centrality.
+fn dense_screen_centrality_rank_audit(
+    screen_node_count: usize,
+    hierarchy_vertex_to_node: &[Option<usize>],
+    summaries: &[HierarchyInteractionSummary],
+) -> ScreenCentralityRankAudit {
+    const MAX_CENTRALITY_AUDIT_WORK: usize = 350_000_000;
+    if screen_node_count < 4 {
+        return ScreenCentralityRankAudit::TooFewScreenNodes;
+    }
+    if hierarchy_vertex_to_node
+        .iter()
+        .flatten()
+        .any(|node| *node >= screen_node_count)
+    {
+        return ScreenCentralityRankAudit::DirectionDataUnavailable;
+    }
+    let visible_vertex_count = hierarchy_vertex_to_node.iter().flatten().count();
+    let source_work =
+        dense_screen_centrality_source_work_bound(visible_vertex_count, summaries.len());
+    if source_work > MAX_CENTRALITY_AUDIT_WORK {
+        return ScreenCentralityRankAudit::WorkBudgetExceeded;
+    }
+
+    let mut hierarchy_to_local = vec![None; hierarchy_vertex_to_node.len()];
+    let mut next_local = 0;
+    for (hierarchy_vertex, node) in hierarchy_vertex_to_node.iter().enumerate() {
+        if node.is_none() {
+            continue;
+        }
+        hierarchy_to_local[hierarchy_vertex] = Some(next_local);
+        next_local += 1;
+    }
+
+    let mut hierarchy_outgoing = vec![Vec::new(); visible_vertex_count];
+    let mut screen_outgoing = vec![Vec::new(); screen_node_count];
+    for summary in summaries {
+        let (Some(Some(first_node)), Some(Some(second_node))) = (
+            hierarchy_vertex_to_node.get(summary.first_community),
+            hierarchy_vertex_to_node.get(summary.second_community),
+        ) else {
+            continue;
+        };
+        let (Some(first_local), Some(second_local)) = (
+            hierarchy_to_local
+                .get(summary.first_community)
+                .copied()
+                .flatten(),
+            hierarchy_to_local
+                .get(summary.second_community)
+                .copied()
+                .flatten(),
+        ) else {
+            return ScreenCentralityRankAudit::DirectionDataUnavailable;
+        };
+        let has_structural_tie =
+            summary.distinct_endpoint_pair_count > 0 || summary.relationship_record_count > 0;
+        let has_direction = summary.distinct_first_to_second_arc_count > 0
+            || summary.distinct_second_to_first_arc_count > 0
+            || summary.first_to_second_record_count > 0
+            || summary.second_to_first_record_count > 0
+            || summary.undirected_record_count > 0;
+        if has_structural_tie && !has_direction {
+            return ScreenCentralityRankAudit::DirectionDataUnavailable;
+        }
+        let first_to_second = summary.distinct_first_to_second_arc_count > 0
+            || summary.first_to_second_record_count > 0
+            || summary.undirected_record_count > 0;
+        let second_to_first = summary.distinct_second_to_first_arc_count > 0
+            || summary.second_to_first_record_count > 0
+            || summary.undirected_record_count > 0;
+        if first_to_second {
+            hierarchy_outgoing[first_local].push(second_local);
+            if first_node != second_node {
+                screen_outgoing[*first_node].push(*second_node);
+            }
+        }
+        if second_to_first {
+            hierarchy_outgoing[second_local].push(first_local);
+            if first_node != second_node {
+                screen_outgoing[*second_node].push(*first_node);
+            }
+        }
+    }
+    for neighbors in hierarchy_outgoing.iter_mut().chain(&mut screen_outgoing) {
+        neighbors.sort_unstable();
+        neighbors.dedup();
+    }
+    let screen_edge_count = screen_outgoing.iter().map(Vec::len).sum::<usize>();
+    let screen_sample_count = screen_node_count.min(BETWEENNESS_SOURCE_LIMIT);
+    let screen_work = screen_sample_count
+        .checked_mul(
+            screen_node_count
+                .saturating_mul(4)
+                .saturating_add(screen_edge_count.saturating_mul(2)),
+        )
+        .unwrap_or(usize::MAX);
+    if source_work
+        .saturating_add(screen_work)
+        .saturating_add(visible_vertex_count)
+        .saturating_add(screen_edge_count)
+        > MAX_CENTRALITY_AUDIT_WORK
+    {
+        return ScreenCentralityRankAudit::WorkBudgetExceeded;
+    }
+
+    let (source_scores, _) = approximate_betweenness_nano(&hierarchy_outgoing);
+    let (screen_scores, _) = approximate_betweenness_nano(&screen_outgoing);
+    let mut strongest_source_descendant = vec![0u32; screen_node_count];
+    for (hierarchy_vertex, node) in hierarchy_vertex_to_node.iter().enumerate() {
+        let Some(node) = node else {
+            continue;
+        };
+        let Some(local_vertex) = hierarchy_to_local[hierarchy_vertex] else {
+            return ScreenCentralityRankAudit::DirectionDataUnavailable;
+        };
+        strongest_source_descendant[*node] =
+            strongest_source_descendant[*node].max(source_scores[local_vertex]);
+    }
+    let source_ranks = dense_average_descending_ranks(&strongest_source_descendant);
+    let screen_ranks = dense_average_descending_ranks(&screen_scores);
+    let mean_rank = (source_ranks.len() as f64 + 1.0) / 2.0;
+    let covariance = source_ranks
+        .iter()
+        .zip(&screen_ranks)
+        .map(|(first, second)| (first - mean_rank) * (second - mean_rank))
+        .sum::<f64>();
+    let source_variance = source_ranks
+        .iter()
+        .map(|rank| (rank - mean_rank).powi(2))
+        .sum::<f64>();
+    let screen_variance = screen_ranks
+        .iter()
+        .map(|rank| (rank - mean_rank).powi(2))
+        .sum::<f64>();
+    let denominator = (source_variance * screen_variance).sqrt();
+    let spearman = if denominator == 0.0 {
+        if source_ranks == screen_ranks {
+            1.0
+        } else {
+            0.0
+        }
+    } else {
+        covariance / denominator
+    };
+    let top_four = |scores: &[u32]| {
+        let mut order: Vec<_> = (0..scores.len()).collect();
+        order.sort_unstable_by(|first, second| {
+            scores[*second]
+                .cmp(&scores[*first])
+                .then_with(|| first.cmp(second))
+        });
+        order.into_iter().take(4).collect::<HashSet<_>>()
+    };
+    let source_top_four = top_four(&strongest_source_descendant);
+    let screen_top_four = top_four(&screen_scores);
+    ScreenCentralityRankAudit::Computed {
+        screen_node_count,
+        spearman_milli: (spearman * 1_000.0).round() as i32,
+        top_four_retained: source_top_four.intersection(&screen_top_four).count(),
+    }
+}
+
+fn dense_screen_centrality_source_work_bound(vertex_count: usize, summary_count: usize) -> usize {
+    vertex_count
+        .min(BETWEENNESS_SOURCE_LIMIT)
+        .checked_mul(
+            vertex_count
+                .saturating_mul(4)
+                .saturating_add(summary_count.saturating_mul(4)),
+        )
+        .unwrap_or(usize::MAX)
+}
+
+fn dense_screen_centrality_audit_requires_worker(
+    hierarchy_vertex_count: usize,
+    summary_count: usize,
+) -> bool {
+    const SYNC_CENTRALITY_AUDIT_WORK_LIMIT: usize = 8_000_000;
+    hierarchy_vertex_count > 600
+        || dense_screen_centrality_source_work_bound(hierarchy_vertex_count, summary_count)
+            > SYNC_CENTRALITY_AUDIT_WORK_LIMIT
+}
+
+fn dense_average_descending_ranks(scores: &[u32]) -> Vec<f64> {
+    let mut order: Vec<_> = (0..scores.len()).collect();
+    order.sort_unstable_by(|first, second| {
+        scores[*second]
+            .cmp(&scores[*first])
+            .then_with(|| first.cmp(second))
+    });
+    let mut ranks = vec![0.0; scores.len()];
+    let mut start = 0;
+    while start < order.len() {
+        let mut end = start + 1;
+        while end < order.len() && scores[order[start]] == scores[order[end]] {
+            end += 1;
+        }
+        let rank = (start + end + 1) as f64 / 2.0;
+        for &index in &order[start..end] {
+            ranks[index] = rank;
+        }
+        start = end;
+    }
+    ranks
 }
 
 /// Audit a route-aware quotient that stores exact directed distances between
@@ -45988,7 +46235,34 @@ fn dense_screen_partition_modularity_scores(
 }
 
 fn dense_screen_modularity_suffix(overview: &DenseCommunityGraphOverview) -> String {
-    let reachability = match overview.screen_reachability_audit {
+    let (Some(screen_score), Some(uncompressed_score)) = (
+        overview.screen_directed_modularity_micros,
+        overview.screen_uncompressed_modularity_micros,
+    ) else {
+        return "visible-induced Q n/a · distinct-arc summary unavailable".to_owned();
+    };
+    let delta = screen_score.saturating_sub(uncompressed_score);
+    let fallback_suffix = overview
+        .screen_modularity_uses_reciprocal_pair_fallback
+        .then_some(" · PAIR EST.")
+        .unwrap_or_default();
+    format!(
+        "SCREEN Q{}{} · ΔQ {} · {}/{}{}",
+        if fallback_suffix.is_empty() {
+            " "
+        } else {
+            "≈"
+        },
+        format_signed_modularity_micros(screen_score),
+        format_signed_modularity_micros(delta),
+        overview.screen_modularity_visible_vertex_count,
+        overview.screen_modularity_total_vertex_count,
+        fallback_suffix,
+    )
+}
+
+fn dense_screen_reachability_label(overview: &DenseCommunityGraphOverview) -> String {
+    match overview.screen_reachability_audit {
         ScreenReachabilityAudit::NotComputed => "quotient reach n/a".to_owned(),
         ScreenReachabilityAudit::Computed {
             compared_ordered_node_pairs,
@@ -46022,33 +46296,32 @@ fn dense_screen_modularity_suffix(overview: &DenseCommunityGraphOverview) -> Str
         ScreenReachabilityAudit::IncompleteVisibleGraph => {
             "quotient reach n/a · edge page incomplete".to_owned()
         }
-    };
-    let (Some(screen_score), Some(uncompressed_score)) = (
-        overview.screen_directed_modularity_micros,
-        overview.screen_uncompressed_modularity_micros,
-    ) else {
-        return format!(
-            "visible-induced Q n/a · distinct-arc summary unavailable · {reachability}"
-        );
-    };
-    let delta = screen_score.saturating_sub(uncompressed_score);
-    let fallback_suffix = overview
-        .screen_modularity_uses_reciprocal_pair_fallback
-        .then_some(" · PAIR EST.")
-        .unwrap_or_default();
-    format!(
-        "SCREEN Q{}{} · ΔQ {} · {}/{}{} · {reachability}",
-        if fallback_suffix.is_empty() {
-            " "
-        } else {
-            "≈"
-        },
-        format_signed_modularity_micros(screen_score),
-        format_signed_modularity_micros(delta),
-        overview.screen_modularity_visible_vertex_count,
-        overview.screen_modularity_total_vertex_count,
-        fallback_suffix,
-    )
+    }
+}
+
+fn dense_screen_centrality_rank_label(overview: &DenseCommunityGraphOverview) -> String {
+    match overview.screen_centrality_rank_audit {
+        ScreenCentralityRankAudit::NotComputed => "CENTRALITY RANK · n/a".to_owned(),
+        ScreenCentralityRankAudit::Computed {
+            screen_node_count,
+            spearman_milli,
+            top_four_retained,
+        } => {
+            let spearman = f64::from(spearman_milli) / 1_000.0;
+            format!(
+                "CENTRALITY RANK · group vs best source node ρ {spearman:+.3} · top-four {top_four_retained}/4 · {screen_node_count} groups"
+            )
+        }
+        ScreenCentralityRankAudit::WorkBudgetExceeded => {
+            "CENTRALITY RANK · n/a · work budget".to_owned()
+        }
+        ScreenCentralityRankAudit::DirectionDataUnavailable => {
+            "CENTRALITY RANK · n/a · direction unavailable".to_owned()
+        }
+        ScreenCentralityRankAudit::TooFewScreenNodes => {
+            "CENTRALITY RANK · n/a · fewer than 4 groups".to_owned()
+        }
+    }
 }
 
 fn dense_screen_portal_hop_label(audit: ScreenPortalHopAudit) -> String {
@@ -46069,7 +46342,7 @@ fn dense_screen_portal_hop_label(audit: ScreenPortalHopAudit) -> String {
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and stores exact directed hop distances inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. The plain screen quotient does not preserve shortest paths or centrality. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available; press Escape to clear it. Plain click or zoom a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. The CENTRALITY RANK audit compares sampled directed betweenness ranks on the screen quotient with the strongest source hierarchy-vertex descendant in each group. It reports Spearman rho and top-four retention as a rank-retention diagnostic; it does not claim a merged group has single-vertex centrality. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and internal directed shortest distances connect its portals, storing exact hop lengths inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Ordinary contractions do not preserve shortest paths or centrality values. The plain screen quotient does not preserve shortest paths or centrality values. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available; press Escape to clear it. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -47609,6 +47882,11 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         ScreenReachabilityAudit::IncompleteVisibleGraph
     };
     if let Some(summaries) = analysis.hierarchy_interactions.get(hierarchy_level) {
+        overview.screen_centrality_rank_audit = dense_screen_centrality_rank_audit(
+            overview.nodes.len(),
+            &hierarchy_vertex_to_node,
+            summaries,
+        );
         (
             overview.screen_portal_hop_audit,
             overview.screen_portal_graph,
@@ -47618,6 +47896,7 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             summaries,
         );
     } else {
+        overview.screen_centrality_rank_audit = ScreenCentralityRankAudit::DirectionDataUnavailable;
         overview.screen_portal_hop_audit = ScreenPortalHopAudit::DirectionDataUnavailable;
     }
     overview.screen_modularity_uses_reciprocal_pair_fallback = screen_modularity_accumulator
@@ -65682,7 +65961,7 @@ mod tests {
     }
 
     #[test]
-    fn screen_quotient_centrality_rank_audit_measures_singleton_retention() {
+    fn screen_quotient_centrality_rank_audit_compares_best_descendants() {
         let arcs = [
             (0, 3),
             (0, 4),
@@ -65748,6 +66027,30 @@ mod tests {
         let quotient_top_four = top_four(&quotient_singleton_scores);
         let top_four_retained = source_top_four.intersection(&quotient_top_four).count();
         assert_eq!(top_four_retained, 3);
+        let summaries: Vec<_> = arcs
+            .iter()
+            .map(|&(from, to)| super::HierarchyInteractionSummary {
+                first_community: from,
+                second_community: to,
+                relationship_record_count: 1,
+                first_to_second_record_count: 1,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            })
+            .collect();
+        let (group_rho, group_top_four_retained, group_count) =
+            directed_screen_group_centrality_retention(8, &arcs, &mapping);
+        assert_eq!(group_count, 7);
+        assert_eq!(group_top_four_retained, 4);
+        assert_eq!(
+            super::dense_screen_centrality_rank_audit(7, &mapping.map(Some), &summaries,),
+            super::ScreenCentralityRankAudit::Computed {
+                screen_node_count: 7,
+                spearman_milli: (group_rho * 1_000.0).round() as i32,
+                top_four_retained: 4,
+            }
+        );
         println!(
             "SCREEN_CENTRALITY_RANK_FIXTURE source_nodes=8 quotient_nodes=7 singleton_nodes=6 spearman_rho={spearman:.3} top4_retained={top_four_retained}/4 source_scores={source_singleton_scores:?} quotient_scores={quotient_singleton_scores:?}"
         );
@@ -65931,6 +66234,18 @@ mod tests {
             super::ScreenReachabilityAudit::DirectionDataUnavailable
         );
         assert_eq!(
+            super::dense_screen_centrality_rank_audit(2, &[Some(0), Some(1)], &unknown_direction,),
+            super::ScreenCentralityRankAudit::TooFewScreenNodes
+        );
+        assert_eq!(
+            super::dense_screen_centrality_rank_audit(
+                4,
+                &[Some(0), Some(1), Some(2), Some(3)],
+                &unknown_direction,
+            ),
+            super::ScreenCentralityRankAudit::DirectionDataUnavailable
+        );
+        assert_eq!(
             super::dense_screen_portal_hop_audit(2, &[Some(0), Some(1)], &unknown_direction),
             super::ScreenPortalHopAudit::DirectionDataUnavailable
         );
@@ -66008,9 +66323,18 @@ mod tests {
                 .starts_with("PORTAL ROUTES · exact hop summary")
         );
         let audit_label = super::dense_screen_modularity_suffix(&overview);
-        assert!(audit_label.contains("quotient reach"));
-        assert!(audit_label.contains("hops ↓") && audit_label.contains("↑"));
-        assert!(audit_label.contains("hops ↓") && audit_label.contains("↑"));
+        assert!(audit_label.starts_with("SCREEN Q"));
+        let reachability_label = super::dense_screen_reachability_label(&overview);
+        assert!(reachability_label.contains("quotient reach"));
+        assert!(reachability_label.contains("hops ↓") && reachability_label.contains("↑"));
+        overview.screen_centrality_rank_audit = super::ScreenCentralityRankAudit::Computed {
+            screen_node_count: 6,
+            spearman_milli: 853,
+            top_four_retained: 3,
+        };
+        let centrality_label = super::dense_screen_centrality_rank_label(&overview);
+        assert!(centrality_label.contains("group vs best source node ρ +0.853"));
+        assert!(centrality_label.contains("top-four 3/4"));
 
         overview.screen_reachability_audit = super::ScreenReachabilityAudit::Computed {
             compared_ordered_node_pairs: 12,
@@ -66021,7 +66345,7 @@ mod tests {
             lengthened_geodesic_pairs: 0,
             max_absolute_hop_delta: 12,
         };
-        assert!(super::dense_screen_modularity_suffix(&overview).contains("PATHS SHORTER"));
+        assert!(super::dense_screen_reachability_label(&overview).contains("PATHS SHORTER"));
         overview.screen_reachability_audit = super::ScreenReachabilityAudit::Computed {
             compared_ordered_node_pairs: 12,
             overstated_pairs: 0,
@@ -66031,7 +66355,7 @@ mod tests {
             lengthened_geodesic_pairs: 1,
             max_absolute_hop_delta: 3,
         };
-        assert!(super::dense_screen_modularity_suffix(&overview).contains("PATH DISTORTION"));
+        assert!(super::dense_screen_reachability_label(&overview).contains("PATH DISTORTION"));
     }
 
     #[test]
@@ -75890,6 +76214,15 @@ mod tests {
             }),
             "large graph frame should expose detected-community UI; rendered labels: {initial_texts:?}"
         );
+        let centrality_label = initial_texts
+            .iter()
+            .find(|text| text.starts_with("CENTRALITY RANK ·"))
+            .expect("large graph reports compressed-versus-source centrality retention");
+        assert!(
+            centrality_label.contains("group vs best source node"),
+            "large graph exposes a computed centrality rank audit: {centrality_label}"
+        );
+        println!("DENSE_QUOTIENT_CENTRALITY {centrality_label}");
         assert!(
             !initial_texts
                 .iter()
@@ -76330,13 +76663,21 @@ mod tests {
         assert!(
             screen_modularity_text.contains("ΔQ ")
                 && screen_modularity_text.contains("10000/10000")
-                && screen_modularity_text.contains("PAIR EST.")
-                && screen_modularity_text.contains("quotient reach +0/-0/")
-                && screen_modularity_text.contains("PATHS SHORTER")
-                && screen_modularity_text.contains("hops ↓"),
-            "screen modularity and path audits are available, with reachability preserved in the 100k / 1m fixture: {screen_modularity_text}"
+                && screen_modularity_text.contains("PAIR EST."),
+            "screen modularity audit is available in the 100k / 1m fixture: {screen_modularity_text}"
         );
         eprintln!("DENSE_QUOTIENT_SCREEN_AUDIT {screen_modularity_text}");
+        let screen_reachability_text = final_warmed_texts
+            .iter()
+            .find(|text| text.starts_with("quotient reach"))
+            .expect("large viewport reports path fidelity separately from modularity");
+        assert!(
+            screen_reachability_text.contains("quotient reach +0/-0/")
+                && screen_reachability_text.contains("PATHS SHORTER")
+                && screen_reachability_text.contains("hops ↓"),
+            "path audit is separate from modularity and preserves reachability in the 100k / 1m fixture: {screen_reachability_text}"
+        );
+        eprintln!("DENSE_QUOTIENT_REACHABILITY_AUDIT {screen_reachability_text}");
         let portal_route_text = final_warmed_texts
             .iter()
             .find(|text| text.starts_with("PORTAL ROUTES"))
@@ -81064,6 +81405,13 @@ mod tests {
             super::dense_community_graph_screen_cell_size(huge),
             super::DENSE_COMMUNITY_GRAPH_MAX_CELL_SIZE
         );
+        assert!(!super::dense_screen_centrality_audit_requires_worker(
+            100, 100
+        ));
+        assert!(super::dense_screen_centrality_audit_requires_worker(
+            500, 100_000
+        ));
+        assert!(super::dense_screen_centrality_audit_requires_worker(601, 0));
     }
 
     #[test]

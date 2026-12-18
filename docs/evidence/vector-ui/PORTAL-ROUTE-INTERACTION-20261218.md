@@ -81,3 +81,33 @@ The opt-in one-way-band test initially failed because the 80,000,000 estimated-w
 - **Full `screen_` release test selection after the repair** — **PASS**, 44 passed, 0 failed, 1 ignored, 0.09s.
 
 This repair lets the bounded audit cover a compressed large source graph at an observed 129.491 ms on the synthetic fixture. It does not make the ordinary quotient distance-preserving; the changed hop counts are now measured for this scale case. The higher ceiling can increase worker time for other inputs up to the explicit bound; oversize quotients still report that the audit was skipped.
+
+## Screen centrality rank-retention audit — 2026-12-18
+
+The topology overview now compares directed betweenness ranks on the screen quotient with the strongest source hierarchy-vertex descendant represented by each screen group. The canvas labels this explicitly as `group vs best source node`, with Spearman rho and top-four retention. This is a rank-retention diagnostic; it does not claim that a merged screen group has canonical single-vertex centrality. It complements the source-proxy list, which keeps entity-level scores and names.
+
+Expensive rank audits run as part of the existing async overview worker when the source hierarchy exceeds 600 vertices or the estimated synchronous audit exceeds 8,000,000 work units. The audit has a 350,000,000 work-unit ceiling and reports `n/a` when it cannot safely compare. It uses directed distinct-arc graphs and the existing deterministic, up-to-64-source normalized Brandes estimate. Unknown direction data is reported unavailable instead of being guessed.
+
+- **Source baseline:** `ae394c38c79f15a8f83c89acf3d56b20e6d4b7b2`.
+- **Changed paths:** `src/main.rs`; this evidence ledger.
+- **`cargo fmt --all -- --check && git diff --check`** — **PASS**, exit 0.
+- **`CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline`** — **PASS**, exit 0; 18 existing dead-code warnings.
+- **Focused debug rank fixture and overview-label tests** — **PASS**, 1 each; the rank fixture agrees with the existing oracle helper.
+- **Full `screen_` release selection** — **PASS**, 44 passed, 0 failed, 1 ignored.
+- **`tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links`**, explicitly selected release stress test — **PASS**, 1 passed in 4.41s. It rendered the rank diagnostic: `CENTRALITY RANK · group vs best source node ρ +0.135 · top-four 2/4 · 46 groups`. This reveals substantial broker-rank drift on the synthetic 100k-entity / 1m-link Clinton-scale fixture. The ordinary quotient separately shortened 2,115/2,162 comparable paths (maximum delta 9,685); the portal audit still matched 0/2,162 route distances.
+
+The UI run's maximum measured preparation frame was 9.690 ms; warmed frame maximum was 1.112 ms. These are headless egui measurements, not native desktop or actual Clinton-corpus measurements.
+
+**Acceptance:** **PASS** for surfacing centrality-rank distortion in the production overview and validating it at large synthetic scale. **FAIL** for preserving proxy ranks through screen compression: only 2 of the quotient's top four groups match the strongest-source-descendant top four, with Spearman rho +0.135. This signal is currently diagnostic; merge selection does not yet optimize for rank retention. Next work is a fidelity-aware merge policy that weighs proxy-rank and path changes against modularity, conductance, and scale.
+
+## Large-scale readout layout and full-suite recheck — 2026-12-18
+
+The first full release suite found that the expanded reachability audit made the combined Q/path readout too wide in a 270-node component-tile view. I split modularity and path fidelity into separate canvas rows and moved the edge-backbone, portal, route, centrality, and component-tile messages so none overwrite another. The same full run also caught stale compression-help wording; the help now states the portal-distance and centrality limits in the terms tested by the UI documentation check.
+
+- **Source baseline:** `ae394c38c79f15a8f83c89acf3d56b20e6d4b7b2`.
+- **Changed paths:** `src/main.rs`; this evidence ledger.
+- **Regression checks:** `tests::large_topology_overview_summarizes_small_components_without_cross_ties` and `tests::topology_compression_help_explains_graph_invariants_and_summary_limits` — **PASS** in debug, 1 each.
+- **Full optimized release suite:** `cargo test --release --locked --offline -- --test-threads=1` — **PASS**, 342 passed, 0 failed, 26 ignored, 31.77s. Ignored tests include opt-in real-Clinton and large-scale host/desktop cases; they were not counted as passes.
+- **100k/1m production overview recheck:** explicitly selected `tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links` — **PASS**, 1 passed in 3.71s. It still rendered `ρ +0.135 · top-four 2/4 · 46 groups`; modularity, reachability, portal, and centrality readouts now occupy separate lines. Maximum measured preparation frame was 4.680 ms; dense-overview UI phase was 0.183 ms and warmed frame maximum was 0.990 ms.
+
+These remain generated synthetic Clinton-scale fixtures and headless egui measurements. Native desktop interaction and actual Clinton corpus execution are still open acceptance items.
