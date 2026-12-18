@@ -76147,6 +76147,13 @@ mod tests {
                 ..
             }
         ));
+        let portal_path = compressed
+            .screen_portal_graph
+            .as_ref()
+            .and_then(|graph| graph.shortest_path(0, 1))
+            .expect("the compressed 10k-group portal graph answers a route query");
+        assert_eq!(portal_path.hop_count, 1);
+        assert_eq!(portal_path.screen_nodes, [0, 1]);
         assert_eq!(screen_folded_pairs + visible_pairs, expected_pairs);
         assert_eq!(screen_folded_records + visible_records, expected_records);
         assert_eq!(

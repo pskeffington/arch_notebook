@@ -23,3 +23,14 @@ The route is exact for the cached directed portal summary and its represented hi
 ## Remaining acceptance
 
 This validates the production egui event and paint path in a headless test. Native physical-pointer acceptance, the real Clinton mailbox, and persisted visual evidence remain open. The interaction is read-only and local.
+
+## Optimized release recheck — final portal query coverage
+
+Source was rebuilt and all release commands used one exported target directory and profile configuration (`CARGO_PROFILE_RELEASE_LTO=false`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8`, `CARGO_BUILD_JOBS=1`, `CARGO_TARGET_DIR=/tmp/arch-notebook-target`). The 100k/1m stress test now also calls the portal shortest-path query on its forced 10k-group fold and verifies the returned one-hop displayed route.
+
+- `cargo test --release --locked --offline screen_ -- --test-threads=1` — **PASS**, exit 0; 44 passed, 0 failed, 1 ignored.
+- `cargo test --release --locked --offline portal_route_selection_resolves_and_retains_displayed_group_path -- --test-threads=1` — **PASS**, exit 0; 1 passed.
+- `cargo test --release --locked --offline clicking_rendered_parent_node_starts_scoped_topology_drilldown -- --test-threads=1` — **PASS**, exit 0; 1 passed.
+- `cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` — **PASS**, exit 0; 1 passed in 3.34s. It verified 100,000 entities / 1,000,000 links, 46 overview nodes / 47 quotient edges, a 2-node forced 10k-group fold, exact route query `0→1` at one hop, and portal distance delta 0/2,162. The visual quotient still shortens 2,115/2,162 other hop pairs, maximum 9,685.
+
+Optimized diagnostic: max preparation frame 6.242 ms; dense quotient preparation 0.212 ms; max warmed frame 0.968 ms. These remain headless egui metrics.
