@@ -166,10 +166,34 @@ Unlabeled SVG/PNG layout previews were generated in `/tmp/arch-notebook-topology
 - Before: `46e439edc7e443e203ea8e0194b74be47128b8b8c35e3ff68a0de522ebcd9078`
 - After: `85c66dcaeddaf876ac5a6b88eca355c42c90f351d6e702d04403872c7e0a1d9a`
 
-## Handoff
+## Previous handoff (superseded by the five-vertex replay below)
 
-**Changed paths for this follow-up:** `src/main.rs`, `docs/notebook-workflows.md`, and this evidence report.
-**Unresolved risk:** motif grouping reduces the selected view to 528 nodes, but the preview still looks regularly packed; centrality remains FAIL (ρ `-0.022`, top-four `0/4`) and visible modularity ΔQ is `-0.297`. The portal audit remains over its work budget. The 100k/1m worker run uses 1.43 GiB peak RSS and took 287.92 s. The real Clinton corpus and a native desktop screenshot have not been verified.
-**Next action:** improve the connected-node topology itself without further grouping disconnected motifs: design a coarsening that preserves meaningful inter-community pathways, proxy brokerage, and route fidelity, then replay the Clinton corpus and assess the native graph UI. Also benchmark CPU/RSS and readability at 100k/1m.
+The following follow-up then showed 528 nodes and rank 0/4 at the four-vertex motif limit. The five-vertex result and updated risks are documented below. Earlier replay numbers remain as historical baselines.
 
 After structure-ordered component placement, the focused cycle/path regression passed (`1 passed; 0 failed`) and the retained 10k replay passed (`1 passed; 0 failed; 373 filtered out; finished in 19.53s`). The latest replay reports detail crossings 507 → 1, scaffold crossings 23,804 → 98, and median spacing 12.000 → 14.782 px. `cargo fmt --all -- --check` and `git diff --check` passed. The complete offline suite passed: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` → exit 0, `347 passed; 0 failed; 27 ignored`, finished in 98.30s.
+
+## Bounded five-vertex directed graphlet compression
+
+**Task / owner:** Continue large-import graph readability QA; implementation owner `/root`
+**Baseline:** `1fa4bf0b501b51833ea3957e2ba3d31f021c35eb` on `codex/screen-centrality-rank-retention-20261217`
+**Input:** retained fictional 10k entity / 100k relationship workload, `/home/sysadmin/.cache/arch-notebook-dense-10k.case.json`; this is synthetic, not the Clinton corpus.
+**Scope:** extend repeated-component graphlet matching from four to five quotient vertices; record component-structure diagnostics and replay the production overview.
+
+At overview LOD, the matcher canonicalizes each eligible component's complete weighted directed adjacency matrix and groups components only when those matrices are isomorphic under vertex relabeling. The bound is five vertices, so the current brute-force canonicalizer checks at most `5! = 120` relabelings per component. This preserves arc direction and multiplicity, distinguishes different motifs such as a directed five-cycle and that cycle with a chord, and adds no edges between disconnected instances. Components containing selected proxy or betweenness anchors remain explicit. The count tile discloses motif multiplicity and canonical arcs; a finer hierarchy level is required for inspection.
+
+The retained level 2/4 graph has 2,215 hierarchy vertices and 900 weak components: 500 isolates, 285 four-vertex components, and 115 five-vertex components. All 900 are cyclic under the diagnostic's underlying undirected edge count, so tree-specific compression would not fit this workload. With the five-vertex bound, the actual default UI frame displays 23 nodes rather than the prior 528: three motif tiles summarize 500 isolates, 285 four-vertex motifs, and 111 eligible five-vertex motifs. Four five-vertex components remain explicit because they contain protected betweenness anchors. The full displayed quotient has 20 ties and all 20 are available; no edge page is omitted in this frame.
+
+The controlled 1468 × 952 LOD replay produced 21 screen nodes and 18 selected detail ties; the full application frame uses its smaller chart canvas and reports 23 nodes / 20 ties. Reachability and hop comparisons between the displayed groups match, and portal routes report exact hop summaries for the bounded quotient. This result is scoped to the summarized groups and does not make motif interiors visible. Centrality improves but does not pass: the full application frame reports Spearman ρ `-0.050` and top-four retention `2/4`. Visible-induced modularity is `Q +0.591`, with `ΔQ -0.315`. The view still cannot be accepted for analyst centrality interpretation or readability based on these metrics alone.
+
+The focused regression now includes relabeled repeated directed five-cycles and five-cycles with a directed chord. It verifies that each isomorphism class shares one tile, the non-isomorphic classes stay separate, their canonical directed arcs are exposed in hover text, anchors can remain explicit, disconnected components add no ties, and focused inspection returns to source identity. Command: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::repeated_component_graphlets_group_isomorphic_directed_motifs_and_drill_down -- --exact --nocapture` → exit 0 (`1 passed`). The retained replay command and its filtered output are recorded in [the replay log](retained-10k-five-vertex-graphlet-replay-20261218.log) → exit 0 (`1 passed`). Full offline suite: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` → exit 0 (`348 passed; 0 failed; 27 ignored; finished in 101.50s`). `cargo fmt --all -- --check`, `git diff --check`, and `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline` also exited 0; the check reports 18 existing dead-code warnings.
+
+**Acceptance:**
+
+- **PASS:** exact directed, weighted isomorphism separates five-vertex cycle and chorded-cycle motifs while recognizing storage relabelings.
+- **PASS WITH LIMITS:** the retained synthetic default frame drops from 528 to 23 nodes and keeps protected anchors separate; graphlet tiles intentionally summarize disconnected components and require finer-level inspection.
+- **FAIL:** rank retention is only 2/4 and ρ is `-0.050`; visible ΔQ is `-0.315`. These diagnostics do not establish a reliable analyst view.
+- **NOT VERIFIED:** Clinton-corpus import/replay, native desktop readability, and GPU rendering.
+
+**Changed paths:** `src/main.rs`, `docs/notebook-workflows.md`, `README.md`, this report, and the captured replay log.
+
+**Next action:** improve connected-component and centrality fidelity without hiding the route structure inside motif tiles; validate on the Clinton corpus and in the native desktop, then rerun the scale and readability gates.
