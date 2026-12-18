@@ -64266,6 +64266,22 @@ mod tests {
     }
 
     #[test]
+    fn screen_quotient_fixture_exposes_betweenness_shift_on_unmerged_proxy() {
+        let source_outgoing = vec![vec![1], vec![2], vec![3], vec![4], vec![]];
+        let quotient_outgoing = vec![vec![1], vec![2], vec![3], vec![]];
+        let (source_directed, source_count) = super::approximate_betweenness_nano(&source_outgoing);
+        let (quotient_directed, quotient_count) =
+            super::approximate_betweenness_nano(&quotient_outgoing);
+        assert_eq!((source_count, quotient_count), (5, 4));
+        // Source node 3 remains a singleton in the quotient, but its
+        // normalized directed betweenness rises from 0.25 to 1/3 because
+        // contraction changes the graph and therefore the normalization.
+        assert_eq!(source_directed[3], 250_000_000);
+        assert_eq!(quotient_directed[2], 333_333_333);
+        assert_ne!(source_directed[3], quotient_directed[2]);
+    }
+
+    #[test]
     fn screen_reachability_audit_reports_budget_and_direction_limits() {
         let large_mapping: Vec<_> = (0..501).map(Some).collect();
         assert_eq!(
