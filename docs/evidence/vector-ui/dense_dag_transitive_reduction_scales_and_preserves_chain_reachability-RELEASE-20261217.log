@@ -1,0 +1,11 @@
+    Finished `release` profile [optimized] target(s) in 0.14s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::dense_dag_transitive_reduction_scales_and_preserves_chain_reachability ... DAG_TRANSITIVE_REDUCTION vertices=10000 input_arcs=19997 retained_arcs=9999 elapsed_ms=14.614
+DAG_LAYERED_REDUCTION vertices=400 input_arcs=60000 retained_arcs=30000 elapsed_ms=8.274
+DAG_CERTIFIED_CUT_STRESS vertices=708 input_arcs=125316 retained_arcs=125316 elapsed_ms=4.357
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 361 filtered out; finished in 0.03s
+

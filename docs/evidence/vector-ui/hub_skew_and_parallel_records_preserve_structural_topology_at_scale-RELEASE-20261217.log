@@ -1,0 +1,9 @@
+    Finished `release` profile [optimized] target(s) in 0.32s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::hub_skew_and_parallel_records_preserve_structural_topology_at_scale ... COMMUNITY_HUB_SKEW_100K entities=100000 links=1000000 unique_pairs=100000 duplicate_records=900000 hubs=100 hub_unique_neighbors=1001 base_communities=100 hierarchy_levels=1 proxy_entities=100 articulation_entities=100 quotient_nodes=100 quotient_edges=100 quotient_edge_pairs=100 quotient_edge_records=100 minimum_node_clearance_px=2.020 hierarchy_internal_pairs=99900 screen_folded_pairs=0 hierarchy_internal_records=999900 screen_folded_records=0 quotient_entities=100000 screen_modularity="SCREEN Q +0.989 · ΔQ +0.000 · 100/100 · quotient reach +0/-0/9900 · hops ↓0/↑0/9900 · max Δ0" cold_graph_frame_ms=13.682 warm_graph_frame_ms=7.579 elapsed_ms=1443 peak_rss_before_kib=Some(643880) peak_rss_after_kib=Some(800196)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 361 filtered out; finished in 4.03s
+
