@@ -66193,6 +66193,13 @@ mod tests {
                 .any(|text| text.contains("compression may overstate reachability")),
             "hovering a rendered multi-SCC node discloses reachability aggregation: {hover_texts:?}"
         );
+        assert!(
+            hover_texts.iter().any(|text| {
+                text.contains("directed-modularity adjacency merges=")
+                    && text.contains("cumulative accepted ΔQ ")
+            }),
+            "hovering a rendered compressed node exposes its accepted graph-theory merge provenance: {hover_texts:?}"
+        );
         for _ in 0..30 {
             time += 1.0 / 60.0;
             super::clear_app_update_phase_sample();
