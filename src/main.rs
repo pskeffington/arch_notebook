@@ -42522,6 +42522,59 @@ const DENSE_COMMUNITY_GRAPH_TARGET_SCREEN_CELLS: f32 = 300.0;
 const DENSE_SCREEN_TOPOLOGY_LAYOUT_MIN_NODES: usize = 128;
 const DENSE_SCREEN_TOPOLOGY_LAYOUT_MAX_NODES: usize = 2_000;
 const DENSE_SCREEN_TOPOLOGY_LAYOUT_ITERATIONS: usize = 40;
+
+/// Allocate canvas regions in proportion to each weak component's quotient
+/// volume (vertices plus distinct incident neighbors). Deterministic
+/// slice-and-dice gives larger or denser islands room for their internal
+/// topology without imposing an equal grid.
+fn dense_topology_component_tiles(weights: &[usize], rect: egui::Rect) -> Vec<egui::Rect> {
+    fn split(indices: &[usize], weights: &[usize], rect: egui::Rect, output: &mut [egui::Rect]) {
+        if indices.is_empty() {
+            return;
+        }
+        if indices.len() == 1 {
+            output[indices[0]] = rect;
+            return;
+        }
+        let total_weight: usize = indices.iter().map(|&index| weights[index].max(1)).sum();
+        let mut prefix_weight = 0usize;
+        let mut split_index = 1;
+        let mut best_balance = usize::MAX;
+        for (offset, &index) in indices.iter().enumerate().take(indices.len() - 1) {
+            prefix_weight = prefix_weight.saturating_add(weights[index].max(1));
+            let balance = prefix_weight.abs_diff(total_weight.saturating_sub(prefix_weight));
+            if balance < best_balance {
+                best_balance = balance;
+                split_index = offset + 1;
+            }
+        }
+        let first_weight: usize = indices[..split_index]
+            .iter()
+            .map(|&index| weights[index].max(1))
+            .sum();
+        let fraction = (first_weight as f32 / total_weight as f32).clamp(0.0, 1.0);
+        let (first_rect, second_rect) = if rect.width() >= rect.height() {
+            let split_x = rect.left() + rect.width() * fraction;
+            (
+                egui::Rect::from_min_max(rect.min, egui::pos2(split_x, rect.bottom())),
+                egui::Rect::from_min_max(egui::pos2(split_x, rect.top()), rect.max),
+            )
+        } else {
+            let split_y = rect.top() + rect.height() * fraction;
+            (
+                egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), split_y)),
+                egui::Rect::from_min_max(egui::pos2(rect.left(), split_y), rect.max),
+            )
+        };
+        split(&indices[..split_index], weights, first_rect, output);
+        split(&indices[split_index..], weights, second_rect, output);
+    }
+
+    let mut tiles = vec![egui::Rect::NOTHING; weights.len()];
+    let indices: Vec<_> = (0..weights.len()).collect();
+    split(&indices, weights, rect, &mut tiles);
+    tiles
+}
 const DENSE_COMMUNITY_BRIDGE_COLOR: egui::Color32 = egui::Color32::from_rgb(245, 190, 92);
 const DENSE_COMMUNITY_TWO_EDGE_CUT_COLOR: egui::Color32 = egui::Color32::from_rgb(190, 145, 245);
 const DENSE_COMMUNITY_ARTICULATION_COLOR: egui::Color32 = egui::Color32::from_rgb(106, 218, 188);
@@ -42621,29 +42674,23 @@ fn dense_layout_screen_quotient_topologically(
             .push(index);
     }
     // Disconnected components have no force-directed path between them.
-    // Pack every component into its own deterministic canvas tile so
-    // unrelated groups cannot interleave into a matrix-like overview.
+    // Allocate each a region proportional to quotient volume so unrelated
+    // islands stay separate and larger/denser components get room.
     let mut component_tile_bounds = vec![rect; nodes.len()];
     if members_by_component.len() > 1 {
-        let columns = (members_by_component.len() as f32).sqrt().ceil() as usize;
-        let rows = members_by_component.len().div_ceil(columns);
+        let component_weights: Vec<_> = members_by_component
+            .values()
+            .map(|members| {
+                members.iter().fold(0usize, |volume, &member| {
+                    volume.saturating_add(
+                        1usize.saturating_add(nodes[member].distinct_neighbor_node_count),
+                    )
+                })
+            })
+            .collect();
+        let component_tiles = dense_topology_component_tiles(&component_weights, rect);
         for (component_index, members) in members_by_component.values().enumerate() {
-            let column = component_index % columns;
-            let row = component_index / columns;
-            let tile_left = column as f32 / columns as f32;
-            let tile_right = (column + 1) as f32 / columns as f32;
-            let tile_top = row as f32 / rows as f32;
-            let tile_bottom = (row + 1) as f32 / rows as f32;
-            let tile_rect = egui::Rect::from_min_max(
-                egui::pos2(
-                    rect.left() + tile_left * rect.width(),
-                    rect.top() + tile_top * rect.height(),
-                ),
-                egui::pos2(
-                    rect.left() + tile_right * rect.width(),
-                    rect.top() + tile_bottom * rect.height(),
-                ),
-            );
+            let tile_rect = component_tiles[component_index];
             let padding_x = (tile_rect.width() * 0.08).min(12.0);
             let padding_y = (tile_rect.height() * 0.08).min(12.0);
             let inner_tile = tile_rect.shrink2(egui::vec2(padding_x, padding_y));
@@ -81886,30 +81933,45 @@ mod tests {
 
         super::dense_layout_screen_quotient_topologically(&mut nodes, &edges, rect, true);
 
-        for members in nodes.chunks_exact(COMPONENT_SIZE) {
-            let center = members
-                .iter()
-                .fold(egui::Vec2::ZERO, |sum, node| sum + node.center.to_vec2())
-                / COMPONENT_SIZE as f32;
-            let tile_x = (center.x / (rect.width() / 13.0)).floor() as usize;
-            let tile_y = (center.y / (rect.height() / 13.0)).floor() as usize;
-            assert!(tile_x < 13 && tile_y < 13);
-        }
-        let unique_tiles: std::collections::BTreeSet<_> = nodes
-            .chunks_exact(COMPONENT_SIZE)
-            .map(|members| {
-                let center = members
+        let tiles =
+            super::dense_topology_component_tiles(&vec![COMPONENT_SIZE; COMPONENT_COUNT], rect);
+        assert_eq!(tiles.len(), COMPONENT_COUNT);
+        let covered_area: f32 = tiles.iter().map(|tile| tile.width() * tile.height()).sum();
+        assert!((covered_area - rect.width() * rect.height()).abs() < 1.0);
+        for (component, members) in nodes.chunks_exact(COMPONENT_SIZE).enumerate() {
+            assert!(
+                members
                     .iter()
-                    .fold(egui::Vec2::ZERO, |sum, node| sum + node.center.to_vec2())
-                    / COMPONENT_SIZE as f32;
-                (
-                    (center.x / (rect.width() / 13.0)).floor() as usize,
-                    (center.y / (rect.height() / 13.0)).floor() as usize,
-                )
-            })
-            .collect();
-        assert_eq!(unique_tiles.len(), COMPONENT_COUNT);
+                    .all(|node| tiles[component].contains(node.center))
+            );
+            for (other_index, other) in tiles.iter().enumerate().skip(component + 1) {
+                let intersection = tiles[component].intersect(*other);
+                assert!(
+                    !intersection.is_positive(),
+                    "component tiles overlap: {component} {:?} with {other_index} {:?}",
+                    tiles[component],
+                    other,
+                );
+            }
+        }
         assert!(nodes.iter().all(|node| rect.contains(node.center)));
+
+        let topology_weights = [1, 2, 7, 3, 8];
+        let weighted_tiles = super::dense_topology_component_tiles(&topology_weights, rect);
+        let area_per_weight: Vec<_> = weighted_tiles
+            .iter()
+            .zip(topology_weights)
+            .map(|(tile, weight)| tile.width() * tile.height() / weight as f32)
+            .collect();
+        let min_area_per_weight = area_per_weight
+            .iter()
+            .copied()
+            .fold(f32::INFINITY, f32::min);
+        let max_area_per_weight = area_per_weight
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(max_area_per_weight - min_area_per_weight < 0.1);
     }
 
     #[test]
