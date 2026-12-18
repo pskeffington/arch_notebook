@@ -57,6 +57,7 @@ The route label now validates its stored community identities against the curren
 | Check | Result |
 | --- | --- |
 | Release test binary build (`cargo test --release --locked --offline --no-run`) | **PASS**, exit 0. |
+| Full `screen_` release test selection | **PASS**, 44 passed, 0 failed, 1 ignored; includes centrality, path-distortion, all-four-vertex-digraph compression, SCC, role-equivalence, and UI geometry checks. |
 | `tests::directed_screen_conductance_blocks_boundary_worsening_merge` | **PASS**, 1 passed. |
 | `tests::directed_screen_compression_keeps_protected_quotient_bridges_separate` | **PASS**, 1 passed. |
 | `tests::screen_quotient_fixture_exposes_betweenness_shift_on_unmerged_proxy` | **PASS**, 1 passed; confirms that compression can change quotient betweenness while retaining the source proxy anchor. |
@@ -68,3 +69,15 @@ The scale run processed 100,000 entities and 1,000,000 links into 46 visible ove
 The measured maximum preparation frame was 6.165 ms; dense overview preparation was 0.286 ms and the warmed dense overview was 0.023 ms. These are headless egui fixture timings, not native desktop or real-corpus measurements.
 
 **Acceptance:** **PASS** for large synthetic-fixture compression, protected bridge/cut and conductance checks, proxy-anchor retention, and exact portal-route hop summaries. **FAIL** for interpreting the ordinary quotient as a distance- or centrality-preserving graph: path shortening remains substantial. The current audit reports the distortion but does not feed it back into candidate merge selection. Next work: measure merge-level path/proxy impact and offer a fidelity-aware compression policy without losing the compact overview's scale.
+
+## Large-quotient reachability audit repair — 2026-12-18
+
+The opt-in one-way-band test initially failed because the 80,000,000 estimated-work cutoff rejected its 106-node screen quotient over 100,000 vertices and 1,000,000 arcs. The overview is built by the async topology worker when the hierarchy has more than 600 vertices, so the audit work ceiling was raised to 500,000,000 while retaining the preflight bound. The screen-node budget regression now uses 23,000 nodes to verify that very large quotients still return `WorkBudgetExceeded` before traversal.
+
+- **Source baseline:** `39279751a8724ab5d115bf1c23b024b0015a8191`.
+- **Changed paths:** `src/main.rs`; this evidence ledger.
+- **`cargo fmt --all -- --check && git diff --check`** — **PASS**, exit 0.
+- **`tests::directed_scc_screen_compression_condenses_one_way_100k_node_band`**, release, ignored scale test selected explicitly — **PASS**, exit 0, 2.17s total. It condensed the 100k-node/1m-arc band to 106 nodes (943.396×); the full audit compared all 11,130 ordered screen-node pairs with 0 reachability overstatements or understatements. It reported 5,460 shortened geodesic pairs and maximum hop delta 9,827. Audit time was 129.491 ms. Strict SCC mode kept all 100,000 singleton SCCs separate (759.293 ms).
+- **Full `screen_` release test selection after the repair** — **PASS**, 44 passed, 0 failed, 1 ignored, 0.09s.
+
+This repair lets the bounded audit cover a compressed large source graph at an observed 129.491 ms on the synthetic fixture. It does not make the ordinary quotient distance-preserving; the changed hop counts are now measured for this scale case. The higher ceiling can increase worker time for other inputs up to the explicit bound; oversize quotients still report that the audit was skipped.

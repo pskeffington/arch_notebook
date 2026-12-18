@@ -43409,7 +43409,10 @@ fn dense_screen_reachability_audit(
     hierarchy_vertex_to_node: &[Option<usize>],
     summaries: &[HierarchyInteractionSummary],
 ) -> ScreenReachabilityAudit {
-    const MAX_REACHABILITY_AUDIT_WORK: usize = 80_000_000;
+    // The computation runs in the overview worker. Allow a complete audit of
+    // a large source graph when screen compression has reduced it to a small
+    // quotient, while still bounding large-LOD and uncompressed cases.
+    const MAX_REACHABILITY_AUDIT_WORK: usize = 500_000_000;
     if screen_node_count == 0 {
         return ScreenReachabilityAudit::Computed {
             compared_ordered_node_pairs: 0,
@@ -65911,9 +65914,9 @@ mod tests {
 
     #[test]
     fn screen_reachability_audit_reports_budget_and_direction_limits() {
-        let large_mapping: Vec<_> = (0..6_000).map(Some).collect();
+        let large_mapping: Vec<_> = (0..23_000).map(Some).collect();
         assert_eq!(
-            super::dense_screen_reachability_audit(6_000, &large_mapping, &[]),
+            super::dense_screen_reachability_audit(23_000, &large_mapping, &[]),
             super::ScreenReachabilityAudit::WorkBudgetExceeded
         );
 
@@ -67033,7 +67036,7 @@ mod tests {
         } = audit
         else {
             panic!(
-                "four-node compression of a 100k/1m band fits the reachability audit budget: {audit:?}"
+                "{compressed_nodes}-node compression of a 100k/1m band fits the reachability audit budget: {audit:?}"
             );
         };
         assert_eq!(
