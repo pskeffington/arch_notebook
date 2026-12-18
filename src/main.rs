@@ -42498,6 +42498,9 @@ struct DenseEntityOverview {
 const DENSE_COMMUNITY_GRAPH_MIN_CELL_SIZE: f32 = 40.0;
 const DENSE_COMMUNITY_GRAPH_MAX_CELL_SIZE: f32 = 96.0;
 const DENSE_COMMUNITY_GRAPH_TARGET_SCREEN_CELLS: f32 = 300.0;
+const DENSE_SCREEN_TOPOLOGY_LAYOUT_MIN_NODES: usize = 128;
+const DENSE_SCREEN_TOPOLOGY_LAYOUT_MAX_NODES: usize = 2_000;
+const DENSE_SCREEN_TOPOLOGY_LAYOUT_ITERATIONS: usize = 40;
 const DENSE_COMMUNITY_BRIDGE_COLOR: egui::Color32 = egui::Color32::from_rgb(245, 190, 92);
 const DENSE_COMMUNITY_TWO_EDGE_CUT_COLOR: egui::Color32 = egui::Color32::from_rgb(190, 145, 245);
 const DENSE_COMMUNITY_ARTICULATION_COLOR: egui::Color32 = egui::Color32::from_rgb(106, 218, 188);
@@ -42515,6 +42518,136 @@ fn dense_community_graph_screen_cell_size(rect: egui::Rect) -> f32 {
             DENSE_COMMUNITY_GRAPH_MIN_CELL_SIZE,
             DENSE_COMMUNITY_GRAPH_MAX_CELL_SIZE,
         )
+}
+
+/// Re-layout large screen quotients from their aggregated graph topology.
+/// Member-coordinate centroids keep the first contraction spatially local,
+/// but can leave a large quotient looking like the original chart's grid or
+/// circular arrangement. This bounded deterministic pass makes inter-group
+/// contacts drive the large overview layout without changing saved entity
+/// coordinates or the quotient partition.
+fn dense_layout_screen_quotient_topologically(
+    nodes: &mut [DenseCommunityGraphNode],
+    edges: &[DenseCommunityGraphEdge],
+    rect: egui::Rect,
+    topology_complete: bool,
+) {
+    if !topology_complete
+        || nodes.len() < DENSE_SCREEN_TOPOLOGY_LAYOUT_MIN_NODES
+        || nodes.len() > DENSE_SCREEN_TOPOLOGY_LAYOUT_MAX_NODES
+        || edges.is_empty()
+        || rect.width() <= 0.0
+        || rect.height() <= 0.0
+    {
+        return;
+    }
+
+    let mut component_roots: Vec<_> = (0..nodes.len()).collect();
+    for edge in edges {
+        if edge.first_node >= nodes.len()
+            || edge.second_node >= nodes.len()
+            || edge.first_node == edge.second_node
+        {
+            continue;
+        }
+        let first = quotient_screen_component_root(&mut component_roots, edge.first_node);
+        let second = quotient_screen_component_root(&mut component_roots, edge.second_node);
+        if first != second {
+            let (root, child) = if first < second {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            component_roots[child] = root;
+        }
+    }
+    let layout_nodes: Vec<_> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| crate::layout::LayoutNode {
+            x: (node.center.x - rect.left()) / rect.width(),
+            y: (node.center.y - rect.top()) / rect.height(),
+            pinned: false,
+            community: quotient_screen_component_root(&mut component_roots, index),
+        })
+        .collect();
+    let layout_edges: Vec<_> = edges
+        .iter()
+        .filter(|edge| edge.first_node < nodes.len() && edge.second_node < nodes.len())
+        .map(|edge| {
+            (
+                edge.first_node,
+                edge.second_node,
+                edge.distinct_endpoint_pair_count.max(1) as f32,
+            )
+        })
+        .collect();
+    let positions = crate::layout::force_layout_weighted(
+        &layout_nodes,
+        &layout_edges,
+        crate::layout::LayoutSettings {
+            iterations: DENSE_SCREEN_TOPOLOGY_LAYOUT_ITERATIONS,
+            seed: 0x5343_5245_454e_4c59,
+        },
+    );
+    let mut positions = fit_quotient_layout_to_viewport(positions);
+    let mut members_by_component = BTreeMap::<usize, Vec<usize>>::new();
+    for index in 0..nodes.len() {
+        let component = quotient_screen_component_root(&mut component_roots, index);
+        members_by_component
+            .entry(component)
+            .or_default()
+            .push(index);
+    }
+    // Small numbers of disconnected components should read as separate
+    // graph regions. Force repulsion alone can leave large components
+    // interleaved when their centroid seeds coincide, so pack their
+    // independently laid out bounds into deterministic canvas tiles.
+    if (2..=16).contains(&members_by_component.len()) {
+        let columns = (members_by_component.len() as f32).sqrt().ceil() as usize;
+        let rows = members_by_component.len().div_ceil(columns);
+        for (component_index, members) in members_by_component.values().enumerate() {
+            let column = component_index % columns;
+            let row = component_index / columns;
+            let tile_left = column as f32 / columns as f32;
+            let tile_right = (column + 1) as f32 / columns as f32;
+            let tile_top = row as f32 / rows as f32;
+            let tile_bottom = (row + 1) as f32 / rows as f32;
+            let padding = 0.035;
+            let (mut min_x, mut max_x, mut min_y, mut max_y) = {
+                let (x, y) = positions[members[0]];
+                (x, x, y, y)
+            };
+            for &member in &members[1..] {
+                let (x, y) = positions[member];
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+            let span_x = (max_x - min_x).max(f32::EPSILON);
+            let span_y = (max_y - min_y).max(f32::EPSILON);
+            let available_width = (tile_right - tile_left - padding * 2.0).max(f32::EPSILON);
+            let available_height = (tile_bottom - tile_top - padding * 2.0).max(f32::EPSILON);
+            let scale = (available_width / span_x).min(available_height / span_y);
+            let placed_width = span_x * scale;
+            let placed_height = span_y * scale;
+            let origin_x = tile_left + (tile_right - tile_left - placed_width) * 0.5;
+            let origin_y = tile_top + (tile_bottom - tile_top - placed_height) * 0.5;
+            for &member in members {
+                positions[member] = (
+                    origin_x + (positions[member].0 - min_x) * scale,
+                    origin_y + (positions[member].1 - min_y) * scale,
+                );
+            }
+        }
+    }
+    for (node, (x, y)) in nodes.iter_mut().zip(positions) {
+        node.center = egui::pos2(
+            rect.left() + x * rect.width(),
+            rect.top() + y * rect.height(),
+        );
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -47874,6 +48007,19 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     }
 
     overview.edges = edges.into_values().collect();
+    let topology_layout_edges = if aggregate_edges_complete {
+        Some(overview.edges.as_slice())
+    } else {
+        overview.reachability_backbone_edges.as_deref()
+    };
+    if let Some(topology_layout_edges) = topology_layout_edges {
+        dense_layout_screen_quotient_topologically(
+            &mut overview.nodes,
+            topology_layout_edges,
+            rect,
+            true,
+        );
+    }
     overview.screen_reachability_audit = if let Some(summaries) =
         analysis.hierarchy_interactions.get(hierarchy_level)
     {
@@ -81389,6 +81535,110 @@ mod tests {
                 super::dense_community_graph_node_radius(node) + 1.0
             );
         }
+    }
+
+    #[test]
+    fn dense_screen_quotient_layout_uses_topology_and_separates_components() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        const NODE_COUNT: usize = 821;
+        const FIRST_COMPONENT_NODES: usize = 410;
+        let mut nodes: Vec<_> = (0..NODE_COUNT)
+            .map(|_| super::DenseCommunityGraphNode {
+                center: rect.center(),
+                ..Default::default()
+            })
+            .collect();
+        let edges: Vec<_> = (0..NODE_COUNT - 1)
+            .filter(|index| *index != FIRST_COMPONENT_NODES - 1)
+            .map(|index| super::DenseCommunityGraphEdge {
+                first_node: index,
+                second_node: index + 1,
+                distinct_endpoint_pair_count: 1,
+                ..Default::default()
+            })
+            .collect();
+        let mut repeated: Vec<_> = (0..NODE_COUNT)
+            .map(|_| super::DenseCommunityGraphNode {
+                center: rect.center(),
+                ..Default::default()
+            })
+            .collect();
+
+        super::dense_layout_screen_quotient_topologically(&mut nodes, &edges, rect, true);
+        super::dense_layout_screen_quotient_topologically(&mut repeated, &edges, rect, true);
+
+        let first_center = nodes[..FIRST_COMPONENT_NODES]
+            .iter()
+            .fold(egui::Vec2::ZERO, |sum, node| sum + node.center.to_vec2())
+            / FIRST_COMPONENT_NODES as f32;
+        let second_component_nodes = NODE_COUNT - FIRST_COMPONENT_NODES;
+        let second_center = nodes[FIRST_COMPONENT_NODES..]
+            .iter()
+            .fold(egui::Vec2::ZERO, |sum, node| sum + node.center.to_vec2())
+            / second_component_nodes as f32;
+        assert!(
+            (first_center - second_center).length_sq() > 60.0_f32.powi(2),
+            "disconnected topology components should occupy separate layout regions: {first_center:?} / {second_center:?}"
+        );
+        assert!(nodes.iter().all(|node| rect.contains(node.center)));
+        println!(
+            "DENSE_SCREEN_LAYOUT_821 nodes={} edges={} weak_components=2 component_centroid_separation_px={:.3} deterministic=true",
+            nodes.len(),
+            edges.len(),
+            (first_center - second_center).length_sq().sqrt()
+        );
+        assert!(
+            nodes
+                .iter()
+                .zip(&repeated)
+                .all(|(first, second)| first.center == second.center)
+        );
+    }
+
+    #[test]
+    fn dense_screen_quotient_layout_skips_above_bounded_node_budget() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let mut nodes: Vec<_> = (0..=super::DENSE_SCREEN_TOPOLOGY_LAYOUT_MAX_NODES)
+            .map(|_| super::DenseCommunityGraphNode {
+                center: rect.center(),
+                ..Default::default()
+            })
+            .collect();
+        let edges: Vec<_> = (0..nodes.len() - 1)
+            .map(|index| super::DenseCommunityGraphEdge {
+                first_node: index,
+                second_node: index + 1,
+                distinct_endpoint_pair_count: 1,
+                ..Default::default()
+            })
+            .collect();
+
+        super::dense_layout_screen_quotient_topologically(&mut nodes, &edges, rect, true);
+
+        assert!(nodes.iter().all(|node| node.center == rect.center()));
+    }
+
+    #[test]
+    fn dense_screen_quotient_layout_skips_incomplete_edge_page() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let mut nodes: Vec<_> = (0..160)
+            .map(|_| super::DenseCommunityGraphNode {
+                center: rect.center(),
+                ..Default::default()
+            })
+            .collect();
+        let edges: Vec<_> = (0..nodes.len() - 1)
+            .map(|index| super::DenseCommunityGraphEdge {
+                first_node: index,
+                second_node: index + 1,
+                distinct_endpoint_pair_count: 1,
+                ..Default::default()
+            })
+            .collect();
+
+        super::dense_layout_screen_quotient_topologically(&mut nodes, &edges, rect, false);
+
+        assert!(nodes.iter().all(|node| node.center == rect.center()));
     }
 
     #[test]
