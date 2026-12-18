@@ -63785,6 +63785,163 @@ mod tests {
     };
     use std::sync::mpsc;
 
+    fn reachability_fixture_summaries(
+        vertex_count: usize,
+        arcs: &[(usize, usize)],
+    ) -> Vec<super::HierarchyInteractionSummary> {
+        let mut pairs = std::collections::BTreeMap::<(usize, usize), (usize, usize)>::new();
+        for &(from, to) in arcs {
+            assert!(from < vertex_count && to < vertex_count);
+            assert_ne!(from, to);
+            let pair = (from.min(to), from.max(to));
+            let directions = pairs.entry(pair).or_default();
+            if from == pair.0 {
+                directions.0 += 1;
+            } else {
+                directions.1 += 1;
+            }
+        }
+        pairs
+            .into_iter()
+            .map(|((first, second), (forward_records, reverse_records))| {
+                super::HierarchyInteractionSummary {
+                    first_community: first,
+                    second_community: second,
+                    relationship_record_count: forward_records + reverse_records,
+                    first_to_second_record_count: forward_records,
+                    second_to_first_record_count: reverse_records,
+                    distinct_endpoint_pair_count: 1,
+                    distinct_first_to_second_arc_count: usize::from(forward_records > 0),
+                    distinct_second_to_first_arc_count: usize::from(reverse_records > 0),
+                    ..Default::default()
+                }
+            })
+            .collect()
+    }
+
+    fn floyd_screen_reachability_oracle(
+        screen_node_count: usize,
+        hierarchy_vertex_to_node: &[Option<usize>],
+        summaries: &[super::HierarchyInteractionSummary],
+    ) -> (usize, usize, usize) {
+        let vertex_count = hierarchy_vertex_to_node.len();
+        let mut source = vec![vec![false; vertex_count]; vertex_count];
+        let mut screen = vec![vec![false; screen_node_count]; screen_node_count];
+        for vertex in 0..vertex_count {
+            source[vertex][vertex] = true;
+        }
+        for node in 0..screen_node_count {
+            screen[node][node] = true;
+        }
+        for summary in summaries {
+            let first = summary.first_community;
+            let second = summary.second_community;
+            for (has_arc, from, to) in [
+                (
+                    summary.distinct_first_to_second_arc_count > 0
+                        || summary.first_to_second_record_count > 0
+                        || summary.undirected_record_count > 0,
+                    first,
+                    second,
+                ),
+                (
+                    summary.distinct_second_to_first_arc_count > 0
+                        || summary.second_to_first_record_count > 0
+                        || summary.undirected_record_count > 0,
+                    second,
+                    first,
+                ),
+            ] {
+                if !has_arc {
+                    continue;
+                }
+                source[from][to] = true;
+                if let (Some(Some(from_node)), Some(Some(to_node))) = (
+                    hierarchy_vertex_to_node.get(from),
+                    hierarchy_vertex_to_node.get(to),
+                ) && from_node != to_node
+                {
+                    screen[*from_node][*to_node] = true;
+                }
+            }
+        }
+
+        for pivot in 0..vertex_count {
+            for from in 0..vertex_count {
+                for to in 0..vertex_count {
+                    source[from][to] |= source[from][pivot] && source[pivot][to];
+                }
+            }
+        }
+        for pivot in 0..screen_node_count {
+            for from in 0..screen_node_count {
+                for to in 0..screen_node_count {
+                    screen[from][to] |= screen[from][pivot] && screen[pivot][to];
+                }
+            }
+        }
+
+        let mut compared = 0;
+        let mut overstated = 0;
+        let mut understated = 0;
+        for from_node in 0..screen_node_count {
+            for to_node in 0..screen_node_count {
+                if from_node == to_node {
+                    continue;
+                }
+                let source_reaches = (0..vertex_count).any(|from| {
+                    hierarchy_vertex_to_node[from] == Some(from_node)
+                        && (0..vertex_count).any(|to| {
+                            hierarchy_vertex_to_node[to] == Some(to_node) && source[from][to]
+                        })
+                });
+                compared += 1;
+                match (source_reaches, screen[from_node][to_node]) {
+                    (false, true) => overstated += 1,
+                    (true, false) => understated += 1,
+                    _ => {}
+                }
+            }
+        }
+        (compared, overstated, understated)
+    }
+
+    fn assert_screen_reachability_matches_floyd_oracle(
+        name: &str,
+        screen_node_count: usize,
+        hierarchy_vertex_to_node: &[Option<usize>],
+        summaries: &[super::HierarchyInteractionSummary],
+        expected_overstated: usize,
+        expected_understated: usize,
+    ) {
+        let expected = floyd_screen_reachability_oracle(
+            screen_node_count,
+            hierarchy_vertex_to_node,
+            summaries,
+        );
+        assert_eq!(
+            expected.1, expected_overstated,
+            "{name}: oracle overstatements"
+        );
+        assert_eq!(
+            expected.2, expected_understated,
+            "{name}: oracle understatements"
+        );
+        assert_eq!(
+            super::dense_screen_reachability_audit(
+                screen_node_count,
+                hierarchy_vertex_to_node,
+                summaries,
+            ),
+            super::ScreenReachabilityAudit::Computed {
+                compared_ordered_node_pairs: expected.0,
+                overstated_pairs: expected.1,
+                understated_pairs: expected.2,
+            },
+            "{name}: production reachability audit disagrees with Floyd–Warshall oracle"
+        );
+    }
+
     #[test]
     fn screen_reachability_audit_matches_uncompressed_dag_quotient() {
         let mapping = [Some(0), Some(1), Some(2), Some(3)];
@@ -63849,6 +64006,139 @@ mod tests {
                 overstated_pairs: 1,
                 understated_pairs: 0,
             }
+        );
+    }
+
+    #[test]
+    fn screen_reachability_audit_matches_oracle_for_protected_and_summarized_topologies() {
+        // Two complete disconnected components are represented by one tile;
+        // a third component remains a separate node, with no invented ties.
+        let tile_arcs = [(0, 1), (2, 3), (4, 5)];
+        let tile_summaries = reachability_fixture_summaries(6, &tile_arcs);
+        let tile_weak_neighbors = vec![vec![1], vec![0], vec![3], vec![2], vec![5], vec![4]];
+        assert_eq!(
+            super::quotient_graph_weak_component_labels(&tile_weak_neighbors)
+                .1
+                .len(),
+            3,
+            "the tile represents two whole weak components beside a third"
+        );
+        assert_screen_reachability_matches_floyd_oracle(
+            "disconnected component tile",
+            2,
+            &[Some(0), Some(0), Some(0), Some(0), Some(1), Some(1)],
+            &tile_summaries,
+            0,
+            0,
+        );
+
+        let articulation_arcs = [(0, 1), (1, 0), (1, 2), (2, 1)];
+        let articulation_summaries = reachability_fixture_summaries(3, &articulation_arcs);
+        assert_eq!(
+            super::quotient_graph_articulation_vertices(&[vec![1], vec![0, 2], vec![1]]),
+            HashSet::from([1]),
+            "the fixture has a single articulation broker"
+        );
+        assert_screen_reachability_matches_floyd_oracle(
+            "articulation broker kept explicit",
+            3,
+            &[Some(0), Some(1), Some(2)],
+            &articulation_summaries,
+            0,
+            0,
+        );
+
+        let cycle_arcs = [
+            (0, 1),
+            (1, 0),
+            (1, 2),
+            (2, 1),
+            (2, 3),
+            (3, 2),
+            (3, 0),
+            (0, 3),
+        ];
+        let cycle_summaries = reachability_fixture_summaries(4, &cycle_arcs);
+        let cycle_neighbors = vec![vec![1, 3], vec![0, 2], vec![1, 3], vec![0, 2]];
+        assert_eq!(
+            super::edge_connectivity::classify_two_edge_cuts(&cycle_neighbors)
+                .expect("cycle cut classification")
+                .cut_edges
+                .len(),
+            4,
+            "every cycle tie belongs to a two-edge cut pair"
+        );
+        assert_screen_reachability_matches_floyd_oracle(
+            "two-edge-cut cycle grouped into adjacent blocks",
+            2,
+            &[Some(0), Some(0), Some(1), Some(1)],
+            &cycle_summaries,
+            0,
+            0,
+        );
+
+        // Vertices 1 and 2 have exactly the same directed in/out profile.
+        let twin_arcs = [(0, 1), (0, 2), (1, 3), (2, 3)];
+        let twin_summaries = reachability_fixture_summaries(4, &twin_arcs);
+        let in_neighbors = |vertex| {
+            twin_arcs
+                .iter()
+                .filter(|(_, target)| *target == vertex)
+                .map(|(source, _)| *source)
+                .collect::<HashSet<_>>()
+        };
+        let out_neighbors = |vertex| {
+            twin_arcs
+                .iter()
+                .filter(|(source, _)| *source == vertex)
+                .map(|(_, target)| *target)
+                .collect::<HashSet<_>>()
+        };
+        assert_eq!(
+            (in_neighbors(1), out_neighbors(1)),
+            (in_neighbors(2), out_neighbors(2))
+        );
+        assert_screen_reachability_matches_floyd_oracle(
+            "exact directed structural twins",
+            3,
+            &[Some(1), Some(0), Some(0), Some(2)],
+            &twin_summaries,
+            0,
+            0,
+        );
+
+        let repeated_and_reversed_arcs = [(0, 1), (0, 1), (0, 1), (1, 0), (1, 2), (1, 2)];
+        let repeated_summaries = reachability_fixture_summaries(3, &repeated_and_reversed_arcs);
+        let unique_arcs = [(0, 1), (1, 0), (1, 2)];
+        let unique_summaries = reachability_fixture_summaries(3, &unique_arcs);
+        assert_eq!(repeated_summaries.len(), unique_summaries.len());
+        for (repeated, unique) in repeated_summaries.iter().zip(&unique_summaries) {
+            assert!(repeated.relationship_record_count > unique.relationship_record_count);
+            assert_eq!(
+                (
+                    repeated.first_community,
+                    repeated.second_community,
+                    repeated.distinct_endpoint_pair_count,
+                    repeated.distinct_first_to_second_arc_count,
+                    repeated.distinct_second_to_first_arc_count,
+                ),
+                (
+                    unique.first_community,
+                    unique.second_community,
+                    unique.distinct_endpoint_pair_count,
+                    unique.distinct_first_to_second_arc_count,
+                    unique.distinct_second_to_first_arc_count,
+                ),
+                "duplicates do not change the distinct directed-arc topology"
+            );
+        }
+        assert_screen_reachability_matches_floyd_oracle(
+            "duplicate and reversed records collapse to unique directed arcs",
+            3,
+            &[Some(0), Some(1), Some(2)],
+            &repeated_summaries,
+            0,
+            0,
         );
     }
 
