@@ -39144,7 +39144,7 @@ impl eframe::App for App {
                                 "sampled normalized betweenness"
                             };
                             ui.label(egui::RichText::new(format!(
-                                "Ranked by directed betweenness, then undirected betweenness ({proxy_betweenness_method}; {}/{} sources), then directional community reach. Directed paths follow arrows; undirected records count both ways. P remains undirected.",
+                            "Source-graph rankings, computed before hierarchy and screen compression; compressed nodes show a representative anchor, not group centrality. Ranked by directed betweenness, then undirected betweenness ({proxy_betweenness_method}; {}/{} sources), then directional community reach. Directed paths follow arrows; undirected records count both ways. P remains undirected.",
                                 analysis.betweenness_source_count,
                                 analysis.community_by_entity.len(),
                             )).small().color(muted));
@@ -45262,13 +45262,13 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
     };
     let proxy_anchor = match (proxy_anchor_name, node.proxy_anchor_betweenness_nano) {
         (Some(name), Some((directed, undirected))) => format!(
-            " · top-ranked proxy anchor {name} · B→ {:.4} / B↔ {:.4}",
+            " · top-ranked proxy anchor {name} · source-graph B→ {:.4} / B↔ {:.4}",
             f64::from(directed) / BETWEENNESS_NANO_SCALE,
             f64::from(undirected) / BETWEENNESS_NANO_SCALE,
         ),
         (Some(name), None) => format!(" · top-ranked proxy anchor {name}"),
         (None, Some((directed, undirected))) => format!(
-            " · proxy anchor B→ {:.4} / B↔ {:.4}",
+            " · proxy anchor source-graph B→ {:.4} / B↔ {:.4}",
             f64::from(directed) / BETWEENNESS_NANO_SCALE,
             f64::from(undirected) / BETWEENNESS_NANO_SCALE,
         ),
@@ -75391,6 +75391,7 @@ mod tests {
         );
         assert!(find_headless_text_point(&visible_proxies, "CROSS-COMMUNITY PROXIES").is_some());
         assert!(find_headless_text_point(&visible_proxies, "A3").is_some());
+        assert!(find_headless_text_point(&visible_proxies, "Source-graph rankings").is_some());
         assert!(
             find_headless_text_point(
                 &visible_proxies,
@@ -84482,7 +84483,9 @@ mod tests {
                 &node,
                 Some("Synthetic key broker"),
             )
-            .contains("top-ranked proxy anchor Synthetic key broker · B→ 0.5000 / B↔ 0.7500")
+            .contains(
+                "top-ranked proxy anchor Synthetic key broker · source-graph B→ 0.5000 / B↔ 0.7500"
+            )
         );
         assert!(
             super::dense_community_graph_node_hover_text_with_proxy_anchor(
