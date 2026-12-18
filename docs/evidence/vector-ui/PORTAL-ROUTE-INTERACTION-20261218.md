@@ -111,3 +111,28 @@ The first full release suite found that the expanded reachability audit made the
 - **100k/1m production overview recheck:** explicitly selected `tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links` — **PASS**, 1 passed in 3.71s. It still rendered `ρ +0.135 · top-four 2/4 · 46 groups`; modularity, reachability, portal, and centrality readouts now occupy separate lines. Maximum measured preparation frame was 4.680 ms; dense-overview UI phase was 0.183 ms and warmed frame maximum was 0.990 ms.
 
 These remain generated synthetic Clinton-scale fixtures and headless egui measurements. Native desktop interaction and actual Clinton corpus execution are still open acceptance items.
+
+## Centrality-aware anchor experiment — 2026-12-18
+
+- **Task/owner:** Large-scale graph-compression fidelity / Codex implementation session.
+- **Source baseline:** `7dfb4491707036486f7ab20e81792cfc03eb80ff`, branch `codex/screen-centrality-rank-retention-20261217`.
+- **Fixture:** Synthetic 100,000-entity / 1,000,000-link Clinton-scale topology; no Clinton email data was used.
+- **Hypothesis:** Keeping important source brokers explicit might improve screen-quotient betweenness rank retention.
+
+| Variant | Visible nodes | Spearman ρ | Top-four retained | Result |
+| --- | ---: | ---: | ---: | --- |
+| Existing compression | 46 | +0.135 | 2/4 | Baseline reproduced. |
+| Protect the four strongest source-proxy groups globally | 46 | +0.135 | 2/4 | **FAIL.** No measured rank improvement or node-count change; it also prevented an expected lower-ranked proxy coarsening and failed a full-suite regression. This guard was removed. |
+| Also protect the four highest sampled hierarchy-betweenness vertices | 50 | −0.251 | 0/4 | **FAIL.** Keeping the source-central vertices separate changed the surrounding quotient and made the measured rank fit worse. This policy was removed. |
+
+The failed variants demonstrate that preserving broker vertices alone does not preserve betweenness: quotient paths and dependencies across the rest of the graph change too. The production merge policy is unchanged: directed modularity plus conductance and structural-cut constraints, with the existing per-cell proxy representative. The centrality diagnostic remains visible and is not described as a merge-fidelity guarantee.
+
+- Focused global proxy-anchor selection test — **PASS**, 1 test; the full release suite later exposed the behavior regression described above.
+- Release `tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links` with the direct betweenness-anchor experiment — **PASS**, 1 test; it reported 50 overview nodes, ρ −0.251, top-four 0/4, exact portal distances for 0/2,550 changed pairs, and 2,489/2,550 shortened ordinary-quotient paths (maximum delta 9,949).
+- The existing proxy list retains source-graph entity scores and names; node summaries preserve proxy counts. Compression help explains that ordinary compression does not preserve shortest paths or centrality.
+- The first full release suite with the global proxy-anchor guard — **FAIL**, 342 passed, 1 failed, 26 ignored; `tests::dense_screen_compression_keeps_top_proxy_and_discloses_coarsened_proxy` found that a lower-ranked proxy no longer coarsened as expected.
+- After removing both experimental policies, the restored production code passed `cargo fmt --all -- --check && git diff --check` — **PASS**, exit 0.
+- The restored production code passed the full `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1` suite — **PASS**, exit 0; 342 passed, 0 failed, 26 ignored, 30.53s.
+- The restored production code passed the explicitly selected release 100k/1m overview fixture — **PASS**, 1 test; 46 nodes, ρ +0.135, top-four 2/4, 2,115/2,162 ordinary quotient paths shortened (maximum delta 9,685), and portal distances unchanged for 0/2,162 pairs. These are synthetic and headless measurements.
+
+**Acceptance:** **FAIL** for both added anchor policies; both were removed from production. **PASS** for reproducing the rank-drift signal, catching the compression regression, and documenting why anchor protection alone is insufficient. The actual Clinton mailbox, a fidelity-aware merge objective, native desktop acceptance, and full corpus validation remain open.
