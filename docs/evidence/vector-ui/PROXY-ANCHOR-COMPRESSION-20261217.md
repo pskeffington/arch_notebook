@@ -39,6 +39,7 @@ Observed exit code: **0**; result **336 passed, 0 failed, 26 ignored**, 272.82 s
 - **PASS:** focused production-style proxy-anchor regression.
 - **PASS:** documented current distinction between graph objectives, structural constraints, and visual aggregation.
 - **PASS:** complete offline debug suite, 336 passed / 0 failed / 26 ignored.
+- **PASS:** optimized 100k-entity / 1m-link quotient overview on current source; 46 visible nodes and all 47 selected quotient edges painted. Forced 10k-group fold rendered 2 nodes / 1 edge and conserved 99,980 endpoint pairs, 49,999,996 records, and 9,998 cut members; maximum preparation frame 6.142 ms, warmed frame 0.840 ms. Raw output: [release stress log](GRAPH-COMPRESSION-100K-1M-RELEASE-20261217.log), SHA-256 `da6cb72f6968a2ecbfd8e2d8cd52061e84bd54ec45dedf21ec05f69f33423bac`.
 - **NOT VERIFIED:** Clinton-case rank retention. The retained case file and NFS/SMB mount were absent during this session.
 - **OPEN:** native desktop readability and a broader graph-family centrality/rank-retention study.
 
