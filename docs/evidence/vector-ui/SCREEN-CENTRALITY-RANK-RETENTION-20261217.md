@@ -37,3 +37,28 @@ Raw focused-test logs: [clinton-scale-centrality-quotient-audit-20261217.log](cl
 ## Limits / next work
 
 The fixture is generated and fictional; “Clinton-scale” is a legacy test name and does **not** mean the Clinton email corpus was loaded. Rank retention is only one aspect of compression quality and does not prove path, centrality-value, or real-corpus rank preservation. Native desktop readability and the actual Clinton corpus remain unverified. Repeat this audit against the real retained case when that source is available, and inspect proxy identity/rank retention through the native topology UI.
+
+## Graph-theory recheck — 2026-12-18
+
+The current coarsener uses directed modularity gain and directed-volume conductance to choose adjacency merges, with SCC policy plus bridge, weak-tie, cut-pair, articulation, proxy, and core protections. A separate exact directed-role-equivalence pass can fold disconnected structural twins. These are complementary graph-theoretic constraints, not a global optimization or a lossless quotient: positive modularity gain is local, conductance is only one boundary measure, and screen-node betweenness is not source-node betweenness.
+
+The current graph-family regression quantifies the tradeoff instead of assuming centrality is invariant:
+
+| Generated motif | Singleton-rank Spearman ρ | Source top four retained |
+|---|---:|---:|
+| Hub fan contracted into hub group | 0.904 | 3/4 |
+| Articulation with exact twin branches merged | 1.000 | 4/4 |
+| Broker chain with local contraction | 1.000 | 4/4 |
+| Diamond hub contracted with first branch | 0.972 | 4/4 |
+
+The generated 2,813-vertex / 6,173-record scale case compresses to 39 coarsener nodes; its group max-source-member broker ordering has ρ=0.824797 and retains 4/4 top groups. The production overview fixture maps 1,251 hierarchy vertices to 18 rendered nodes. These are synthetic topology results, not evidence from the Clinton mailbox.
+
+Release commands on baseline `f11495e46b297243d83e5977edb87b599c819d91`:
+
+```sh
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline --bin arch-notebook tests::screen_centrality_rank_matrix_covers_hub_and_articulation_motifs -- --exact --nocapture
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline --bin arch-notebook tests::clinton_scale_dense_quotient_compresses_clusters_and_preserves_boundaries -- --exact --nocapture
+CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline --bin arch-notebook tests::dense_screen_compression_keeps_top_proxy_and_discloses_coarsened_proxy -- --exact --nocapture
+```
+
+All three commands exited 0. The hub-fan 3/4 top-rank result is a measured limitation, not a test failure: the test checks expected distortion and the product continues to rank proxies on the source graph. Real-mailbox centrality validation remains open until the corpus is available in the active workspace. Raw output: [GRAPH-THEORY-COMPRESSION-RECHECK-20261218.log](GRAPH-THEORY-COMPRESSION-RECHECK-20261218.log), SHA-256 `efabb7a1c89b6ac39bd6b23766bb175d71b1899cca3e7148288cbecdfffd6a1b`.

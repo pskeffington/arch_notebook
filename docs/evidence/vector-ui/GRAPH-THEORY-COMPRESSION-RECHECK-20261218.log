@@ -1,0 +1,30 @@
+    Finished `release` profile [optimized] target(s) in 0.19s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+SCREEN_CENTRALITY_RANK_MOTIF name="hub fan contracted into hub group" singleton_nodes=6 spearman_rho=0.904 top4_retained=3/4
+SCREEN_CENTRALITY_RANK_MOTIF name="articulation with exact twin branches merged" singleton_nodes=7 spearman_rho=1.000 top4_retained=4/4
+SCREEN_CENTRALITY_RANK_MOTIF name="broker chain with local contraction" singleton_nodes=6 spearman_rho=1.000 top4_retained=4/4
+SCREEN_CENTRALITY_RANK_MOTIF name="diamond hub contracted with its first branch" singleton_nodes=7 spearman_rho=0.972 top4_retained=4/4
+test tests::screen_centrality_rank_matrix_covers_hub_and_articulation_motifs ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 362 filtered out; finished in 0.00s
+
+    Finished `release` profile [optimized] target(s) in 0.18s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+CLINTON_SCALE_SCREEN_COMPRESSION vertices=2813 records=6173 compressed_nodes=39 protected_proxies=8 preserved_bridges=7 singleton_rank_rho=0.989796 singleton_top4_retained=4/4 singleton_count=21 group_max_member_rank_rho=0.824797 group_top4_retained=4/4 group_count=39
+CLINTON_SCALE_PRODUCTION_QUOTIENT entities=2813 records=6173 detected_base_communities=1251 quotient_vertices=1251 rendered_nodes=18 proxies=2091 visible_bridges=4
+test tests::clinton_scale_dense_quotient_compresses_clusters_and_preserves_boundaries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 362 filtered out; finished in 0.18s
+
+    Finished `release` profile [optimized] target(s) in 0.12s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::dense_screen_compression_keeps_top_proxy_and_discloses_coarsened_proxy ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 362 filtered out; finished in 0.00s
+
