@@ -39149,7 +39149,7 @@ impl eframe::App for App {
                                 "sampled normalized betweenness"
                             };
                             ui.label(egui::RichText::new(format!(
-                            "Source-graph rankings, computed before hierarchy and screen compression; compressed nodes show a representative anchor, not group centrality. Ranked by directed betweenness, then undirected betweenness ({proxy_betweenness_method}; {}/{} sources), then directional community reach. Directed paths follow arrows; undirected records count both ways. P remains undirected.",
+                            "Source-graph rankings, computed before hierarchy and screen compression. Compression can reorder proxy ranks; compressed nodes show a representative anchor, not group centrality. Ranked by directed betweenness, then undirected betweenness ({proxy_betweenness_method}; {}/{} sources), then directional community reach. Directed paths follow arrows; undirected records count both ways. P remains undirected.",
                                 analysis.betweenness_source_count,
                                 analysis.community_by_entity.len(),
                             )).small().color(muted));
@@ -76111,6 +76111,11 @@ mod tests {
         assert!(find_headless_text_point(&visible_proxies, "CROSS-COMMUNITY PROXIES").is_some());
         assert!(find_headless_text_point(&visible_proxies, "A3").is_some());
         assert!(find_headless_text_point(&visible_proxies, "Source-graph rankings").is_some());
+        assert!(
+            find_headless_text_point(&visible_proxies, "Compression can reorder proxy ranks")
+                .is_some(),
+            "the analysis pane discloses that screen contraction changes broker ordering"
+        );
         assert!(
             find_headless_text_point(
                 &visible_proxies,

@@ -5,7 +5,7 @@
 - **Task / owner:** connect screen-node compression to graph-theory broker centrality and record rank distortion / Codex.
 - **Baseline:** `f3c9fd3825580b7f86b8359076560051855fb41c` on `codex/ui-00-chart-nested-conditions`.
 - **Scope:** compare source-graph directed betweenness with the quotient produced by the screen coarsener on the existing deterministic 2,813-entity / 6,173-record synthetic topology fixture.
-- **Changed paths:** `README.md`, `src/main.rs`, this report, and the raw focused-test log.
+- **Changed paths:** `README.md`, `src/main.rs`, this report, and both raw test logs.
 
 ## Method and result
 
@@ -29,9 +29,10 @@ The synthetic stress test now asserts that all four highest-ranked source-member
 | `cargo fmt --all -- --check` | **PASS** |
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::clinton_scale_dense_quotient_compresses_clusters_and_preserves_boundaries -- --exact --nocapture --test-threads=1` | **PASS**, 1 passed / 0 failed. Raw log SHA-256: `a501af1945c7f289c8ba1f5fa510f9c35c57baecdc4241bde2b5f335a57d0128`. |
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::screen_centrality_rank_matrix_covers_hub_and_articulation_motifs -- --exact --nocapture --test-threads=1` | **PASS**, 1 passed / 0 failed, covering four directed motifs. |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::headless_ui_drives_geodesic_and_detected_community_actions -- --exact --nocapture --test-threads=1` | **PASS**, 1 passed / 0 failed; the rendered analysis pane exposes the compression-induced proxy-rank caveat. Raw log SHA-256: `16a4996a480db920185f25b03db6dd30cae19024a1bfe1d75087a3742a1425cf`. |
 | `git diff --check` | **PASS** |
 
-Raw focused-test log: [clinton-scale-centrality-quotient-audit-20261217.log](clinton-scale-centrality-quotient-audit-20261217.log).
+Raw focused-test logs: [clinton-scale-centrality-quotient-audit-20261217.log](clinton-scale-centrality-quotient-audit-20261217.log) and [centrality-compression-warning-ui-20261217.log](centrality-compression-warning-ui-20261217.log).
 
 ## Limits / next work
 
