@@ -1,0 +1,10 @@
+Task: Validate portal-structure hover summary preparation at scale
+Owner: Codex implementation session
+Source commit: 8b922cdeb2d0fe5e7790ecccaef8fa327d08f299
+Branch: codex/screen-centrality-rank-retention-20261217
+Input: deterministic synthetic 100,000-entity / 1,000,000-link stress fixture; not the Clinton corpus
+Command: CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1
+Exit: 0
+Result: PASS, 1 passed, 0 failed, 0 ignored; test runtime 4.60 s after 3m57s optimized build
+Observed: 100,000 entities / 1,000,000 links; 10,000 communities; 50 visible nodes; maximum preparation frame 6.047 ms; maximum warmed frame 1.081 ms. The sampled portal route audit was exact for all 2,862 compared ordered pairs (0 changed hops). Full screen reachability had 0 overstated / 0 understated pairs across 2,862 comparisons, but 2,804 shortest paths were shortened (maximum 9,942 hops). Screen betweenness rank remained FAIL: Spearman rho -0.492, top-four retention 0/4.
+Interpretation: The portal node summary change passes the bounded large-import preparation check. This does not establish analyst readability or path-distance / centrality fidelity. This synthetic fixture is not the real Clinton corpus; native GUI/GPU acceptance was not run.
