@@ -42973,6 +42973,10 @@ enum ScreenReachabilityAudit {
         compared_ordered_node_pairs: usize,
         overstated_pairs: usize,
         understated_pairs: usize,
+        compared_geodesic_pairs: usize,
+        shortened_geodesic_pairs: usize,
+        lengthened_geodesic_pairs: usize,
+        max_absolute_hop_delta: usize,
     },
     WorkBudgetExceeded,
     DirectionDataUnavailable,
@@ -42996,10 +43000,15 @@ fn dense_screen_reachability_audit(
             compared_ordered_node_pairs: 0,
             overstated_pairs: 0,
             understated_pairs: 0,
+            compared_geodesic_pairs: 0,
+            shortened_geodesic_pairs: 0,
+            lengthened_geodesic_pairs: 0,
+            max_absolute_hop_delta: 0,
         };
     }
-    // Count adjacency preparation, both reachability traversals, and screen
-    // scratch work. Full vector lengths make this conservative. Read lengths
+    // Count adjacency preparation, source and screen traversals, mapped-node
+    // distance aggregation, and screen scratch work. Full vector lengths make
+    // this conservative. Read lengths
     // only here: scanning a million source ties to decide that the audit is
     // over budget would defeat the purpose of bounded computation.
     let Some(graph_scan_work) = summaries
@@ -43085,40 +43094,46 @@ fn dense_screen_reachability_audit(
     let mut overstated_pairs = 0;
     let mut understated_pairs = 0;
     let mut compared_ordered_node_pairs = 0;
-    let mut source_seen_vertices = vec![false; hierarchy_vertex_to_node.len()];
-    let mut source_seen_nodes = vec![false; screen_node_count];
-    let mut pending_vertices = Vec::new();
-    let mut pending_nodes = Vec::new();
+    let mut source_distance = vec![usize::MAX; hierarchy_vertex_to_node.len()];
+    let mut source_node_distances = vec![usize::MAX; screen_node_count];
+    let mut pending_vertices = std::collections::VecDeque::new();
+    let mut screen_distance = vec![usize::MAX; screen_node_count];
+    let mut pending_nodes = std::collections::VecDeque::new();
+    let mut compared_geodesic_pairs = 0;
+    let mut shortened_geodesic_pairs = 0;
+    let mut lengthened_geodesic_pairs = 0;
+    let mut max_absolute_hop_delta = 0;
     for source_node in 0..screen_node_count {
-        source_seen_vertices.fill(false);
-        source_seen_nodes.fill(false);
+        source_distance.fill(usize::MAX);
         pending_vertices.clear();
         pending_nodes.clear();
         for &vertex in &vertices_by_screen_node[source_node] {
-            source_seen_vertices[vertex] = true;
-            pending_vertices.push(vertex);
+            source_distance[vertex] = 0;
+            pending_vertices.push_back(vertex);
         }
-        while let Some(vertex) = pending_vertices.pop() {
+        while let Some(vertex) = pending_vertices.pop_front() {
             for &neighbor in &hierarchy_outgoing[vertex] {
-                if !source_seen_vertices[neighbor] {
-                    source_seen_vertices[neighbor] = true;
-                    pending_vertices.push(neighbor);
-                    if let Some(Some(node)) = hierarchy_vertex_to_node.get(neighbor) {
-                        source_seen_nodes[*node] = true;
-                    }
+                if source_distance[neighbor] == usize::MAX {
+                    source_distance[neighbor] = source_distance[vertex].saturating_add(1);
+                    pending_vertices.push_back(neighbor);
                 }
             }
         }
-        source_seen_nodes[source_node] = true;
+        source_node_distances.fill(usize::MAX);
+        for (vertex, &distance) in source_distance.iter().enumerate() {
+            if let Some(Some(node)) = hierarchy_vertex_to_node.get(vertex) {
+                source_node_distances[*node] = source_node_distances[*node].min(distance);
+            }
+        }
 
-        let mut compressed_seen = vec![false; screen_node_count];
-        compressed_seen[source_node] = true;
-        pending_nodes.push(source_node);
-        while let Some(node) = pending_nodes.pop() {
+        screen_distance.fill(usize::MAX);
+        screen_distance[source_node] = 0;
+        pending_nodes.push_back(source_node);
+        while let Some(node) = pending_nodes.pop_front() {
             for &neighbor in &screen_outgoing[node] {
-                if !compressed_seen[neighbor] {
-                    compressed_seen[neighbor] = true;
-                    pending_nodes.push(neighbor);
+                if screen_distance[neighbor] == usize::MAX {
+                    screen_distance[neighbor] = screen_distance[node].saturating_add(1);
+                    pending_nodes.push_back(neighbor);
                 }
             }
         }
@@ -43127,10 +43142,26 @@ fn dense_screen_reachability_audit(
                 continue;
             }
             compared_ordered_node_pairs += 1;
-            match (source_seen_nodes[target_node], compressed_seen[target_node]) {
+            let source_hops = source_node_distances[target_node];
+            let source_reaches = source_hops != usize::MAX;
+            let compressed_reaches = screen_distance[target_node] != usize::MAX;
+            match (source_reaches, compressed_reaches) {
                 (false, true) => overstated_pairs += 1,
                 (true, false) => understated_pairs += 1,
                 _ => {}
+            }
+            if source_reaches && compressed_reaches {
+                compared_geodesic_pairs += 1;
+                let compressed_hops = screen_distance[target_node];
+                if compressed_hops < source_hops {
+                    shortened_geodesic_pairs += 1;
+                    max_absolute_hop_delta =
+                        max_absolute_hop_delta.max(source_hops - compressed_hops);
+                } else if compressed_hops > source_hops {
+                    lengthened_geodesic_pairs += 1;
+                    max_absolute_hop_delta =
+                        max_absolute_hop_delta.max(compressed_hops - source_hops);
+                }
             }
         }
     }
@@ -43138,6 +43169,10 @@ fn dense_screen_reachability_audit(
         compared_ordered_node_pairs,
         overstated_pairs,
         understated_pairs,
+        compared_geodesic_pairs,
+        shortened_geodesic_pairs,
+        lengthened_geodesic_pairs,
+        max_absolute_hop_delta,
     }
 }
 
@@ -45144,8 +45179,12 @@ fn dense_screen_modularity_suffix(overview: &DenseCommunityGraphOverview) -> Str
             compared_ordered_node_pairs,
             overstated_pairs,
             understated_pairs,
+            compared_geodesic_pairs,
+            shortened_geodesic_pairs,
+            lengthened_geodesic_pairs,
+            max_absolute_hop_delta,
         } => format!(
-            "reachability audit +{overstated_pairs}/-{understated_pairs} of {compared_ordered_node_pairs} ordered pairs"
+            "reachability audit +{overstated_pairs}/-{understated_pairs} of {compared_ordered_node_pairs}; geodesic shorter/longer {shortened_geodesic_pairs}/{lengthened_geodesic_pairs} of {compared_geodesic_pairs}, max Δ {max_absolute_hop_delta} hops"
         ),
         ScreenReachabilityAudit::WorkBudgetExceeded => {
             "reachability audit not computed · work budget".to_owned()
@@ -64025,6 +64064,11 @@ mod tests {
             hierarchy_vertex_to_node,
             summaries,
         );
+        let geodesic = floyd_screen_geodesic_distortion_oracle(
+            screen_node_count,
+            hierarchy_vertex_to_node,
+            summaries,
+        );
         assert_eq!(
             expected.1, expected_overstated,
             "{name}: oracle overstatements"
@@ -64043,6 +64087,10 @@ mod tests {
                 compared_ordered_node_pairs: expected.0,
                 overstated_pairs: expected.1,
                 understated_pairs: expected.2,
+                compared_geodesic_pairs: geodesic.0,
+                shortened_geodesic_pairs: geodesic.1,
+                lengthened_geodesic_pairs: geodesic.2,
+                max_absolute_hop_delta: geodesic.3,
             },
             "{name}: production reachability audit disagrees with Floyd–Warshall oracle"
         );
@@ -64080,6 +64128,10 @@ mod tests {
                 compared_ordered_node_pairs: 12,
                 overstated_pairs: 0,
                 understated_pairs: 0,
+                compared_geodesic_pairs: 6,
+                shortened_geodesic_pairs: 0,
+                lengthened_geodesic_pairs: 0,
+                max_absolute_hop_delta: 0,
             }
         );
     }
@@ -64111,6 +64163,10 @@ mod tests {
                 compared_ordered_node_pairs: 6,
                 overstated_pairs: 1,
                 understated_pairs: 0,
+                compared_geodesic_pairs: 2,
+                shortened_geodesic_pairs: 0,
+                lengthened_geodesic_pairs: 0,
+                max_absolute_hop_delta: 0,
             }
         );
     }
@@ -64254,14 +64310,24 @@ mod tests {
         // through 2 as if they were the same point. The X→Y geodesic shrinks
         // from three source arcs to two displayed arcs.
         let summaries = reachability_fixture_summaries(4, &[(0, 1), (1, 2), (2, 3)]);
+        let mapping = [Some(0), Some(1), Some(1), Some(2)];
         assert_eq!(
-            floyd_screen_geodesic_distortion_oracle(
-                3,
-                &[Some(0), Some(1), Some(1), Some(2)],
-                &summaries,
-            ),
+            floyd_screen_geodesic_distortion_oracle(3, &mapping, &summaries,),
             (3, 1, 0, 1),
             "one reachable ordered screen-node pair is shortened by one hop"
+        );
+        assert_eq!(
+            super::dense_screen_reachability_audit(3, &mapping, &summaries),
+            super::ScreenReachabilityAudit::Computed {
+                compared_ordered_node_pairs: 6,
+                overstated_pairs: 0,
+                understated_pairs: 0,
+                compared_geodesic_pairs: 3,
+                shortened_geodesic_pairs: 1,
+                lengthened_geodesic_pairs: 0,
+                max_absolute_hop_delta: 1,
+            },
+            "runtime bounded audit exposes geodesic distortion alongside reachability"
         );
     }
 
@@ -64349,7 +64415,9 @@ mod tests {
             overview.screen_reachability_audit,
             super::ScreenReachabilityAudit::Computed { .. }
         ));
-        assert!(super::dense_screen_modularity_suffix(&overview).contains("reachability audit"));
+        let audit_label = super::dense_screen_modularity_suffix(&overview);
+        assert!(audit_label.contains("reachability audit"));
+        assert!(audit_label.contains("geodesic shorter/longer"));
     }
 
     #[test]
