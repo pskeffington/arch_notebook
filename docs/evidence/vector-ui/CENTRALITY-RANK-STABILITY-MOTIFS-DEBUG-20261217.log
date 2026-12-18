@@ -1,0 +1,12 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
+
+running 1 test
+SCREEN_CENTRALITY_RANK_MOTIF name="hub fan contracted into hub group" singleton_nodes=6 spearman_rho=0.904 top4_retained=3/4
+SCREEN_CENTRALITY_RANK_MOTIF name="articulation with exact twin branches merged" singleton_nodes=7 spearman_rho=1.000 top4_retained=4/4
+SCREEN_CENTRALITY_RANK_MOTIF name="broker chain with local contraction" singleton_nodes=6 spearman_rho=1.000 top4_retained=4/4
+SCREEN_CENTRALITY_RANK_MOTIF name="diamond hub contracted with its first branch" singleton_nodes=7 spearman_rho=0.972 top4_retained=4/4
+test tests::screen_centrality_rank_matrix_covers_hub_and_articulation_motifs ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 360 filtered out; finished in 0.00s
+

@@ -64095,6 +64095,71 @@ mod tests {
         covariance / (first_variance * second_variance).sqrt()
     }
 
+    fn directed_screen_centrality_retention(
+        vertex_count: usize,
+        arcs: &[(usize, usize)],
+        hierarchy_vertex_to_screen_node: &[usize],
+    ) -> (f64, usize, usize) {
+        assert_eq!(vertex_count, hierarchy_vertex_to_screen_node.len());
+        let screen_node_count = hierarchy_vertex_to_screen_node
+            .iter()
+            .copied()
+            .max()
+            .map_or(0, |maximum| maximum + 1);
+        let mut source_outgoing = vec![Vec::new(); vertex_count];
+        let mut quotient_outgoing = vec![Vec::new(); screen_node_count];
+        for &(from, to) in arcs {
+            assert!(from < vertex_count && to < vertex_count);
+            source_outgoing[from].push(to);
+            let screen_from = hierarchy_vertex_to_screen_node[from];
+            let screen_to = hierarchy_vertex_to_screen_node[to];
+            if screen_from != screen_to {
+                quotient_outgoing[screen_from].push(screen_to);
+            }
+        }
+        for outgoing in source_outgoing.iter_mut().chain(&mut quotient_outgoing) {
+            outgoing.sort_unstable();
+            outgoing.dedup();
+        }
+        let (source_scores, _) = super::approximate_betweenness_nano(&source_outgoing);
+        let (quotient_scores, _) = super::approximate_betweenness_nano(&quotient_outgoing);
+        let mut members_per_screen_node = vec![0; screen_node_count];
+        for &screen_node in hierarchy_vertex_to_screen_node {
+            members_per_screen_node[screen_node] += 1;
+        }
+        let singleton_vertices: Vec<_> = hierarchy_vertex_to_screen_node
+            .iter()
+            .enumerate()
+            .filter_map(|(vertex, &screen_node)| {
+                (members_per_screen_node[screen_node] == 1).then_some(vertex)
+            })
+            .collect();
+        assert!(singleton_vertices.len() >= 4);
+        let source_singleton_scores: Vec<_> = singleton_vertices
+            .iter()
+            .map(|&vertex| source_scores[vertex])
+            .collect();
+        let quotient_singleton_scores: Vec<_> = singleton_vertices
+            .iter()
+            .map(|&vertex| quotient_scores[hierarchy_vertex_to_screen_node[vertex]])
+            .collect();
+        let spearman =
+            spearman_rank_correlation(&source_singleton_scores, &quotient_singleton_scores);
+        let top_four = |scores: &[u32]| {
+            let mut order: Vec<_> = (0..scores.len()).collect();
+            order.sort_unstable_by(|&first, &second| {
+                scores[second]
+                    .cmp(&scores[first])
+                    .then_with(|| first.cmp(&second))
+            });
+            order.into_iter().take(4).collect::<HashSet<_>>()
+        };
+        let source_top_four = top_four(&source_singleton_scores);
+        let quotient_top_four = top_four(&quotient_singleton_scores);
+        let top_four_retained = source_top_four.intersection(&quotient_top_four).count();
+        (spearman, top_four_retained, singleton_vertices.len())
+    }
+
     fn assert_screen_reachability_matches_floyd_oracle(
         name: &str,
         screen_node_count: usize,
@@ -64564,6 +64629,104 @@ mod tests {
             quotient_outgoing.len(),
             source_singleton_scores.len(),
         );
+    }
+
+    #[test]
+    fn screen_centrality_rank_matrix_covers_hub_and_articulation_motifs() {
+        let fixtures = [
+            (
+                "hub fan contracted into hub group",
+                8,
+                &[
+                    (0, 1),
+                    (0, 2),
+                    (0, 3),
+                    (0, 4),
+                    (1, 5),
+                    (2, 5),
+                    (3, 6),
+                    (4, 6),
+                    (5, 7),
+                    (6, 7),
+                ][..],
+                &[0, 0, 1, 2, 3, 4, 5, 6][..],
+                0.90,
+                0.91,
+                3,
+            ),
+            (
+                "articulation with exact twin branches merged",
+                9,
+                &[
+                    (0, 1),
+                    (1, 2),
+                    (2, 3),
+                    (2, 4),
+                    (3, 5),
+                    (4, 5),
+                    (5, 6),
+                    (6, 7),
+                    (7, 8),
+                ][..],
+                &[0, 1, 2, 3, 3, 4, 5, 6, 7][..],
+                0.99,
+                1.01,
+                4,
+            ),
+            (
+                "broker chain with local contraction",
+                8,
+                &[
+                    (0, 1),
+                    (1, 2),
+                    (2, 3),
+                    (3, 4),
+                    (4, 5),
+                    (5, 6),
+                    (6, 7),
+                    (2, 6),
+                ][..],
+                &[0, 1, 2, 3, 3, 4, 5, 6][..],
+                0.99,
+                1.01,
+                4,
+            ),
+            (
+                "diamond hub contracted with its first branch",
+                9,
+                &[
+                    (0, 1),
+                    (0, 2),
+                    (0, 3),
+                    (1, 4),
+                    (2, 4),
+                    (3, 5),
+                    (4, 6),
+                    (5, 6),
+                    (6, 7),
+                    (6, 8),
+                ][..],
+                &[0, 0, 1, 2, 3, 4, 5, 6, 7][..],
+                0.96,
+                0.99,
+                4,
+            ),
+        ];
+        for (name, vertex_count, arcs, mapping, min_rho, max_rho, expected_top_four) in fixtures {
+            let (rho, top_four_retained, singleton_count) =
+                directed_screen_centrality_retention(vertex_count, arcs, mapping);
+            assert!(
+                rho >= min_rho && rho <= max_rho,
+                "{name}: Spearman rho {rho} outside [{min_rho}, {max_rho}]"
+            );
+            assert_eq!(
+                top_four_retained, expected_top_four,
+                "{name}: top-four singleton retention"
+            );
+            println!(
+                "SCREEN_CENTRALITY_RANK_MOTIF name={name:?} singleton_nodes={singleton_count} spearman_rho={rho:.3} top4_retained={top_four_retained}/4"
+            );
+        }
     }
 
     #[test]

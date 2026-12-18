@@ -5,7 +5,7 @@
 - **Task / owner:** measure rank changes among source entities that remain singleton screen nodes / Codex implementer.
 - **Baseline:** `146f6cf3b7e52a536c79cf2978a9a0eb4d84b375` on `codex/ui-00-chart-nested-conditions`.
 - **Scope:** test-only directed motif and rank metric in `src/main.rs`; runtime scores and compression remain unchanged.
-- **Source digest:** `src/main.rs` SHA-256 `010e1747822a638346079fee4402e3daa430a4a50808f90f99ad69f3dbf43488`.
+- **Source digest:** `src/main.rs` SHA-256 `53d2f755c2b0e8977b523639ff85e5acae8419ee7492b982147addee3911ec8d`.
 - **Metric:** exact all-source directed Brandes scores from the app helper; Spearman rank correlation with average ranks for ties; top-four intersection among singleton nodes. Source and quotient scores are ranked within their own graph. Folded members are excluded rather than assigned an invented group score.
 
 ## Fixture and result
@@ -13,6 +13,17 @@
 The eight-node directed broker mesh contracts vertices 0 and 1 into one screen node. Six other vertices remain singletons. Among those singletons, source-vs-quotient score ordering has Spearman **ρ = 0.853**. The source and quotient top-four sets retain **3/4** entities. In particular, source vertex 4 outranks vertex 7 before contraction, while their screen-quotient centralities reverse that order.
 
 A separate 10,000-vertex directed chain contracts just the two middle vertices. Among the 9,998 surviving singleton vertices, sampled Brandes (64 deterministic sources) yields Spearman **ρ = 0.999938** and top-four retention **3/4**. Thus a very high global rank correlation can still miss one analyst-relevant top-four candidate.
+
+Four additional directed motifs exercise hub, articulation, chain, and diamond-hub structures:
+
+| Motif | Singleton candidates | Spearman ρ | Top-four retention |
+|---|---:|---:|---:|
+| Hub fan contracted into hub group | 6 | 0.904 | 3/4 |
+| Articulation with exact twin branches merged | 7 | 1.000 | 4/4 |
+| Broker chain with local contraction | 6 | 1.000 | 4/4 |
+| Diamond hub contracted with first branch | 7 | 0.972 | 4/4 |
+
+Focused matrix output: [motif rank log](CENTRALITY-RANK-STABILITY-MOTIFS-DEBUG-20261217.log).
 
 The exact displayed score vectors for singleton vertices 2–7 are:
 
@@ -33,7 +44,7 @@ Observed exit code: **0**, 1 passed. Raw focused output: [rank fixture log](CENT
 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- --test-threads=1
 ```
 
-The 10k focused test passed in 0.19 seconds; raw output: [10k rank log](CENTRALITY-RANK-STABILITY-10K-DEBUG-20261217.log). Full-suite command observed exit code: **0**. Result: **334 passed, 0 failed, 26 ignored**, 268.02 seconds. Raw output: [full debug suite log](CENTRALITY-RANK-STABILITY-FULL-DEBUG-20261217.log).
+The 10k focused test passed in 0.19 seconds; raw output: [10k rank log](CENTRALITY-RANK-STABILITY-10K-DEBUG-20261217.log). Four-motif matrix test: **1 passed**. Full-suite command observed exit code: **0**. Result: **335 passed, 0 failed, 26 ignored**, 263.27 seconds. Raw output: [full debug suite log](CENTRALITY-RANK-STABILITY-FULL-DEBUG-20261217.log).
 
 ## Limits and next work
 
