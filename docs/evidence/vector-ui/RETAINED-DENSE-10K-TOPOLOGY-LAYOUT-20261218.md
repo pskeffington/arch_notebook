@@ -1,7 +1,7 @@
 # Retained dense 10k topology layout replay — 2026-12-18
 
 **Task / owner:** Resume large-import graph readability QA and integrate graph structure with screen layout / Codex
-**Baseline:** `ce36690129b8a310844d66d767a8695970529adc` (`codex/screen-centrality-rank-retention-20261217`)
+**Baseline:** `e3f331ae2b47b5a37e9abb1f62766eaafd3ea7b8` (`codex/screen-centrality-rank-retention-20261217`)
 **Input:** `/home/sysadmin/.cache/arch-notebook-dense-10k.case.json`, retained fictional UI workload, 10,000 entities / 100,000 relationships. SHA-256 `8f7127eee91ab5ea912e0865755202f3b05b35d0347012774c056ddd948318a8`.
 **Scope:** Read-only replay of production community analysis and headless chart rendering, with current worktree changes to topology layout. The case is synthetic and is not the Clinton corpus.
 
@@ -28,11 +28,21 @@ Production analysis on this input produced 5,000 base groups and hierarchy level
 
 At auto-selected level 2/4, the complete source-summary scaffold contains 526 ties, equal to the 526 quotient pairs. All 526 have the certified two-edge-cut flag, so none can be omitted by the current structural-preservation rule. The scaffold has **165 weakly connected components** (largest size 5, 50 singletons). After quotient-volume placement, across the 63 currently visible detail ties, geometric proper crossings changed from **506 before layout** to **1 after layout**. Across the full overview scaffold, crossings changed from **24,717** to **73**. Median nearest-node distance changed from **10.817 px** to **14.411 px** after collision clearance. The layout expanded occupied area from `367857.1 px²` to `702585.4 px²`.
 
+## Proxy-anchor retention follow-up
+
+Screen compression now keeps the top proxy in each screen cell and up to four globally highest-ranked visible proxy representatives as standalone nodes. Each of those global anchors retains its source entity identity and source-graph betweenness for hover inspection. The `dense_screen_compression_keeps_top_ranked_proxy_anchors_explicit` regression puts two ranked proxies in one screen cell and verifies the second proxy is not folded into adjacent groups.
+
+The production overview portion of `tests::clinton_scale_dense_quotient_compresses_clusters_and_preserves_boundaries` uses a **generated synthetic fixture**, not the real Clinton corpus. It has 2,813 vertices and 6,173 records. It rendered 18 graph nodes, represented 2,091 proxy entities, retained all seven quotient bridges, and verified four distinct top-ranked proxy representatives remain visible with their own source IDs. The companion compression audit reported 40 nodes, group-rank Spearman ρ `0.819481`, and top-four rank retention `4/4`. These results show anchor visibility and rank behavior separately; they do not prove centrality preservation on a real corpus.
+
+The retained 10k synthetic layout case has no proxy representatives. Its `CENTRALITY RANK` result remains ρ `-0.072`, top-four retention `0/4`; the global proxy-anchor rule was not exercised by that case. A fresh real Clinton email corpus replay remains **NOT VERIFIED**.
+
 **Acceptance:**
 
 - **PASS:** incomplete edge pages are no longer used as if they define full connectivity; the full scaffold is built from hierarchy summaries and rendered with a clear directed-reachability limitation.
 - **PASS:** auto-LOD skips the 28-node, zero-tie tile-only candidate and opens at level 2/4 with 576 screen nodes and 63 visible external ties.
 - **PASS:** deterministic topology layout, quotient-volume component placement, and marker spacing run on the retained 576-node case; the 165-component partition and 821-node/two-component regressions pass.
+- **PASS:** the generated Clinton-scale production-overview fixture retains four globally top-ranked visible proxy anchors as separate nodes with their source identities; the two-proxy same-cell regression passes.
+- **FAIL:** rank preservation remains unproven for the actual corpus. In the retained 10k no-proxy case, the sampled screen centrality readout is ρ `-0.072` with `0/4` top-four overlap; preserving source proxy anchors does not itself repair quotient betweenness distortion.
 - **PASS:** crossing counts fell for the 63 detail ties (506 → 1) and the full overview scaffold (24,717 → 73); the overview SVG was rasterized and visually inspected. Median nearest-node spacing is 14.411 px.
 - **FAIL:** 576 nodes still need stronger visual hierarchy and analyst interaction for quick interpretation. The retained graph has 165 small components, so many island motifs remain compact. All 526 overview ties are cut separators in this case, so graph theory correctly prevents further edge removal; meaningful component summaries and focused drill-down remain the next improvement. Graph UI QA remains active and launch readability is not accepted yet.
 - **BLOCKED:** no native GPU/pointer review in this replay; no fresh Clinton corpus run.
@@ -56,7 +66,7 @@ cargo test --locked --offline \
 
 The opt-in retained-case replay after quotient-volume placement passed (`1 passed; 0 failed; 372 filtered out; finished in 11.48s`). The 165-component regression passed (`1 passed; 0 failed; 372 filtered out; finished in 0.27s`); it verifies a non-overlapping canvas partition, component containment, and area proportionality for unequal weights. The existing 821-node topology/component-separation regression passed previously (`1 passed; 0 failed; 371 filtered out; finished in 0.66s`). These are debug tests, not release benchmarks.
 
-The full offline suite passed after quotient-volume placement: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` → exit 0, `346 passed; 0 failed; 27 ignored`, finished in `104.56s`.
+The full offline suite passed after proxy-anchor retention: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` → exit 0, `346 passed; 0 failed; 27 ignored`, finished in `100.78s`. The focused `clinton_scale_dense_quotient_compresses_clusters_and_preserves_boundaries` test passed in `1.61s`, printing the synthetic production overview and four distinct proxy anchors. The focused same-cell proxy test also passed.
 
 The 100k-entity / 1m-link quotient canvas stress test passed after component tiling: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` → exit 0, `1 passed; 0 failed; 371 filtered out; finished in 46.83s`. It rendered 46 screen nodes and 47 overview edges; bounded dense-overview preparation measured `1.940 ms`, maximum initial preparation frame `30.967 ms`, and maximum warmed frame `8.796 ms`. This is a headless debug CPU stress run, not a GPU/native desktop measurement.
 
@@ -68,5 +78,5 @@ Unlabeled SVG/PNG layout previews were generated in `/tmp/arch-notebook-topology
 ## Handoff
 
 **Changed paths for this follow-up:** `src/main.rs`, `docs/notebook-workflows.md`, and this evidence report.
-**Unresolved risk:** the force layout and quotient-volume packing reduce crossings, but 576 nodes still need higher-level island summaries and analyst interaction. Avoid describing this view as launch-ready.
-**Next action:** expose component-level contact summaries and focused drill-down, then validate this layout against 100k/1m synthetic and Clinton corpus inputs without changing source-level graph claims.
+**Unresolved risk:** the force layout and quotient-volume packing reduce crossings, but 576 nodes still need higher-level island summaries and analyst interaction. Proxy node visibility is now stronger; centrality rank distortion remains and the real Clinton corpus has not been replayed.
+**Next action:** improve centrality-aware overview selection without changing source-level graph claims, then validate against 100k/1m synthetic and the real Clinton corpus.

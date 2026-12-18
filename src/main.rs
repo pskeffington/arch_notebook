@@ -42522,6 +42522,7 @@ const DENSE_COMMUNITY_GRAPH_TARGET_SCREEN_CELLS: f32 = 300.0;
 const DENSE_SCREEN_TOPOLOGY_LAYOUT_MIN_NODES: usize = 128;
 const DENSE_SCREEN_TOPOLOGY_LAYOUT_MAX_NODES: usize = 2_000;
 const DENSE_SCREEN_TOPOLOGY_LAYOUT_ITERATIONS: usize = 40;
+const DENSE_SCREEN_TOP_PROXY_ANCHOR_COUNT: usize = 4;
 
 /// Allocate canvas regions in proportion to each weak component's quotient
 /// volume (vertices plus distinct incident neighbors). Deterministic
@@ -46754,7 +46755,7 @@ fn dense_screen_portal_hop_label(audit: ScreenPortalHopAudit) -> String {
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. The CENTRALITY RANK audit compares sampled directed betweenness ranks on the screen quotient with the strongest source hierarchy-vertex descendant in each group. It reports Spearman rho and top-four retention as a rank-retention diagnostic; it does not claim a merged group has single-vertex centrality. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and internal directed shortest distances connect its portals, storing exact hop lengths inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Ordinary contractions do not preserve shortest paths or centrality values. The plain screen quotient does not preserve shortest paths or centrality values. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available; press Escape to clear it. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. The CENTRALITY RANK audit compares sampled directed betweenness ranks on the screen quotient with the strongest source hierarchy-vertex descendant in each group. It reports Spearman rho and top-four retention as a rank-retention diagnostic; it does not claim a merged group has single-vertex centrality. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and internal directed shortest distances connect its portals, storing exact hop lengths inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. The top-ranked proxy in each cell and the four highest-ranked visible proxy representatives globally remain explicit screen nodes. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Ordinary contractions do not preserve shortest paths or centrality values. The plain screen quotient does not preserve shortest paths or centrality values. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available; press Escape to clear it. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -47194,9 +47195,10 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     }
     // Proxy lists are already ordered by betweenness, participation,
     // cross-community spread, and degree. Keep the strongest visible proxy
-    // in each screen cell explicit; other proxy counts remain exact in the
-    // compressed node summary and may coarsen with their connected peers.
+    // in each screen cell and the top four visible representatives globally
+    // explicit; other proxy counts remain exact in compressed summaries.
     let mut proxy_representative_by_cell = HashMap::<(i32, i32), (usize, usize)>::new();
+    let mut globally_ranked_proxy_vertices = Vec::<(usize, usize)>::new();
     let ranked_proxies = analysis
         .hierarchy_proxy_representative_ranks
         .get(hierarchy_level)
@@ -47213,6 +47215,7 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             let Some(cell) = visible_cells.get(hierarchy_vertex).copied().flatten() else {
                 continue;
             };
+            globally_ranked_proxy_vertices.push((rank, hierarchy_vertex));
             proxy_representative_by_cell
                 .entry(cell)
                 .and_modify(|(best_rank, best_vertex)| {
@@ -47252,6 +47255,7 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             let Some(cell) = visible_cells.get(*hierarchy_vertex).copied().flatten() else {
                 continue;
             };
+            globally_ranked_proxy_vertices.push((rank, *hierarchy_vertex));
             proxy_representative_by_cell
                 .entry(cell)
                 .and_modify(|(best_rank, best_vertex)| {
@@ -47263,6 +47267,18 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                 .or_insert((rank, *hierarchy_vertex));
         }
     }
+    globally_ranked_proxy_vertices.sort_unstable();
+    let mut top_proxy_hierarchy_vertices = vec![false; topology_community_count];
+    let mut top_proxy_rank_by_hierarchy_vertex = vec![None; topology_community_count];
+    for &(rank, hierarchy_vertex) in globally_ranked_proxy_vertices
+        .iter()
+        .take(DENSE_SCREEN_TOP_PROXY_ANCHOR_COUNT)
+    {
+        if let Some(is_top_proxy) = top_proxy_hierarchy_vertices.get_mut(hierarchy_vertex) {
+            *is_top_proxy = true;
+            top_proxy_rank_by_hierarchy_vertex[hierarchy_vertex] = Some(rank);
+        }
+    }
 
     // Screen proximity alone is not enough to collapse graph vertices: that
     // can visually invent a relationship between disconnected communities.
@@ -47270,10 +47286,10 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     // quotient tie. Transitive merges therefore represent connected pieces of
     // the local quotient graph, and isolated vertices remain independently
     // inspectable. The top-ranked proxy and one undirected maximum-core
-    // representative per cell remain as anchors; articulation vertices stay
-    // explicit. Directional in/out-core values remain exact in aggregate
-    // ranges, so their separate anchor marks are unnecessary in compact LOD.
-    // Other proxy counts remain disclosed in each compressed node summary.
+    // representative per cell remain as anchors; up to four globally top-
+    // ranked proxy vertices and articulation vertices stay explicit too.
+    // Directional in/out-core values remain exact in aggregate ranges, so
+    // their separate anchor marks are unnecessary in compact LOD.
     // Use the precomputed topology shortlist so edge pagination cannot alter
     // node identity or topology.
     let mut protected_hierarchy_vertices = vec![false; topology_community_count];
@@ -47294,11 +47310,13 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                 .get(&cell)
                 .is_some_and(|(_, representative)| *representative == hierarchy_community)
         });
+        let is_top_proxy_anchor = top_proxy_hierarchy_vertices[hierarchy_community];
         let is_quotient_articulation = quotient_articulation_vertices
             .is_some_and(|vertices| vertices.contains(&hierarchy_community));
         protected_hierarchy_vertices[hierarchy_community] =
             is_core_representative
                 || is_proxy_representative
+                || is_top_proxy_anchor
                 || is_quotient_articulation
                 || base_communities.iter().any(|&community_id| {
                     let has_proxy =
@@ -47563,6 +47581,9 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         for (component, members) in weak_component_members.iter().enumerate() {
             if weak_component_sizes[component] > DENSE_TOPOLOGY_SMALL_COMPONENT_SUMMARY_LIMIT
                 || members.len() != weak_component_sizes[component]
+                || members
+                    .iter()
+                    .any(|&vertex| top_proxy_hierarchy_vertices[vertex])
             {
                 continue;
             }
@@ -47681,9 +47702,13 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                     .within_hierarchy_undirected_record_count
                     .saturating_add(undirected_records);
             }
-            if let Some((proxy_rank, representative)) = cell_proxy_representative
-                && representative == hierarchy_community
-            {
+            let proxy_anchor_rank = top_proxy_rank_by_hierarchy_vertex[hierarchy_community]
+                .or_else(|| {
+                    cell_proxy_representative.and_then(|(rank, representative)| {
+                        (representative == hierarchy_community).then_some(rank)
+                    })
+                });
+            if let Some(proxy_rank) = proxy_anchor_rank {
                 if let Some(proxy) = analysis.proxies.get(proxy_rank) {
                     node.proxy_anchor_entity_id = Some(proxy.entity_id);
                     node.proxy_anchor_betweenness_nano =
@@ -69049,6 +69074,37 @@ mod tests {
         );
         assert!(anchor_hover.contains("B→"));
         assert!(anchor_hover.contains("B↔"));
+        let mut ranked_proxy_hierarchy_vertices: Vec<_> = analysis
+            .hierarchy_proxy_representative_ranks
+            .get(hierarchy_level)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(vertex, rank)| rank.map(|rank| (rank, vertex)))
+            .collect();
+        ranked_proxy_hierarchy_vertices.sort_unstable();
+        let mut top_proxy_node_ids = HashSet::new();
+        for &(proxy_rank, hierarchy_vertex) in ranked_proxy_hierarchy_vertices
+            .iter()
+            .take(super::DENSE_SCREEN_TOP_PROXY_ANCHOR_COUNT)
+        {
+            let base_community = analysis.hierarchy_levels[hierarchy_level][hierarchy_vertex][0];
+            let node_id = rendered.community_to_node[base_community]
+                .expect("top-ranked proxy representative remains visible");
+            assert!(
+                top_proxy_node_ids.insert(node_id),
+                "top-ranked visible proxy representatives remain distinct graph nodes"
+            );
+            assert_eq!(
+                rendered.nodes[node_id].proxy_anchor_entity_id,
+                Some(analysis.proxies[proxy_rank].entity_id),
+                "each protected top proxy keeps its source identity in hover details"
+            );
+        }
+        println!(
+            "CLINTON_SCALE_PROXY_ANCHORS ranked_visible={}",
+            top_proxy_node_ids.len()
+        );
         assert_eq!(
             visible_bridge_count,
             analysis.hierarchy_bridges[hierarchy_level].len(),
@@ -82128,6 +82184,27 @@ mod tests {
             level_interaction_counts,
             app.chart_zoom,
         );
+        let mut top_proxy_hierarchy_vertices: Vec<_> = analysis
+            .hierarchy_proxy_representative_ranks
+            .get(expected_auto_level)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(vertex, rank)| rank.map(|rank| (rank, vertex)))
+            .collect();
+        top_proxy_hierarchy_vertices.sort_unstable();
+        let top_proxy_base_communities: Vec<_> = top_proxy_hierarchy_vertices
+            .iter()
+            .take(super::DENSE_SCREEN_TOP_PROXY_ANCHOR_COUNT)
+            .filter_map(|&(_, vertex)| {
+                analysis
+                    .hierarchy_levels
+                    .get(expected_auto_level)
+                    .and_then(|level| level.get(vertex))
+                    .and_then(|base_communities| base_communities.first())
+                    .copied()
+            })
+            .collect();
 
         let mut frame = eframe::Frame::_new_kittest();
         let viewport = egui::vec2(1_468.0, 952.0);
@@ -82168,6 +82245,41 @@ mod tests {
         let initial_group_count = overview.topology_community_count;
         let initial_node_count = overview.nodes.len();
         let initial_edge_count = overview.edges.len();
+        let top_proxy_nodes: Vec<_> = top_proxy_base_communities
+            .iter()
+            .filter_map(|&base_community| {
+                overview
+                    .community_to_node
+                    .get(base_community)
+                    .copied()
+                    .flatten()
+            })
+            .collect();
+        let distinct_top_proxy_nodes: std::collections::HashSet<_> =
+            top_proxy_nodes.iter().copied().collect();
+        println!(
+            "RETAINED_DENSE_PROXY_ANCHORS top_source_proxy_vertices={} distinct_visible_nodes={} screen_rank_top_four_retained={}",
+            top_proxy_nodes.len(),
+            distinct_top_proxy_nodes.len(),
+            match overview.screen_centrality_rank_audit {
+                super::ScreenCentralityRankAudit::Computed {
+                    top_four_retained, ..
+                } => {
+                    top_four_retained
+                }
+                _ => 0,
+            },
+        );
+        assert_eq!(
+            distinct_top_proxy_nodes.len(),
+            top_proxy_nodes.len(),
+            "the highest-ranked visible source proxy representatives remain separate screen nodes"
+        );
+        assert!(
+            top_proxy_nodes
+                .iter()
+                .all(|&node| overview.nodes[node].proxy_count > 0)
+        );
         let initial_layout_backbone_count =
             overview.layout_backbone_edges.as_ref().map_or(0, Vec::len);
         println!(
@@ -83106,7 +83218,7 @@ mod tests {
     }
 
     #[test]
-    fn dense_screen_compression_keeps_top_proxy_and_discloses_coarsened_proxy() {
+    fn dense_screen_compression_keeps_top_ranked_proxy_anchors_explicit() {
         let groups: Vec<_> = (0..4)
             .map(|index| vec![Uuid::from_u128(20_000 + index)])
             .collect();
@@ -83175,19 +83287,12 @@ mod tests {
             "the anchor keeps source-graph centrality"
         );
 
-        let secondary_proxy_node = overview.community_to_node[1]
-            .expect("secondary proxy remains represented after contraction");
+        let secondary_proxy_node =
+            overview.community_to_node[1].expect("top-four source proxy remains represented");
         assert_ne!(secondary_proxy_node, top_proxy_node);
         let secondary_node = &overview.nodes[secondary_proxy_node];
-        assert!(
-            secondary_node.communities.len() > 1,
-            "the lower-ranked proxy may coarsen with connected peers"
-        );
-        assert!(secondary_node.screen_modularity_merge_count > 0);
-        assert!(secondary_node.screen_modularity_merge_delta_q > 0.0);
-        let hover = super::dense_community_graph_node_hover_text(secondary_node);
-        assert!(hover.contains("directed-modularity adjacency merges="));
-        assert!(hover.contains("cumulative accepted ΔQ +"));
+        assert_eq!(secondary_node.communities, [1]);
+        assert_eq!(secondary_node.proxy_count, 1);
         assert!(
             overview
                 .nodes
@@ -83213,11 +83318,10 @@ mod tests {
             (recorded_merge_delta_q - visible_partition_delta_q).abs() < 0.000_002,
             "ordinary merge ΔQ should sum to the visible partition delta when no role folds occur: recorded={recorded_merge_delta_q}, visible={visible_partition_delta_q}"
         );
-        assert_eq!(secondary_node.proxy_count, 1);
-        assert_ne!(
+        assert_eq!(
             secondary_node.proxy_anchor_entity_id,
             Some(secondary_proxy.entity_id),
-            "the visible anchor score is not reassigned to the coarsened proxy"
+            "the second globally ranked visible proxy keeps its own source identity"
         );
     }
 
