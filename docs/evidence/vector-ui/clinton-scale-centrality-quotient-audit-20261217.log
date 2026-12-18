@@ -1,0 +1,10 @@
+   Compiling arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.23s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
+
+running 1 test
+test tests::clinton_scale_dense_quotient_compresses_clusters_and_preserves_boundaries ... CLINTON_SCALE_SCREEN_COMPRESSION vertices=2813 records=6173 compressed_nodes=39 protected_proxies=8 preserved_bridges=7 singleton_rank_rho=0.989796 singleton_top4_retained=4/4 singleton_count=21 group_max_member_rank_rho=0.824797 group_top4_retained=4/4 group_count=39
+CLINTON_SCALE_PRODUCTION_QUOTIENT entities=2813 records=6173 detected_base_communities=1251 quotient_vertices=1251 rendered_nodes=18 proxies=2091 visible_bridges=4
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 361 filtered out; finished in 1.85s

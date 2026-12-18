@@ -64229,6 +64229,57 @@ mod tests {
         (spearman, top_four_retained, singleton_vertices.len())
     }
 
+    fn directed_screen_group_centrality_retention(
+        vertex_count: usize,
+        arcs: &[(usize, usize)],
+        hierarchy_vertex_to_screen_node: &[usize],
+    ) -> (f64, usize, usize) {
+        assert_eq!(vertex_count, hierarchy_vertex_to_screen_node.len());
+        let screen_node_count = hierarchy_vertex_to_screen_node
+            .iter()
+            .copied()
+            .max()
+            .map_or(0, |maximum| maximum + 1);
+        let mut source_outgoing = vec![Vec::new(); vertex_count];
+        let mut quotient_outgoing = vec![Vec::new(); screen_node_count];
+        for &(from, to) in arcs {
+            assert!(from < vertex_count && to < vertex_count);
+            source_outgoing[from].push(to);
+            let (screen_from, screen_to) = (
+                hierarchy_vertex_to_screen_node[from],
+                hierarchy_vertex_to_screen_node[to],
+            );
+            if screen_from != screen_to {
+                quotient_outgoing[screen_from].push(screen_to);
+            }
+        }
+        for outgoing in source_outgoing.iter_mut().chain(&mut quotient_outgoing) {
+            outgoing.sort_unstable();
+            outgoing.dedup();
+        }
+        let (source_scores, _) = super::approximate_betweenness_nano(&source_outgoing);
+        let (quotient_scores, _) = super::approximate_betweenness_nano(&quotient_outgoing);
+        let mut strongest_source_member_score = vec![0; screen_node_count];
+        for (vertex, &screen_node) in hierarchy_vertex_to_screen_node.iter().enumerate() {
+            strongest_source_member_score[screen_node] =
+                strongest_source_member_score[screen_node].max(source_scores[vertex]);
+        }
+        let spearman = spearman_rank_correlation(&strongest_source_member_score, &quotient_scores);
+        let top_four = |scores: &[u32]| {
+            let mut order: Vec<_> = (0..scores.len()).collect();
+            order.sort_unstable_by(|&first, &second| {
+                scores[second]
+                    .cmp(&scores[first])
+                    .then_with(|| first.cmp(&second))
+            });
+            order.into_iter().take(4).collect::<HashSet<_>>()
+        };
+        let source_top_four = top_four(&strongest_source_member_score);
+        let quotient_top_four = top_four(&quotient_scores);
+        let top_four_retained = source_top_four.intersection(&quotient_top_four).count();
+        (spearman, top_four_retained, screen_node_count)
+    }
+
     fn assert_screen_reachability_matches_floyd_oracle(
         name: &str,
         screen_node_count: usize,
@@ -66881,8 +66932,52 @@ mod tests {
             .map(|vertex| super::quotient_screen_component_root(&mut compression.roots, vertex))
             .collect();
         let roots: HashSet<_> = compressed_roots.iter().copied().collect();
+        // Compare source-graph broker ranks with the actual compressed
+        // partition. This is a diagnostic, not a preservation assertion:
+        // betweenness is defined on a particular graph and contraction can
+        // legitimately change both scores and ranks.
+        let mut screen_roots: Vec<_> = roots.iter().copied().collect();
+        screen_roots.sort_unstable();
+        let screen_node_by_root: HashMap<_, _> = screen_roots
+            .into_iter()
+            .enumerate()
+            .map(|(screen_node, root)| (root, screen_node))
+            .collect();
+        let hierarchy_vertex_to_screen_node: Vec<_> = compressed_roots
+            .iter()
+            .map(|root| screen_node_by_root[root])
+            .collect();
+        let mut directed_arcs = Vec::with_capacity(edges.len() * 2);
+        for &(first, second, forward, reverse, _) in &edges {
+            if forward > 0 {
+                directed_arcs.push((first, second));
+            }
+            if reverse > 0 {
+                directed_arcs.push((second, first));
+            }
+        }
+        let (broker_rank_rho, top_four_retained, singleton_count) =
+            directed_screen_centrality_retention(
+                ENTITY_COUNT,
+                &directed_arcs,
+                &hierarchy_vertex_to_screen_node,
+            );
+        let (group_rank_rho, group_top_four_retained, group_count) =
+            directed_screen_group_centrality_retention(
+                ENTITY_COUNT,
+                &directed_arcs,
+                &hierarchy_vertex_to_screen_node,
+            );
+        assert!(
+            group_rank_rho >= 0.80,
+            "screen-group broker ordering regressed: source-member max vs quotient rho={group_rank_rho}"
+        );
+        assert_eq!(
+            group_top_four_retained, 4,
+            "all four strongest source-member groups remain in the quotient top four"
+        );
         println!(
-            "CLINTON_SCALE_SCREEN_COMPRESSION vertices={ENTITY_COUNT} records={RECORD_COUNT} compressed_nodes={} protected_proxies={} preserved_bridges={}",
+            "CLINTON_SCALE_SCREEN_COMPRESSION vertices={ENTITY_COUNT} records={RECORD_COUNT} compressed_nodes={} protected_proxies={} preserved_bridges={} singleton_rank_rho={broker_rank_rho:.6} singleton_top4_retained={top_four_retained}/4 singleton_count={singleton_count} group_max_member_rank_rho={group_rank_rho:.6} group_top4_retained={group_top_four_retained}/4 group_count={group_count}",
             roots.len(),
             proxies.len(),
             edges[RECORD_COUNT - (CLUSTER_COUNT - 1)..]
