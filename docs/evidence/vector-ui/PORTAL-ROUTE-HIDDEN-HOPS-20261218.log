@@ -1,0 +1,12 @@
+   Compiling arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.11s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
+
+running 4 tests
+test tests::portal_route_selection_resolves_and_retains_displayed_group_path ... ok
+test tests::portal_routes_map_structural_nodes_back_to_display_nodes_around_summary_tiles ... ok
+test tests::portal_transfer_summary_matches_all_four_vertex_digraph_oracles ... ok
+test tests::portal_transfer_summary_preserves_hops_through_a_folded_group ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 374 filtered out; finished in 0.39s
+
