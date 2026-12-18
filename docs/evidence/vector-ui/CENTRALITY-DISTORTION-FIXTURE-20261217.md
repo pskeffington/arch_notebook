@@ -22,4 +22,4 @@ Observed exit code: **0**, 1 passed. `cargo fmt --all` completed successfully.
 
 ## Limits and next work
 
-This small fixture establishes that quotient centrality is not source centrality. It is not a large-graph ranking stability study and does not compare sampled estimates, undirected scores, weighted paths, or analyst selections. Proxy rankings continue to refer to the source graph; screen summaries must not imply otherwise. Next, compare source-to-quotient rank correlation and top-k proxy retention over protected motifs and realistic dense imports.
+This small fixture establishes that quotient centrality is not source centrality. It is not a large-graph ranking stability study and does not compare sampled estimates, undirected scores, weighted paths, or analyst selections. Proxy rankings continue to refer to the source graph; screen summaries must not imply otherwise. A follow-up [rank-retention fixture](CENTRALITY-RANK-STABILITY-20261217.md) now measures one broker mesh. Broader topology families, sampled estimates, Clinton-scale rank retention, and analyst selections remain open.

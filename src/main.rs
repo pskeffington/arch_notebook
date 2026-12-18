@@ -64051,6 +64051,50 @@ mod tests {
         )
     }
 
+    fn average_descending_ranks(scores: &[u32]) -> Vec<f64> {
+        let mut order: Vec<_> = (0..scores.len()).collect();
+        order.sort_unstable_by(|&first, &second| {
+            scores[second]
+                .cmp(&scores[first])
+                .then_with(|| first.cmp(&second))
+        });
+        let mut ranks = vec![0.0; scores.len()];
+        let mut start = 0;
+        while start < order.len() {
+            let mut end = start + 1;
+            while end < order.len() && scores[order[start]] == scores[order[end]] {
+                end += 1;
+            }
+            let average_rank = (start + 1 + end) as f64 / 2.0;
+            for &index in &order[start..end] {
+                ranks[index] = average_rank;
+            }
+            start = end;
+        }
+        ranks
+    }
+
+    fn spearman_rank_correlation(first: &[u32], second: &[u32]) -> f64 {
+        assert_eq!(first.len(), second.len());
+        let first_ranks = average_descending_ranks(first);
+        let second_ranks = average_descending_ranks(second);
+        let mean = (first.len() as f64 + 1.0) / 2.0;
+        let covariance = first_ranks
+            .iter()
+            .zip(&second_ranks)
+            .map(|(first, second)| (first - mean) * (second - mean))
+            .sum::<f64>();
+        let first_variance = first_ranks
+            .iter()
+            .map(|rank| (rank - mean).powi(2))
+            .sum::<f64>();
+        let second_variance = second_ranks
+            .iter()
+            .map(|rank| (rank - mean).powi(2))
+            .sum::<f64>();
+        covariance / (first_variance * second_variance).sqrt()
+    }
+
     fn assert_screen_reachability_matches_floyd_oracle(
         name: &str,
         screen_node_count: usize,
@@ -64387,6 +64431,78 @@ mod tests {
         assert_eq!(source_directed[3], 250_000_000);
         assert_eq!(quotient_directed[2], 333_333_333);
         assert_ne!(source_directed[3], quotient_directed[2]);
+    }
+
+    #[test]
+    fn screen_quotient_centrality_rank_audit_measures_singleton_retention() {
+        let arcs = [
+            (0, 3),
+            (0, 4),
+            (1, 3),
+            (1, 5),
+            (1, 7),
+            (3, 6),
+            (3, 7),
+            (4, 5),
+            (5, 1),
+            (5, 4),
+            (6, 5),
+            (6, 7),
+            (7, 6),
+        ];
+        let mapping = [0, 0, 1, 2, 3, 4, 5, 6];
+        let mut source_outgoing = vec![Vec::new(); mapping.len()];
+        let mut quotient_outgoing = vec![Vec::new(); 7];
+        for (from, to) in arcs {
+            source_outgoing[from].push(to);
+            let (screen_from, screen_to) = (mapping[from], mapping[to]);
+            if screen_from != screen_to {
+                quotient_outgoing[screen_from].push(screen_to);
+            }
+        }
+        for outgoing in &mut quotient_outgoing {
+            outgoing.sort_unstable();
+            outgoing.dedup();
+        }
+        let (source_scores, source_count) = super::approximate_betweenness_nano(&source_outgoing);
+        let (quotient_scores, quotient_count) =
+            super::approximate_betweenness_nano(&quotient_outgoing);
+        assert_eq!((source_count, quotient_count), (8, 7));
+
+        // Compare only singleton vertices 2..7. The two members folded into
+        // screen group 0 intentionally have no fabricated group score.
+        let source_singleton_scores: Vec<_> = source_scores[2..].to_vec();
+        let quotient_singleton_scores: Vec<_> = (2..mapping.len())
+            .map(|vertex| quotient_scores[mapping[vertex]])
+            .collect();
+        let spearman =
+            spearman_rank_correlation(&source_singleton_scores, &quotient_singleton_scores);
+        assert!(
+            source_scores[4] > source_scores[7]
+                && quotient_scores[mapping[4]] < quotient_scores[mapping[7]],
+            "the fixture reverses the rank of surviving singleton brokers"
+        );
+        assert!(
+            spearman > 0.85 && spearman < 0.86,
+            "Spearman rho={spearman}"
+        );
+
+        let top_four = |scores: &[u32]| {
+            let mut order: Vec<_> = (0..scores.len()).collect();
+            order.sort_unstable_by(|&first, &second| {
+                scores[second]
+                    .cmp(&scores[first])
+                    .then_with(|| first.cmp(&second))
+            });
+            order.into_iter().take(4).collect::<HashSet<_>>()
+        };
+        let source_top_four = top_four(&source_singleton_scores);
+        let quotient_top_four = top_four(&quotient_singleton_scores);
+        let top_four_retained = source_top_four.intersection(&quotient_top_four).count();
+        assert_eq!(top_four_retained, 3);
+        println!(
+            "SCREEN_CENTRALITY_RANK_FIXTURE source_nodes=8 quotient_nodes=7 singleton_nodes=6 spearman_rho={spearman:.3} top4_retained={top_four_retained}/4 source_scores={source_singleton_scores:?} quotient_scores={quotient_singleton_scores:?}"
+        );
     }
 
     #[test]
