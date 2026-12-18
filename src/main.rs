@@ -42648,6 +42648,20 @@ fn dense_layout_screen_quotient_topologically(
             rect.top() + y * rect.height(),
         );
     }
+
+    // Force layout optimizes graph structure but does not guarantee marker
+    // clearance. Reuse the renderer's bounded collision resolver so dense
+    // quotients remain pickable and do not collapse into subpixel clusters.
+    let node_cells = vec![(0, 0); nodes.len()];
+    let component_scopes: Vec<_> = (0..nodes.len())
+        .map(|index| quotient_screen_component_root(&mut component_roots, index))
+        .collect();
+    separate_collocated_dense_community_nodes_in_scopes(
+        nodes,
+        &node_cells,
+        &component_scopes,
+        rect,
+    );
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -43221,6 +43235,8 @@ fn dense_community_graph_edge_hover_text(
 #[derive(Debug, Default)]
 struct DenseCommunityGraphOverview {
     nodes: Vec<DenseCommunityGraphNode>,
+    #[cfg(test)]
+    screen_layout_input_centers: Vec<egui::Pos2>,
     community_to_node: Vec<Option<usize>>,
     edges: Vec<DenseCommunityGraphEdge>,
     /// Full-quotient sparse edges used only when strict mode can certify
@@ -43228,6 +43244,10 @@ struct DenseCommunityGraphOverview {
     /// the paged detail surface for Show all ties.
     reachability_backbone_edges: Option<Vec<DenseCommunityGraphEdge>>,
     reachability_backbone_source_edge_count: usize,
+    /// Weak-connectivity scaffold used only to guide layout on a paged view.
+    /// These edges are not rendered as a reachability guarantee.
+    layout_backbone_edges: Option<Vec<DenseCommunityGraphEdge>>,
+    layout_backbone_source_edge_count: usize,
     overview_edge_indices: Vec<usize>,
     overview_uses_reachability_reduction: bool,
     aggregate_edges_complete: bool,
@@ -44684,6 +44704,85 @@ fn dense_community_graph_reachability_backbone_from_summaries(
     Some((backbone, source_edge_count))
 }
 
+/// Build a deterministic connectivity scaffold from the complete hierarchy
+/// summaries when the rendered edge list is paged. These edges guide only the
+/// layout; the UI continues to render and report the selected detail page.
+fn dense_community_graph_weak_connectivity_backbone_from_summaries(
+    node_count: usize,
+    hierarchy_vertex_to_node: &[Option<usize>],
+    summaries: &[HierarchyInteractionSummary],
+) -> Option<(Vec<DenseCommunityGraphEdge>, usize)> {
+    const MAX_SOURCE_EDGE_PAIRS: usize = 250_000;
+    if node_count == 0 || node_count > 16_384 {
+        return None;
+    }
+    let mut aggregate = BTreeMap::<(usize, usize), DenseCommunityGraphEdge>::new();
+    let mut scratch_overview = DenseCommunityGraphOverview::default();
+    for source_summary in summaries {
+        let (Some(Some(first_node)), Some(Some(second_node))) = (
+            hierarchy_vertex_to_node.get(source_summary.first_community),
+            hierarchy_vertex_to_node.get(source_summary.second_community),
+        ) else {
+            continue;
+        };
+        if first_node == second_node {
+            continue;
+        }
+        let pair = (
+            (*first_node).min(*second_node),
+            (*first_node).max(*second_node),
+        );
+        if !aggregate.contains_key(&pair) && aggregate.len() >= MAX_SOURCE_EDGE_PAIRS {
+            return None;
+        }
+        dense_community_graph_add_edge_summary(
+            &mut scratch_overview,
+            &mut aggregate,
+            *first_node,
+            *second_node,
+            *source_summary,
+            false,
+            false,
+        );
+    }
+
+    let source_edge_count = aggregate.len();
+    let mut source_edges: Vec<_> = aggregate.into_values().collect();
+    let mut order: Vec<_> = (0..source_edges.len()).collect();
+    order.sort_unstable_by(|&first, &second| {
+        source_edges[second]
+            .distinct_endpoint_pair_count
+            .cmp(&source_edges[first].distinct_endpoint_pair_count)
+            .then_with(|| {
+                source_edges[first]
+                    .first_node
+                    .cmp(&source_edges[second].first_node)
+            })
+            .then_with(|| {
+                source_edges[first]
+                    .second_node
+                    .cmp(&source_edges[second].second_node)
+            })
+    });
+    let mut roots: Vec<_> = (0..node_count).collect();
+    let mut selected = vec![false; source_edges.len()];
+    for index in order {
+        let edge = &source_edges[index];
+        let first_root = quotient_screen_component_root(&mut roots, edge.first_node);
+        let second_root = quotient_screen_component_root(&mut roots, edge.second_node);
+        if first_root != second_root {
+            roots[second_root] = first_root;
+            selected[index] = true;
+        }
+    }
+    let backbone = source_edges
+        .drain(..)
+        .enumerate()
+        .filter_map(|(index, edge)| selected[index].then_some(edge))
+        .collect();
+    Some((backbone, source_edge_count))
+}
+
 #[derive(Debug, Default)]
 struct DenseTopologyFocusRenderData {
     communities: HashSet<usize>,
@@ -45290,9 +45389,27 @@ fn separate_collocated_dense_community_nodes(
     node_cells: &[(i32, i32)],
     rect: egui::Rect,
 ) {
-    let mut nodes_by_cell = BTreeMap::<(i32, i32), Vec<usize>>::new();
+    separate_collocated_dense_community_nodes_in_scopes(
+        nodes,
+        node_cells,
+        &vec![0; nodes.len()],
+        rect,
+    );
+}
+
+fn separate_collocated_dense_community_nodes_in_scopes(
+    nodes: &mut [DenseCommunityGraphNode],
+    node_cells: &[(i32, i32)],
+    scopes: &[usize],
+    rect: egui::Rect,
+) {
+    let mut nodes_by_cell = BTreeMap::<(usize, i32, i32), Vec<usize>>::new();
     for (node_id, cell) in node_cells.iter().copied().enumerate() {
-        nodes_by_cell.entry(cell).or_default().push(node_id);
+        let scope = scopes.get(node_id).copied().unwrap_or(0);
+        nodes_by_cell
+            .entry((scope, cell.0, cell.1))
+            .or_default()
+            .push(node_id);
     }
     const SPATIAL_BUCKET_SIZE: f32 = 48.0;
     const PLACEMENT_STEP: f32 = 3.0;
@@ -45301,7 +45418,7 @@ fn separate_collocated_dense_community_nodes(
     let mut generated_ring = 0;
     let mut placed_by_spatial_bucket = HashMap::<(i32, i32), Vec<usize>>::new();
 
-    for node_ids in nodes_by_cell.values() {
+    for (&(_, _, _), node_ids) in &nodes_by_cell {
         let centroid = node_ids.iter().fold(egui::Vec2::ZERO, |sum, &node_id| {
             sum + nodes[node_id].center.to_vec2()
         }) / node_ids.len().max(1) as f32;
@@ -47982,14 +48099,14 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         }
     }
 
-    if preserve_sccs && !aggregate_edges_complete && edge_offset == 0 {
+    if !aggregate_edges_complete && edge_offset == 0 {
         if let Some(summaries) = analysis.hierarchy_interactions.get(hierarchy_level) {
             let low_strength_flags = focused_metrics.and_then(|data| {
                 data.focus_hierarchy_low_relative_strength_by_level
                     .get(hierarchy_level)
                     .map(Vec::as_slice)
             });
-            if let Some((backbone, source_edge_count)) =
+            let topology_backbone = if preserve_sccs {
                 dense_community_graph_reachability_backbone_from_summaries(
                     overview.nodes.len(),
                     &hierarchy_vertex_to_node,
@@ -47999,18 +48116,40 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                     quotient_two_edge_cut_scan_status,
                     low_strength_flags,
                 )
-            {
-                overview.reachability_backbone_edges = Some(backbone);
-                overview.reachability_backbone_source_edge_count = source_edge_count;
+            } else {
+                dense_community_graph_weak_connectivity_backbone_from_summaries(
+                    overview.nodes.len(),
+                    &hierarchy_vertex_to_node,
+                    summaries,
+                )
+            };
+            if let Some((backbone, source_edge_count)) = topology_backbone {
+                if preserve_sccs {
+                    overview.reachability_backbone_edges = Some(backbone);
+                    overview.reachability_backbone_source_edge_count = source_edge_count;
+                } else {
+                    overview.layout_backbone_edges = Some(backbone);
+                    overview.layout_backbone_source_edge_count = source_edge_count;
+                }
             }
         }
     }
 
     overview.edges = edges.into_values().collect();
+    #[cfg(test)]
+    {
+        overview.screen_layout_input_centers =
+            overview.nodes.iter().map(|node| node.center).collect();
+    }
     let topology_layout_edges = if aggregate_edges_complete {
         Some(overview.edges.as_slice())
-    } else {
+    } else if preserve_sccs {
         overview.reachability_backbone_edges.as_deref()
+    } else {
+        // A partial page cannot define connected components or force topology.
+        // The complete summary-derived backbone is used only as layout input;
+        // visible edges and interaction counts remain the bounded detail page.
+        overview.layout_backbone_edges.as_deref()
     };
     if let Some(topology_layout_edges) = topology_layout_edges {
         dense_layout_screen_quotient_topologically(
@@ -81593,6 +81732,282 @@ mod tests {
                 .zip(&repeated)
                 .all(|(first, second)| first.center == second.center)
         );
+    }
+
+    #[test]
+    #[ignore = "opt-in replay of the retained synthetic 10k native screenshot case"]
+    fn dense_screen_layout_replays_retained_10k_case_and_measures_crossings() {
+        fn orientation(a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> f32 {
+            (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        }
+        fn proper_crossing_count(
+            centers: &[egui::Pos2],
+            edges: &[super::DenseCommunityGraphEdge],
+        ) -> usize {
+            let mut crossings = 0;
+            for (first_index, first) in edges.iter().enumerate() {
+                let Some((&first_start, &first_end)) = centers
+                    .get(first.first_node)
+                    .zip(centers.get(first.second_node))
+                else {
+                    continue;
+                };
+                for second in edges.iter().skip(first_index + 1) {
+                    if first.first_node == second.first_node
+                        || first.first_node == second.second_node
+                        || first.second_node == second.first_node
+                        || first.second_node == second.second_node
+                    {
+                        continue;
+                    }
+                    let Some((&second_start, &second_end)) = centers
+                        .get(second.first_node)
+                        .zip(centers.get(second.second_node))
+                    else {
+                        continue;
+                    };
+                    let a = orientation(first_start, first_end, second_start);
+                    let b = orientation(first_start, first_end, second_end);
+                    let c = orientation(second_start, second_end, first_start);
+                    let d = orientation(second_start, second_end, first_end);
+                    if ((a > 1.0e-4 && b < -1.0e-4) || (a < -1.0e-4 && b > 1.0e-4))
+                        && ((c > 1.0e-4 && d < -1.0e-4) || (c < -1.0e-4 && d > 1.0e-4))
+                    {
+                        crossings += 1;
+                    }
+                }
+            }
+            crossings
+        }
+        fn nearest_neighbor_median(centers: &[egui::Pos2]) -> f32 {
+            let mut nearest: Vec<_> = centers
+                .iter()
+                .enumerate()
+                .filter_map(|(index, center)| {
+                    centers
+                        .iter()
+                        .enumerate()
+                        .filter(|(other_index, _)| *other_index != index)
+                        .map(|(_, other)| center.distance(*other))
+                        .min_by(f32::total_cmp)
+                })
+                .collect();
+            nearest.sort_unstable_by(f32::total_cmp);
+            nearest.get(nearest.len() / 2).copied().unwrap_or(0.0)
+        }
+        fn bounds_area(centers: &[egui::Pos2]) -> f32 {
+            let Some(first) = centers.first() else {
+                return 0.0;
+            };
+            let (mut min_x, mut max_x, mut min_y, mut max_y) = (first.x, first.x, first.y, first.y);
+            for center in &centers[1..] {
+                min_x = min_x.min(center.x);
+                max_x = max_x.max(center.x);
+                min_y = min_y.min(center.y);
+                max_y = max_y.max(center.y);
+            }
+            (max_x - min_x) * (max_y - min_y)
+        }
+        fn write_preview(
+            path: &std::path::Path,
+            centers: &[egui::Pos2],
+            edges: &[super::DenseCommunityGraphEdge],
+        ) {
+            use std::fmt::Write as _;
+            let mut svg = String::from(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1468\" height=\"952\" viewBox=\"0 0 1468 952\"><rect width=\"100%\" height=\"100%\" fill=\"#101820\"/>",
+            );
+            for edge in edges {
+                let (Some(first), Some(second)) =
+                    (centers.get(edge.first_node), centers.get(edge.second_node))
+                else {
+                    continue;
+                };
+                let stroke_width = (0.6
+                    + (edge.distinct_endpoint_pair_count.max(1) as f32).log2() * 0.25)
+                    .clamp(0.6, 2.2);
+                let _ = write!(
+                    svg,
+                    "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"#e3ad59\" stroke-opacity=\"0.62\" stroke-width=\"{stroke_width:.2}\"/>",
+                    first.x, first.y, second.x, second.y
+                );
+            }
+            for center in centers {
+                let _ = write!(
+                    svg,
+                    "<circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"3.4\" fill=\"#77a9bf\" stroke=\"#d4edf5\" stroke-width=\"0.8\"/>",
+                    center.x, center.y
+                );
+            }
+            svg.push_str("</svg>");
+            std::fs::write(path, svg).expect("write unlabeled synthetic graph preview");
+        }
+
+        let case_path = std::env::var("ARCH_NOTEBOOK_TOPOLOGY_LAYOUT_CASE")
+            .expect("set ARCH_NOTEBOOK_TOPOLOGY_LAYOUT_CASE to the retained synthetic 10k case");
+        let contents = std::fs::read_to_string(&case_path).expect("read retained synthetic case");
+        let case = serde_json::from_str::<super::CaseFile>(&contents)
+            .expect("retained synthetic case parses");
+        assert_eq!(case.entities.len(), 10_000);
+        assert_eq!(case.links.len(), 100_000);
+
+        let mut app = super::App::automation_context(case, &case_path);
+        app.page = super::WorkspacePage::Chart;
+        let context = egui::Context::default();
+        app.start_community_analysis(&context);
+        finish_community_analysis_worker(&mut app);
+        let analysis = app
+            .community_analysis
+            .as_deref()
+            .expect("retained case publishes production community analysis");
+        let level_interaction_counts: Vec<_> = analysis
+            .hierarchy_interactions
+            .iter()
+            .map(|interactions| {
+                (
+                    interactions.len(),
+                    interactions
+                        .iter()
+                        .map(|interaction| interaction.distinct_endpoint_pair_count)
+                        .sum::<usize>(),
+                )
+            })
+            .collect();
+        println!(
+            "RETAINED_DENSE_ANALYSIS base_groups={} hierarchy_group_counts={:?} interaction_pair_counts={:?} initial_zoom={:.4}",
+            analysis.groups.len(),
+            analysis
+                .hierarchy_levels
+                .iter()
+                .map(Vec::len)
+                .collect::<Vec<_>>(),
+            level_interaction_counts,
+            app.chart_zoom,
+        );
+
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = egui::vec2(1_468.0, 952.0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut time = 0.0;
+        let overview = loop {
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            time += 1.0 / 60.0;
+            let texts = collect_headless_texts(&shapes);
+            if texts.iter().any(|label| label.starts_with("GRAPH LOD ·"))
+                && let Some(cache) = app.topology_graph_overview_cache.as_ref()
+            {
+                println!("RETAINED_DENSE_UI_LABELS {texts:?}");
+                break &cache.overview;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the retained case produces its first topology overview"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+
+        let initial_level = overview.hierarchy_level;
+        let initial_group_count = overview.topology_community_count;
+        let initial_node_count = overview.nodes.len();
+        let initial_edge_count = overview.edges.len();
+        let initial_layout_backbone_count =
+            overview.layout_backbone_edges.as_ref().map_or(0, Vec::len);
+        println!(
+            "RETAINED_DENSE_DEFAULT level={}/{} groups={} nodes={} visible_edges={} layout_backbone_edges={}",
+            initial_level + 1,
+            overview.hierarchy_level_count,
+            initial_group_count,
+            initial_node_count,
+            initial_edge_count,
+            initial_layout_backbone_count,
+        );
+        let target_level = initial_level.saturating_sub(1);
+        let level_count = overview.hierarchy_level_count;
+
+        // The historical 821-node capture used this finer hierarchy level.
+        // Force the exact next level to check whether today's overview still
+        // contains a useful external quotient graph before evaluating layout.
+        app.chart_zoom = super::dense_topology_zoom_for_level(target_level, level_count);
+        app.chart_pan = egui::Vec2::ZERO;
+        app.sync_active_chart_viewport();
+        app.topology_graph_overview_cache = None;
+        let finer_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let overview = loop {
+            let shapes = render_headless_app_frame_at(
+                &context,
+                &mut app,
+                &mut frame,
+                time,
+                Vec::new(),
+                viewport,
+            );
+            time += 1.0 / 60.0;
+            let texts = collect_headless_texts(&shapes);
+            if texts.iter().any(|label| {
+                label.starts_with("GRAPH LOD ·")
+                    && label.contains(&format!("level {}/{}:", target_level + 1, level_count))
+            }) && let Some(cache) = app
+                .topology_graph_overview_cache
+                .as_ref()
+                .filter(|cache| cache.overview.hierarchy_level == target_level)
+            {
+                println!("RETAINED_DENSE_FINER_UI_LABELS {texts:?}");
+                break &cache.overview;
+            }
+            assert!(
+                std::time::Instant::now() < finer_deadline,
+                "the retained case produces its next finer topology overview"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+
+        let before = &overview.screen_layout_input_centers;
+        let after: Vec<_> = overview.nodes.iter().map(|node| node.center).collect();
+        assert_eq!(before.len(), after.len());
+        assert!(!overview.aggregate_edges_complete);
+        let edges = &overview.edges;
+        let layout_edges = overview
+            .layout_backbone_edges
+            .as_ref()
+            .expect("paged overview derives a complete source-summary layout backbone");
+        assert!(!layout_edges.is_empty());
+        let before_crossings = proper_crossing_count(before, edges);
+        let after_crossings = proper_crossing_count(&after, edges);
+        let before_nearest_median = nearest_neighbor_median(before);
+        let after_nearest_median = nearest_neighbor_median(&after);
+        let before_area = bounds_area(before);
+        let after_area = bounds_area(&after);
+        println!(
+            "RETAINED_DENSE_CASE topology_level={}/{} groups={} nodes={} visible_edges={} aggregate_edges_complete={} layout_backbone_edges={} source_quotient_edge_count={} visible_edge_crossings_before={} visible_edge_crossings_after={} nearest_neighbor_median_before_px={:.3} nearest_neighbor_median_after_px={:.3} bounds_area_before_px2={:.1} bounds_area_after_px2={:.1}",
+            overview.hierarchy_level + 1,
+            overview.hierarchy_level_count,
+            overview.topology_community_count,
+            after.len(),
+            edges.len(),
+            overview.aggregate_edges_complete,
+            layout_edges.len(),
+            overview.layout_backbone_source_edge_count,
+            before_crossings,
+            after_crossings,
+            before_nearest_median,
+            after_nearest_median,
+            before_area,
+            after_area,
+        );
+
+        if let Ok(artifact_dir) = std::env::var("ARCH_NOTEBOOK_TOPOLOGY_LAYOUT_ARTIFACT_DIR") {
+            let artifact_dir = std::path::Path::new(&artifact_dir);
+            std::fs::create_dir_all(artifact_dir).expect("create topology preview directory");
+            write_preview(&artifact_dir.join("retained-10k-before.svg"), before, edges);
+            write_preview(&artifact_dir.join("retained-10k-after.svg"), &after, edges);
+        }
     }
 
     #[test]
