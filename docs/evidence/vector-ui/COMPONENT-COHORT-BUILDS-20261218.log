@@ -1,0 +1,126 @@
+Task: Build Arch Notebook debug and release app binaries after component-cohort compression
+Owner: Codex implementation session
+Build artifact directory: /tmp/arch-notebook-target
+Commands: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo build --locked --offline` → exit 0 (dev profile 4.53 s); `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo build --release --locked --offline` → exit 0 (release profile 3m29s).
+Warnings: 17 existing dead-code warnings in both profiles; no build errors. The release command output follows.
+
+   Compiling arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
+warning: function `quotient_neighbors` is never used
+     --> src/main.rs:23299:4
+      |
+23299 | fn quotient_neighbors(
+      |    ^^^^^^^^^^^^^^^^^^
+      |
+      = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `community_count`, `cross_community_relationship_count`, `proxy_entity_count`, and `community_centers` are never read
+     --> src/main.rs:42641:5
+      |
+42636 | struct DenseEntityOverview {
+      |        ------------------- fields in this struct
+...
+42641 |     community_count: usize,
+      |     ^^^^^^^^^^^^^^^
+42642 |     cross_community_relationship_count: usize,
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+42643 |     proxy_entity_count: usize,
+      |     ^^^^^^^^^^^^^^^^^^
+42644 |     community_centers: HashMap<usize, egui::Pos2>,
+      |     ^^^^^^^^^^^^^^^^^
+      |
+      = note: `DenseEntityOverview` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: function `dense_community_graph_overview_edge_indices` is never used
+     --> src/main.rs:43065:4
+      |
+43065 | fn dense_community_graph_overview_edge_indices(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_community_graph_overview_edge_selection` is never used
+     --> src/main.rs:43072:4
+      |
+43072 | fn dense_community_graph_overview_edge_selection(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated function `new` is never used
+     --> src/main.rs:44713:8
+      |
+44712 | impl DenseCommunityGraphOverviewCacheKey {
+      | ---------------------------------------- associated function in this implementation
+44713 |     fn new(
+      |        ^^^
+
+warning: function `cached_dense_community_graph_overview` is never used
+     --> src/main.rs:44778:4
+      |
+44778 | fn cached_dense_community_graph_overview(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `deferred_async_dense_community_graph_overview` is never used
+     --> src/main.rs:44840:4
+      |
+44840 | fn deferred_async_dense_community_graph_overview(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `deferred_dense_community_graph_overview` is never used
+     --> src/main.rs:44935:4
+      |
+44935 | fn deferred_dense_community_graph_overview(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_topology_coarsest_overview_zoom` is never used
+     --> src/main.rs:45705:4
+      |
+45705 | fn dense_topology_coarsest_overview_zoom(level_count: usize) -> f32 {
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `directed_quotient_screen_component_roots` is never used
+     --> src/main.rs:46451:4
+      |
+46451 | fn directed_quotient_screen_component_roots(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `directed_quotient_screen_component_roots_with_scc` is never used
+     --> src/main.rs:46474:4
+      |
+46474 | fn directed_quotient_screen_component_roots_with_scc(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_community_graph_overview` is never used
+     --> src/main.rs:47439:4
+      |
+47439 | fn dense_community_graph_overview(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_community_graph_overview_with_focus` is never used
+     --> src/main.rs:47479:4
+      |
+47479 | fn dense_community_graph_overview_with_focus(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_community_graph_overview_with_focus_render_data` is never used
+     --> src/main.rs:47526:4
+      |
+47526 | fn dense_community_graph_overview_with_focus_render_data(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_visible_community_interactions` is never used
+     --> src/main.rs:49312:4
+      |
+49312 | fn dense_visible_community_interactions<'a>(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_visible_community_interactions_page` is never used
+     --> src/main.rs:49319:4
+      |
+49319 | fn dense_visible_community_interactions_page<'a>(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `detected_directed_community_hierarchy` is never used
+   --> src/community.rs:286:15
+    |
+286 | pub(super) fn detected_directed_community_hierarchy<'a, E, L>(
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `arch-notebook` (bin "arch-notebook") generated 17 warnings
+    Finished `release` profile [optimized] target(s) in 3m 29s

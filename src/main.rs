@@ -35050,7 +35050,7 @@ impl eframe::App for App {
                                     p.text(
                                         rect.left_top() + egui::vec2(16.0, 190.0),
                                         egui::Align2::LEFT_TOP,
-                                        "MOTIF TILE · badge = component count · components disconnected",
+                                        "COHORT TILE · badge = instances · shared graph profile; topology may differ",
                                         egui::FontId::proportional(8.0),
                                         egui::Color32::from_rgb(154, 207, 220),
                                     );
@@ -42580,8 +42580,7 @@ fn chart_link_cycle_candidates_from_indices(
 const AUTO_RELATIONSHIP_LABEL_LIMIT: usize = 36;
 const DENSE_CHART_RELATIONSHIP_LIMIT: usize = 2_000;
 const DENSE_CHART_ENTITY_LIMIT: usize = 1_000;
-// Exact canonicalization enumerates vertex relabelings; keep the bounded
-// graphlet matcher at five vertices (5! candidates per component).
+// Keep component cohort matching bounded to small weak components.
 const DENSE_TOPOLOGY_SMALL_COMPONENT_SUMMARY_LIMIT: usize = 5;
 const DENSE_TOPOLOGY_MIN_VISIBLE_LINKED_COMPONENT_SIZE: usize = 3;
 const DENSE_CHART_ENTITY_ORDER_WORKER_THRESHOLD: usize = 10_000;
@@ -42737,8 +42736,9 @@ fn dense_layout_screen_quotient_topologically(
     rect: egui::Rect,
     topology_complete: bool,
 ) {
+    let has_component_cohort_tiles = nodes.iter().any(|node| node.is_disconnected_component_tile);
     if !topology_complete
-        || nodes.len() < DENSE_SCREEN_TOPOLOGY_LAYOUT_MIN_NODES
+        || (nodes.len() < DENSE_SCREEN_TOPOLOGY_LAYOUT_MIN_NODES && !has_component_cohort_tiles)
         || nodes.len() > DENSE_SCREEN_TOPOLOGY_LAYOUT_MAX_NODES
         || edges.is_empty()
         || rect.width() <= 0.0
@@ -42930,8 +42930,8 @@ struct DenseCommunityGraphNode {
     /// This mark summarizes one or more complete small weak components at
     /// large overview LOD, retaining their internal ties in node details.
     is_disconnected_component_tile: bool,
-    /// Canonical directed graphlet represented by a repeated-component tile.
-    component_motif_summary: Option<String>,
+    /// Exact invariant profile for the disconnected components in this tile.
+    component_cohort_profile: Option<String>,
     center: egui::Pos2,
     entity_count: usize,
     /// Distinct adjacent on-screen quotient nodes, independent of edge paging.
@@ -47028,7 +47028,7 @@ fn dense_screen_reachability_label(overview: &DenseCommunityGraphOverview) -> St
         .any(|node| {
             node.is_disconnected_component_tile && node.quotient_connected_component_count > 1
         })
-        .then_some(" · motif tiles summarize disconnected components")
+        .then_some(" · component cohort tiles summarize disconnected components")
         .unwrap_or_default();
     match overview.screen_reachability_audit {
         ScreenReachabilityAudit::NotComputed => {
@@ -47118,7 +47118,7 @@ fn dense_screen_portal_hop_label(audit: ScreenPortalHopAudit) -> String {
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Repeated-component and isolate count tiles summarize graph instances but are not graph vertices, so structural Q, reachability, betweenness, and portal-route audits exclude those tiles and compare only actual displayed graph nodes. Screen ΔQ compares that partition with the same visible graph vertices left as separate quotient nodes, and the readout gives the included/total hierarchy-vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. The CENTRALITY RANK audit compares directed betweenness ranks using the same sampled source vertices in both graphs, mapping each source to its screen group; each group is compared with its strongest source hierarchy-vertex descendant. It reports Spearman rho and top-four retention as a rank-retention diagnostic; it does not claim a merged group has single-vertex centrality. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and internal directed shortest distances connect its portals, storing exact hop lengths inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. Component summary tiles have no single route identity; select an individual graph node for a route query. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. The top-ranked proxy in each cell, the four highest-ranked visible proxy representatives globally, and up to four highest non-zero sampled directed-betweenness hierarchy vertices remain explicit screen nodes. Betweenness anchors have a blue ring and hover rank; their visibility does not preserve compressed-graph centrality scores or ordering. Large overviews can show repeated-component graphlet tiles: eligible weak components of up to 5 hierarchy vertices are grouped only when their weighted directed adjacency matrices are isomorphic, while proxy and betweenness anchors remain explicit. The tile badge gives the motif multiplicity and hover details disclose its canonical directed arcs, represented groups, and internal ties. Each motif tile contains disconnected components only; no cross-component ties are introduced. Grouping is available only when a finer hierarchy level remains for drill-down. At the finest level, eligible linked components keep separate tiles and visible isolates may share a count tile. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Ordinary contractions do not preserve shortest paths or centrality values. The plain screen quotient does not preserve shortest paths or centrality values. CENTRALITY RANK reports n/a when either source or screen betweenness has no non-zero signal or no varying betweenness, rather than reporting a perfect rank match. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available. The route label separates hops hidden inside compressed groups from visible ties between groups, and each group on the route marks its internal hops; press Escape to clear it. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Component cohort and isolate count tiles summarize disconnected graph instances but are not graph vertices, so structural Q, reachability, betweenness, and portal-route audits exclude those tiles and compare only actual displayed graph nodes. Screen ΔQ compares that partition with the same visible graph vertices left as separate quotient nodes, and the readout gives the included/total hierarchy-vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. The CENTRALITY RANK audit compares directed betweenness ranks using the same sampled source vertices in both graphs, mapping each source to its screen group; each group is compared with its strongest source hierarchy-vertex descendant. It reports Spearman rho and top-four retention as a rank-retention diagnostic; it does not claim a merged group has single-vertex centrality. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and internal directed shortest distances connect its portals, storing exact hop lengths inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. Component summary tiles have no single route identity; select an individual graph node for a route query. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. The top-ranked proxy in each cell, the four highest-ranked visible proxy representatives globally, and up to four highest non-zero sampled directed-betweenness hierarchy vertices remain explicit screen nodes. Betweenness anchors have a blue ring and hover rank; their visibility does not preserve compressed-graph centrality scores or ordering. Large overviews can show component cohort tiles for eligible weak components of up to 5 hierarchy vertices. Cohorts share exact vertex count, directed arc weight, reciprocal-pair count, weak cycle rank, and directed SCC count; members may have different exact topology, which the tile hover discloses. Proxy and betweenness anchors remain explicit. Cohort tiles summarize disconnected instances only and add no cross-component ties. They are available when a finer hierarchy level remains for drill-down. At the finest level, eligible linked components keep separate tiles and visible isolates may share a count tile. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Ordinary contractions do not preserve shortest paths or centrality values. The plain screen quotient does not preserve shortest paths or centrality values. CENTRALITY RANK reports n/a when either source or screen betweenness has no non-zero signal or no varying betweenness, rather than reporting a perfect rank match. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available. The route label separates hops hidden inside compressed groups from visible ties between groups, and each group on the route marks its internal hops; press Escape to clear it. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -47133,6 +47133,7 @@ fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) ->
     })
 }
 
+#[cfg(test)]
 fn dense_small_component_motif_signature(
     vertex_count: usize,
     component_arcs: &[(usize, usize, usize, usize)],
@@ -47190,30 +47191,69 @@ fn dense_small_component_motif_signature(
     best.unwrap_or_else(|| vec![0])
 }
 
-fn dense_small_component_motif_description(signature: &[usize]) -> String {
-    let Some(&vertex_count) = signature.first() else {
-        return "empty component".to_owned();
-    };
-    let mut arcs = Vec::new();
-    for first in 0..vertex_count {
-        for second in 0..vertex_count {
-            let count = signature
-                .get(1 + first * vertex_count + second)
-                .copied()
-                .unwrap_or(0);
-            if count > 0 {
-                arcs.push(format!("{first}→{second} ×{count}"));
-            }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct DenseSmallComponentCohortKey {
+    vertex_count: usize,
+    directed_arc_weight: usize,
+    reciprocal_pair_count: usize,
+    weak_cycle_rank: usize,
+    strong_component_count: usize,
+}
+
+/// Group small disconnected components by exact graph invariants while
+/// allowing different isomorphism classes in one explicitly labeled cohort.
+/// No cross-component edge is introduced by this summary.
+fn dense_small_component_cohort_key(
+    vertex_count: usize,
+    component_arcs: &[(usize, usize, usize, usize)],
+) -> DenseSmallComponentCohortKey {
+    let mut directed_arc_weight = 0usize;
+    let mut reciprocal_pair_count = 0usize;
+    let mut arcs = Vec::with_capacity(component_arcs.len().saturating_mul(2));
+    let mut weak_edge_count = 0usize;
+    for &(first, second, forward, reverse) in component_arcs {
+        if first >= vertex_count || second >= vertex_count || first == second {
+            continue;
+        }
+        directed_arc_weight = directed_arc_weight
+            .saturating_add(forward)
+            .saturating_add(reverse);
+        reciprocal_pair_count =
+            reciprocal_pair_count.saturating_add(usize::from(forward > 0 && reverse > 0));
+        weak_edge_count = weak_edge_count.saturating_add(1);
+        if forward > 0 {
+            arcs.push((first, second));
+        }
+        if reverse > 0 {
+            arcs.push((second, first));
         }
     }
-    if arcs.is_empty() {
-        format!("{vertex_count} quotient vertex; no directed arcs (isolate motif)")
+    let strong_component_count = if vertex_count == 0 {
+        0
     } else {
-        format!(
-            "{vertex_count} quotient vertices; canonical directed arcs {}",
-            arcs.join(", ")
-        )
+        quotient_strongly_connected_components(vertex_count, &arcs)
+            .into_iter()
+            .max()
+            .map_or(0, |maximum| maximum.saturating_add(1))
+    };
+    DenseSmallComponentCohortKey {
+        vertex_count,
+        directed_arc_weight,
+        reciprocal_pair_count,
+        weak_cycle_rank: weak_edge_count.saturating_sub(vertex_count.saturating_sub(1)),
+        strong_component_count,
     }
+}
+
+fn dense_small_component_cohort_description(key: DenseSmallComponentCohortKey) -> String {
+    format!(
+        "component cohort profile: {} quotient vertices · directed arc weight {} · reciprocal pairs {} · weak cycle rank {} · directed SCCs {} · members may have different exact topology",
+        key.vertex_count,
+        key.directed_arc_weight,
+        key.reciprocal_pair_count,
+        key.weak_cycle_rank,
+        key.strong_component_count,
+    )
 }
 
 fn dense_community_graph_component_tile_badge_size(
@@ -47328,17 +47368,15 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         .map_or_else(String::new, |rank| {
             format!(" · sampled directed-betweenness anchor rank {}", rank + 1)
         });
-    let component_motif_summary = node
-        .component_motif_summary
+    let component_cohort_profile = node
+        .component_cohort_profile
         .as_ref()
-        .map_or_else(String::new, |summary| {
-            format!("; repeated component motif: {summary}")
-        });
+        .map_or_else(String::new, |summary| format!("; {summary}"));
     let compression_summary = if node.quotient_vertex_count > 1
         || node.is_disconnected_component_tile
     {
         format!(
-            "screen compression: {} quotient vertices represented across {} weakly connected component{}; exact directed role-equivalent vertices grouped={}; {}; {}; screen-folded ties={} distinct endpoint pairs / {} records ({} detected 2-edge-cut members); ties already internal to hierarchy groups={} endpoint pairs / {} records; ordinary merge rule=connected directed-modularity contraction constrained by conductance and structural cuts; role grouping adds no internal ties; component motif tiles count disconnected instances and do not imply connectivity between them or add cross-component ties; internal tie counts are retained{}",
+            "screen compression: {} quotient vertices represented across {} weakly connected component{}; exact directed role-equivalent vertices grouped={}; {}; {}; screen-folded ties={} distinct endpoint pairs / {} records ({} detected 2-edge-cut members); ties already internal to hierarchy groups={} endpoint pairs / {} records; ordinary merge rule=connected directed-modularity contraction constrained by conductance and structural cuts; role grouping adds no internal ties; component cohort tiles group disconnected instances by exact vertex count, directed arc weight, reciprocal-pair count, weak cycle rank, and directed SCC count; cohort members may differ in exact topology and no cross-component ties are added; internal tie counts are retained{}",
             node.quotient_vertex_count,
             node.quotient_connected_component_count,
             if node.quotient_connected_component_count == 1 {
@@ -47355,7 +47393,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
             node.within_hierarchy_distinct_pair_count,
             node.within_hierarchy_directed_record_count
                 + node.within_hierarchy_undirected_record_count,
-            component_motif_summary,
+            component_cohort_profile,
         )
     } else {
         format!(
@@ -48082,12 +48120,12 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     }
     let mut small_component_summary_cell = vec![None; weak_component_sizes.len()];
     let mut small_component_summary_root = vec![None; weak_component_sizes.len()];
-    let mut component_motif_summary_by_root = HashMap::<usize, String>::new();
+    let mut component_cohort_profile_by_root = HashMap::<usize, String>::new();
     if summarize_large_view_components {
         if hierarchy_level > 0 {
-            // Canonicalize eligible small weak components as weighted
-            // directed graphlets. Repeated graphlets share a count tile only
-            // while a finer hierarchy level is available for drill-down.
+            // Group eligible small weak components by exact graph invariants.
+            // Cohort members may have different exact topology; a finer level
+            // remains available for drill-down.
             let mut component_local_index = vec![usize::MAX; topology_community_count];
             for (component, members) in weak_component_members.iter().enumerate() {
                 if weak_component_sizes[component] <= DENSE_TOPOLOGY_SMALL_COMPONENT_SUMMARY_LIMIT
@@ -48119,22 +48157,21 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                     reverse,
                 ));
             }
-            let mut components_by_motif = BTreeMap::<Vec<usize>, Vec<usize>>::new();
+            let mut components_by_cohort =
+                BTreeMap::<DenseSmallComponentCohortKey, Vec<usize>>::new();
             for (component, members) in weak_component_members.iter().enumerate() {
                 if members.is_empty() || component_local_index[members[0]] == usize::MAX {
                     continue;
                 }
-                let signature = dense_small_component_motif_signature(
-                    members.len(),
-                    &component_arcs[component],
-                );
-                components_by_motif
-                    .entry(signature)
+                let cohort_key =
+                    dense_small_component_cohort_key(members.len(), &component_arcs[component]);
+                components_by_cohort
+                    .entry(cohort_key)
                     .or_default()
                     .push(component);
             }
-            for (motif_index, (signature, components)) in
-                components_by_motif.into_iter().enumerate()
+            for (motif_index, (cohort_key, components)) in
+                components_by_cohort.into_iter().enumerate()
             {
                 let mut center = egui::Pos2::ZERO;
                 let mut visible_count = 0.0_f32;
@@ -48162,9 +48199,9 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                     (center.y / screen_cell_size).floor() as i32,
                 );
                 let summary_root = topology_community_count.saturating_add(motif_index);
-                component_motif_summary_by_root.insert(
+                component_cohort_profile_by_root.insert(
                     summary_root,
-                    dense_small_component_motif_description(&signature),
+                    dense_small_component_cohort_description(cohort_key),
                 );
                 for component in components {
                     small_component_summary_cell[component] = Some(summary_cell);
@@ -48303,7 +48340,7 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         let node_id = overview.nodes.len();
         let mut node = DenseCommunityGraphNode::default();
         node.is_disconnected_component_tile = component_summary_root >= topology_community_count;
-        node.component_motif_summary = component_motif_summary_by_root
+        node.component_cohort_profile = component_cohort_profile_by_root
             .get(&component_summary_root)
             .cloned();
         let mut x = 0.0;
@@ -81951,15 +81988,14 @@ mod tests {
             "do not preserve shortest paths or centrality values",
             "CENTRALITY RANK reports n/a when either source or screen betweenness has no non-zero signal",
             "no varying betweenness",
-            "eligible weak components of up to 5 hierarchy vertices are grouped only when their weighted directed adjacency matrices are isomorphic",
-            "count tiles summarize graph instances but are not graph vertices",
+            "Component cohort and isolate count tiles summarize disconnected graph instances but are not graph vertices",
+            "Cohorts share exact vertex count, directed arc weight, reciprocal-pair count, weak cycle rank, and directed SCC count; members may have different exact topology",
             "structural Q, reachability, betweenness, and portal-route audits exclude those tiles",
             "Component summary tiles have no single route identity",
-            "Grouping is available only when a finer hierarchy level remains for drill-down",
+            "They are available when a finer hierarchy level remains for drill-down",
             "At the finest level, eligible linked components keep separate tiles",
             "visible isolates may share a count tile",
-            "Each motif tile contains disconnected components only",
-            "no cross-component ties are introduced",
+            "Cohort tiles summarize disconnected instances only and add no cross-component ties",
             "Zoom or click a group",
         ] {
             assert!(help.contains(phrase), "missing {phrase:?} in: {help}");
@@ -83958,7 +83994,7 @@ mod tests {
                 && node.is_disconnected_component_tile
                 && super::dense_community_graph_component_tile_badge(node).is_some()
                 && super::dense_community_graph_node_hover_text(node)
-                    .contains("component motif tiles count disconnected instances")
+                    .contains("component cohort tiles group disconnected instances")
         }));
         let mut pair_component_nodes = HashSet::new();
         for component in 0..PAIR_COMPONENT_COUNT {
@@ -84084,7 +84120,7 @@ mod tests {
             let texts = collect_headless_texts(&shapes);
             if texts
                 .iter()
-                .any(|text| text.starts_with("MOTIF TILE · badge = component count"))
+                .any(|text| text.starts_with("COHORT TILE · badge = instances"))
             {
                 break (shapes, texts);
             }
@@ -84098,7 +84134,7 @@ mod tests {
         let legend = component_tile_frame
             .1
             .iter()
-            .find(|text| text.starts_with("MOTIF TILE · badge = component count"))
+            .find(|text| text.starts_with("COHORT TILE · badge = instances"))
             .expect("component badge legend is in the production chart frame");
         assert!(headless_text_fits_clip(&component_tile_frame.0, legend));
         let graph_lod = component_tile_frame
@@ -84169,13 +84205,49 @@ mod tests {
     }
 
     #[test]
-    fn repeated_component_graphlets_group_isomorphic_directed_motifs_and_drill_down() {
+    fn component_cohort_invariants_can_match_nonisomorphic_digraphs() {
+        let first = [
+            (0, 1, 1, 0),
+            (0, 2, 1, 0),
+            (1, 2, 1, 0),
+            (2, 3, 1, 0),
+            (3, 0, 1, 0),
+        ];
+        let second = [
+            (0, 1, 1, 0),
+            (0, 2, 1, 0),
+            (1, 3, 1, 0),
+            (2, 3, 1, 0),
+            (3, 0, 1, 0),
+        ];
+        assert_ne!(
+            super::dense_small_component_motif_signature(4, &first),
+            super::dense_small_component_motif_signature(4, &second),
+            "the fixture contains distinct directed isomorphism classes"
+        );
+        let first_key = super::dense_small_component_cohort_key(4, &first);
+        let second_key = super::dense_small_component_cohort_key(4, &second);
+        assert_eq!(first_key, second_key);
+        assert_eq!(first_key.directed_arc_weight, 5);
+        assert_eq!(first_key.reciprocal_pair_count, 0);
+        assert_eq!(first_key.weak_cycle_rank, 2);
+        assert_eq!(first_key.strong_component_count, 1);
+        assert!(
+            super::dense_small_component_cohort_description(first_key)
+                .contains("members may have different exact topology")
+        );
+    }
+
+    #[test]
+    fn small_component_cohorts_group_graph_invariants_and_drill_down() {
         const ONE_WAY_COMPONENTS: usize = 100;
         const RECIPROCAL_COMPONENTS: usize = 100;
+        const NONISOMORPHIC_COHORT_COMPONENTS: usize = 2;
         const DIRECTED_CYCLE_COMPONENTS: usize = 10;
         const DIRECTED_CYCLE_WITH_CHORD_COMPONENTS: usize = 10;
         const ISOLATES: usize = 300;
         const VERTEX_COUNT: usize = (ONE_WAY_COMPONENTS + RECIPROCAL_COMPONENTS) * 2
+            + NONISOMORPHIC_COHORT_COMPONENTS * 4
             + (DIRECTED_CYCLE_COMPONENTS + DIRECTED_CYCLE_WITH_CHORD_COMPONENTS) * 5
             + ISOLATES;
         let mut neighbors = vec![Vec::new(); VERTEX_COUNT];
@@ -84206,7 +84278,32 @@ mod tests {
                 ..Default::default()
             });
         }
-        let five_vertex_start = (ONE_WAY_COMPONENTS + RECIPROCAL_COMPONENTS) * 2;
+        let four_vertex_cohort_start = (ONE_WAY_COMPONENTS + RECIPROCAL_COMPONENTS) * 2;
+        for component in 0..NONISOMORPHIC_COHORT_COMPONENTS {
+            let base = four_vertex_cohort_start + component * 4;
+            let edges: &[(usize, usize)] = if component == 0 {
+                &[(0, 1), (0, 2), (1, 2), (2, 3), (3, 0)]
+            } else {
+                &[(0, 1), (0, 2), (1, 3), (2, 3), (3, 0)]
+            };
+            for &(from, to) in edges {
+                let first = base + from;
+                let second = base + to;
+                neighbors[first].push(second);
+                neighbors[second].push(first);
+                interactions.push(super::HierarchyInteractionSummary {
+                    first_community: first,
+                    second_community: second,
+                    relationship_record_count: 1,
+                    first_to_second_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    distinct_first_to_second_arc_count: 1,
+                    source_interaction_count: 1,
+                    ..Default::default()
+                });
+            }
+        }
+        let five_vertex_start = four_vertex_cohort_start + NONISOMORPHIC_COHORT_COMPONENTS * 4;
         let five_vertex_component_count =
             DIRECTED_CYCLE_COMPONENTS + DIRECTED_CYCLE_WITH_CHORD_COMPONENTS;
         for component in 0..five_vertex_component_count {
@@ -84262,7 +84359,7 @@ mod tests {
             super::dense_community_graph_overview(&analysis, rect, 0.1, egui::Vec2::ZERO, 0, 1);
 
         println!(
-            "GRAPHLET_TILE_DIAGNOSTIC nodes={} summaries={:?}",
+            "COMPONENT_COHORT_TILE_DIAGNOSTIC nodes={} profiles={:?}",
             overview.nodes.len(),
             overview
                 .nodes
@@ -84271,11 +84368,15 @@ mod tests {
                 .map(|node| (
                     node.quotient_vertex_count,
                     node.quotient_connected_component_count,
-                    node.component_motif_summary.clone(),
+                    node.component_cohort_profile.clone(),
                 ))
                 .collect::<Vec<_>>()
         );
-        assert_eq!(overview.nodes.len(), 5, "one tile per exact directed motif");
+        assert_eq!(
+            overview.nodes.len(),
+            6,
+            "one tile per distinct cohort profile"
+        );
         assert!(
             overview.edges.is_empty(),
             "disconnected motifs add no cross ties"
@@ -84283,10 +84384,20 @@ mod tests {
         let node_for = |vertex: usize| overview.community_to_node[vertex].unwrap();
         let one_way = node_for(0);
         let reciprocal = node_for(ONE_WAY_COMPONENTS * 2);
+        let first_nonisomorphic = node_for(four_vertex_cohort_start);
+        let second_nonisomorphic = node_for(four_vertex_cohort_start + 4);
         let isolate = node_for(five_vertex_start + five_vertex_component_count * 5);
         let cycle = node_for(five_vertex_start);
         let cycle_with_chord = node_for(five_vertex_start + DIRECTED_CYCLE_COMPONENTS * 5);
         assert_ne!(one_way, reciprocal);
+        assert_eq!(
+            first_nonisomorphic, second_nonisomorphic,
+            "non-isomorphic weak components with the same cohort profile share a tile"
+        );
+        assert_eq!(
+            overview.nodes[first_nonisomorphic].quotient_connected_component_count,
+            2
+        );
         assert_ne!(one_way, isolate);
         assert_ne!(reciprocal, isolate);
         assert_ne!(cycle, cycle_with_chord);
@@ -84330,24 +84441,29 @@ mod tests {
             super::dense_community_graph_node_hover_text(&overview.nodes[reciprocal]);
         let isolate_hover = super::dense_community_graph_node_hover_text(&overview.nodes[isolate]);
         assert!(
-            one_way_hover.contains("repeated component motif"),
+            one_way_hover.contains("component cohort profile"),
             "{one_way_hover}"
         );
         assert!(
-            one_way_hover.contains("canonical directed arcs 1→0 ×1"),
+            one_way_hover.contains(
+                "directed arc weight 1 · reciprocal pairs 0 · weak cycle rank 0 · directed SCCs 2"
+            ),
             "{one_way_hover}"
         );
         assert!(
-            reciprocal_hover.contains("canonical directed arcs 0→1 ×1, 1→0 ×1"),
+            reciprocal_hover.contains(
+                "directed arc weight 2 · reciprocal pairs 1 · weak cycle rank 0 · directed SCCs 1"
+            ),
             "{reciprocal_hover}"
         );
         assert!(
             super::dense_community_graph_node_hover_text(&overview.nodes[cycle])
-                .contains("5 quotient vertices; canonical directed arcs"),
-            "five-vertex directed cycle motif has graph-derived hover detail"
+                .contains("component cohort profile: 5 quotient vertices · directed arc weight 5 · reciprocal pairs 0 · weak cycle rank 1 · directed SCCs 1"),
+            "five-vertex directed cycle cohort has graph-derived hover detail"
         );
         assert!(
-            isolate_hover.contains("no directed arcs (isolate motif)"),
+            isolate_hover
+                .contains("component cohort profile: 1 quotient vertices · directed arc weight 0"),
             "{isolate_hover}"
         );
         assert!(
@@ -84364,12 +84480,12 @@ mod tests {
                     ..
                 } if overstated_pairs == 0
             ),
-            "disconnected motif tiles have no external reachability and are excluded from path edges: {:?}",
+            "disconnected component cohort tiles have no external reachability and are excluded from path edges: {:?}",
             overview.screen_reachability_audit
         );
         assert!(
             super::dense_screen_reachability_label(&overview)
-                .contains("motif tiles summarize disconnected components")
+                .contains("component cohort tiles summarize disconnected components")
         );
         assert_eq!(
             overview.screen_modularity_visible_vertex_count, 0,

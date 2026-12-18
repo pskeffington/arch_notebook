@@ -1,0 +1,16 @@
+Task: Native visual and Clinton-corpus acceptance for component-cohort topology change
+Status: BLOCKED / NOT VERIFIED
+Date: 2026-12-18
+
+Native display probe:
+- Environment advertised DISPLAY=:0 and WAYLAND_DISPLAY=wayland-1.
+- `env -u WAYLAND_DISPLAY DISPLAY=:0 /tmp/arch-notebook-target/release/arch-notebook --open-case /home/sysadmin/.cache/arch-notebook-dense-10k.case.json --open-topology` did not produce a visible application process.
+- `xwininfo -root -tree` and `import -window root /tmp/arch-notebook-live-10k.png` both failed: unable to open display `:0` / unable to open X server `:0`.
+- Launching with the inherited Wayland environment failed with `WinitEventLoop ... WaylandError(Connection(NoCompositor))`.
+- No desktop screenshot or pointer acceptance is claimed.
+
+Corpus probe:
+- Search of /home/sysadmin, /tmp, /mnt, /media, and the user GVFS mount path found no Clinton case JSON, SQLite corpus, or source PDF. Matches were prior evidence JSON and test artifacts only.
+- The retained 10k workload used for the cohort replay is fictional and is not a substitute for the Clinton corpus.
+
+Next action: Repeat native screenshot/pointer review and real Clinton-corpus replay when the compositor and corpus mount are available.
