@@ -63906,6 +63906,112 @@ mod tests {
         (compared, overstated, understated)
     }
 
+    fn floyd_screen_geodesic_distortion_oracle(
+        screen_node_count: usize,
+        hierarchy_vertex_to_node: &[Option<usize>],
+        summaries: &[super::HierarchyInteractionSummary],
+    ) -> (usize, usize, usize, usize) {
+        const INF: usize = usize::MAX / 4;
+        let vertex_count = hierarchy_vertex_to_node.len();
+        let mut source = vec![vec![INF; vertex_count]; vertex_count];
+        let mut screen = vec![vec![INF; screen_node_count]; screen_node_count];
+        for (vertex, row) in source.iter_mut().enumerate() {
+            row[vertex] = 0;
+        }
+        for (node, row) in screen.iter_mut().enumerate() {
+            row[node] = 0;
+        }
+        for summary in summaries {
+            let first = summary.first_community;
+            let second = summary.second_community;
+            for (has_arc, from, to) in [
+                (
+                    summary.distinct_first_to_second_arc_count > 0
+                        || summary.first_to_second_record_count > 0
+                        || summary.undirected_record_count > 0,
+                    first,
+                    second,
+                ),
+                (
+                    summary.distinct_second_to_first_arc_count > 0
+                        || summary.second_to_first_record_count > 0
+                        || summary.undirected_record_count > 0,
+                    second,
+                    first,
+                ),
+            ] {
+                if !has_arc {
+                    continue;
+                }
+                source[from][to] = 1;
+                if let (Some(Some(from_node)), Some(Some(to_node))) = (
+                    hierarchy_vertex_to_node.get(from),
+                    hierarchy_vertex_to_node.get(to),
+                ) && from_node != to_node
+                {
+                    screen[*from_node][*to_node] = 1;
+                }
+            }
+        }
+        for pivot in 0..vertex_count {
+            for from in 0..vertex_count {
+                for to in 0..vertex_count {
+                    let through_pivot = source[from][pivot].saturating_add(source[pivot][to]);
+                    source[from][to] = source[from][to].min(through_pivot);
+                }
+            }
+        }
+        for pivot in 0..screen_node_count {
+            for from in 0..screen_node_count {
+                for to in 0..screen_node_count {
+                    let through_pivot = screen[from][pivot].saturating_add(screen[pivot][to]);
+                    screen[from][to] = screen[from][to].min(through_pivot);
+                }
+            }
+        }
+
+        let mut compared = 0;
+        let mut shortened_pairs = 0;
+        let mut lengthened_pairs = 0;
+        let mut max_absolute_delta = 0;
+        for from_node in 0..screen_node_count {
+            for to_node in 0..screen_node_count {
+                if from_node == to_node {
+                    continue;
+                }
+                let mut source_distance = INF;
+                for from in 0..vertex_count {
+                    if hierarchy_vertex_to_node[from] != Some(from_node) {
+                        continue;
+                    }
+                    for to in 0..vertex_count {
+                        if hierarchy_vertex_to_node[to] == Some(to_node) {
+                            source_distance = source_distance.min(source[from][to]);
+                        }
+                    }
+                }
+                let screen_distance = screen[from_node][to_node];
+                if source_distance == INF || screen_distance == INF {
+                    continue;
+                }
+                compared += 1;
+                if screen_distance < source_distance {
+                    shortened_pairs += 1;
+                    max_absolute_delta = max_absolute_delta.max(source_distance - screen_distance);
+                } else if screen_distance > source_distance {
+                    lengthened_pairs += 1;
+                    max_absolute_delta = max_absolute_delta.max(screen_distance - source_distance);
+                }
+            }
+        }
+        (
+            compared,
+            shortened_pairs,
+            lengthened_pairs,
+            max_absolute_delta,
+        )
+    }
+
     fn assert_screen_reachability_matches_floyd_oracle(
         name: &str,
         screen_node_count: usize,
@@ -64139,6 +64245,23 @@ mod tests {
             &repeated_summaries,
             0,
             0,
+        );
+    }
+
+    #[test]
+    fn screen_geodesic_oracle_measures_distance_shortening_from_quotient_transit() {
+        // Contracting 1 and 2 lets the screen path enter through 1 and exit
+        // through 2 as if they were the same point. The X→Y geodesic shrinks
+        // from three source arcs to two displayed arcs.
+        let summaries = reachability_fixture_summaries(4, &[(0, 1), (1, 2), (2, 3)]);
+        assert_eq!(
+            floyd_screen_geodesic_distortion_oracle(
+                3,
+                &[Some(0), Some(1), Some(1), Some(2)],
+                &summaries,
+            ),
+            (3, 1, 0, 1),
+            "one reachable ordered screen-node pair is shortened by one hop"
         );
     }
 
