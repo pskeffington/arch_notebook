@@ -43003,7 +43003,7 @@ fn dense_screen_reachability_audit(
     hierarchy_vertex_to_node: &[Option<usize>],
     summaries: &[HierarchyInteractionSummary],
 ) -> ScreenReachabilityAudit {
-    const MAX_REACHABILITY_AUDIT_WORK: usize = 250_000;
+    const MAX_REACHABILITY_AUDIT_WORK: usize = 20_000_000;
     if screen_node_count == 0 {
         return ScreenReachabilityAudit::Computed {
             compared_ordered_node_pairs: 0,
@@ -64800,9 +64800,9 @@ mod tests {
 
     #[test]
     fn screen_reachability_audit_reports_budget_and_direction_limits() {
-        let large_mapping: Vec<_> = (0..501).map(Some).collect();
+        let large_mapping: Vec<_> = (0..2_700).map(Some).collect();
         assert_eq!(
-            super::dense_screen_reachability_audit(501, &large_mapping, &[]),
+            super::dense_screen_reachability_audit(2_700, &large_mapping, &[]),
             super::ScreenReachabilityAudit::WorkBudgetExceeded
         );
 
@@ -65752,6 +65752,22 @@ mod tests {
             compressed_nodes < VERTEX_COUNT,
             "positive directed modularity should still condense a dense one-way band"
         );
+        let root_by_vertex: Vec<_> = (0..VERTEX_COUNT)
+            .map(|vertex| super::quotient_screen_component_root(&mut compression.roots, vertex))
+            .collect();
+        let mut screen_roots = root_by_vertex.clone();
+        screen_roots.sort_unstable();
+        screen_roots.dedup();
+        let root_to_screen_node: HashMap<_, _> = screen_roots
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(screen_node, root)| (root, screen_node))
+            .collect();
+        let hierarchy_vertex_to_node: Vec<_> = root_by_vertex
+            .iter()
+            .map(|root| Some(root_to_screen_node[root]))
+            .collect();
         drop(compression);
 
         let strict_started = std::time::Instant::now();
@@ -65782,6 +65798,60 @@ mod tests {
             strict_roots.len(),
             VERTEX_COUNT,
             "strict mode keeps every singleton SCC in its own screen node"
+        );
+        drop(strict_compression);
+        drop(arcs);
+        drop(components);
+
+        let summaries: Vec<_> = edges
+            .into_iter()
+            .map(
+                |(first, second, _, _, _)| super::HierarchyInteractionSummary {
+                    first_community: first,
+                    second_community: second,
+                    relationship_record_count: 1,
+                    first_to_second_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    distinct_first_to_second_arc_count: 1,
+                    ..Default::default()
+                },
+            )
+            .collect();
+        let reachability_started = std::time::Instant::now();
+        let audit = super::dense_screen_reachability_audit(
+            compressed_nodes,
+            &hierarchy_vertex_to_node,
+            &summaries,
+        );
+        let reachability_elapsed_ms = reachability_started.elapsed().as_secs_f64() * 1_000.0;
+        let super::ScreenReachabilityAudit::Computed {
+            compared_ordered_node_pairs,
+            overstated_pairs,
+            understated_pairs,
+            compared_geodesic_pairs,
+            shortened_geodesic_pairs,
+            lengthened_geodesic_pairs,
+            max_absolute_hop_delta,
+        } = audit
+        else {
+            panic!(
+                "four-node compression of a 100k/1m band fits the reachability audit budget: {audit:?}"
+            );
+        };
+        assert_eq!(
+            compared_ordered_node_pairs,
+            compressed_nodes * (compressed_nodes - 1)
+        );
+        assert!(
+            compared_geodesic_pairs <= compared_ordered_node_pairs,
+            "geodesic comparisons are limited to ordered pairs reachable in both graphs"
+        );
+        assert_eq!(
+            understated_pairs, 0,
+            "ordinary node contraction is a reachability supergraph"
+        );
+        println!(
+            "DIRECTED_SCC_BAND_100K_AUDIT screen_nodes={compressed_nodes} compared_pairs={compared_ordered_node_pairs} overstated={overstated_pairs} understated={understated_pairs} geodesic_shorter={shortened_geodesic_pairs} geodesic_longer={lengthened_geodesic_pairs} max_hop_delta={max_absolute_hop_delta} audit_ms={reachability_elapsed_ms:.3}"
         );
     }
 

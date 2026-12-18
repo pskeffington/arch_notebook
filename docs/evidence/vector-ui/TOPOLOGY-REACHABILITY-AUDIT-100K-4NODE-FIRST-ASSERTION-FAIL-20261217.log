@@ -1,0 +1,23 @@
+   Compiling arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
+    Finished `release` profile [optimized] target(s) in 3m 34s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/61d7f5861b49ab99/out/arch_notebook-61d7f5861b49ab99)
+
+running 1 test
+test tests::directed_scc_screen_compression_condenses_one_way_100k_node_band ... DIRECTED_SCC_BAND_100K vertices=100000 arcs=1000000 sccs=100000 compressed_nodes=4 condensation_ratio=25000.000 compression_ms=1196.742
+DIRECTED_SCC_BAND_100K_STRICT vertices=100000 arcs=1000000 sccs=100000 screen_nodes=100000 strict_compression_ms=763.660
+
+thread 'tests::directed_scc_screen_compression_condenses_one_way_100k_node_band' (56) panicked at src/main.rs:65845:9:
+assertion `left == right` failed
+  left: 6
+ right: 12
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    tests::directed_scc_screen_compression_condenses_one_way_100k_node_band
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 361 filtered out; finished in 2.03s
+
+error: test failed, to rerun pass `--bin arch-notebook`

@@ -1,0 +1,37 @@
+# Screen compression reachability audit — 2026-12-17
+
+## Handoff
+
+- **Task / owner:** connect screen-node compression diagnostics to directed graph reachability and hop-distance behavior / Codex.
+- **Source baseline:** `3c797aa5a6868d48b376ce3ec2702a7de090b59e` on `codex/ui-00-chart-nested-conditions`.
+- **Scope:** bounded audit budget, its early-rejection regression, and an extended 100k directed-DAG stress. Compression partition policy is unchanged.
+- **Changed paths:** `src/main.rs`, `README.md`, this report, and four raw logs linked below.
+
+## Why this change
+
+The reachability audit previously capped estimated work at 250,000. That caused the 100,000-vertex / 1,000,000-arc synthetic fixture to skip auditing even when compression reduced it to only four screen groups. The cap is now 20,000,000 estimated operations. The estimate includes hierarchy slots, source summaries, and screen nodes; a 2,700-node early-rejection regression confirms larger screen quotients still fail closed before adjacency construction.
+
+The 100k fixture has 100,000 singleton SCCs and exactly 1,000,000 directed arcs. Bounded compression forms four groups. The production audit compared all 12 ordered pairs between distinct groups and found **0 overstated** and **0 understated** reachability pairs. Six group pairs were reachable in both graphs; contraction shortened three geodesics, lengthened none, and the maximum hop-count delta was **9,989**. Thus quotient reachability passed this fixture, while within-group and node-level path lengths are plainly not preserved. This is a measured synthetic example, not a guarantee for arbitrary inputs.
+
+The production 10,000-SCC / 100,000-arc headless chart also computed and displayed the audit: 4 bounded screen groups, 12 ordered pairs, 0/0 reachability differences, 3/0 shorter/longer geodesics out of 6, and maximum delta 989. Strict 10,000-node and zoomed 2,180-node views reported “reachability audit not computed” because their work estimates exceed the cap; the UI discloses that status.
+
+## Verification
+
+- **PASS** — `cargo fmt --all -- --check` and `git diff --check` (exit 0).
+- **PASS** — `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline screen_reachability_audit -- --test-threads=1` (5 passed, 0 failed).
+- **PASS** — optimized 100k / 1m directed SCC compression plus reachability audit (1 passed, 0 failed). Bounded compression: 1,251.758 ms; strict: 829.251 ms; audit: 59.807 ms.
+- **PASS** — optimized 10k / 100k production headless canvas interaction (1 passed, 0 failed). Bounded overview max frame: 6.231 ms; strict first complete frame: 4.554 ms; zoomed first complete frame: 0.774 ms.
+
+Raw logs and SHA-256:
+
+- [100k release audit](TOPOLOGY-REACHABILITY-AUDIT-100K-4NODE-RELEASE-20261217.log) — `26c28c85c082bc65128315cee5eb8a6de5c41ca61985472afa7989022fa56105`
+- [100k debug audit](TOPOLOGY-REACHABILITY-AUDIT-100K-4NODE-DEBUG-20261217.log) — `3c461c78f4e88161eb7c9c05be1e12bd5fde78f45df49fb88ebe0ed73e0739f6`
+- [10k production canvas audit](TOPOLOGY-REACHABILITY-AUDIT-10K-CANVAS-RELEASE-20261217.log) — `5f908334002ce6aadde7330cdc8effa08bc8e3c613fcd7c39cf15addd4ceb9ed`
+- [first assertion failure](TOPOLOGY-REACHABILITY-AUDIT-100K-4NODE-FIRST-ASSERTION-FAIL-20261217.log) — `7d8fa9f33a7f63af1513a2bbad46f160d7bb3dcd7524f00f4f64eea702b7aeb8`. The initial test oracle incorrectly required geodesic comparisons for all ordered pairs, including pairs not reachable in the one-way DAG. The test was corrected to bound comparable geodesics by ordered pairs; the production audit itself was unchanged.
+
+## Acceptance and limits
+
+- **PASS:** the highly compressed four-group synthetic case now gets an actual directed reachability and hop-distance audit.
+- **PASS:** over-budget views remain explicitly uncomputed; no automatic pass is inferred from missing work.
+- **NOT VERIFIED:** Clinton email corpus, native desktop graph readability, and centrality/rank retention on real data.
+- The audit reports group-level existential reachability and shortest directed hops. It does not preserve paths within a compressed node, identify which source entities realize a quotient path, or guarantee betweenness/centrality preservation. Modularity and conductance criteria remain complementary diagnostics rather than substitutes for this audit.
