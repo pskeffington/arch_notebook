@@ -44832,6 +44832,69 @@ fn directed_quotient_modularity_merge_gain(
             / total_arc_weight as f64
 }
 
+// A compact deterministic MinHash sketch lets equal-modularity screen merges
+// prefer quotient vertices with overlapping distinct incoming/outgoing
+// neighborhoods without enumerating all wedges in a dense graph. This is a
+// scheduling tie-break only; it never makes an otherwise invalid merge pass.
+const DIRECTED_CONTACT_MINHASH_SEEDS: [u64; 4] = [
+    0x243f_6a88_85a3_08d3,
+    0x1319_8a2e_0370_7344,
+    0xa409_3822_299f_31d0,
+    0x082e_fa98_ec4e_6c89,
+];
+
+fn directed_contact_minhash_signatures(
+    vertex_count: usize,
+    edges: &[(usize, usize, usize, usize, bool)],
+) -> Vec<[[u64; 4]; 2]> {
+    let mut signatures = vec![[[u64::MAX; 4]; 2]; vertex_count];
+    for &(first, second, forward, reverse, _) in edges {
+        if first >= vertex_count || second >= vertex_count || first == second {
+            continue;
+        }
+        for (source, target, weight) in [(first, second, forward), (second, first, reverse)] {
+            if weight == 0 {
+                continue;
+            }
+            for (direction, vertex, neighbor) in [(0, source, target), (1, target, source)] {
+                let slots = &mut signatures[vertex][direction];
+                for (slot, seed) in slots.iter_mut().zip(DIRECTED_CONTACT_MINHASH_SEEDS) {
+                    let mut hash = (neighbor as u64) ^ seed;
+                    hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                    hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                    hash ^= hash >> 31;
+                    *slot = (*slot).min(hash);
+                }
+            }
+        }
+    }
+    signatures
+}
+
+fn directed_contact_minhash_overlap(first: &[[u64; 4]; 2], second: &[[u64; 4]; 2]) -> u8 {
+    first
+        .iter()
+        .zip(second)
+        .flat_map(|(first, second)| first.iter().zip(second))
+        .filter(|(first, second)| **first != u64::MAX && first == second)
+        .count() as u8
+}
+
+type DirectedScreenMergeCandidate = (bool, f64, u8, usize, usize, usize);
+
+fn directed_screen_merge_candidate_order(
+    first: &DirectedScreenMergeCandidate,
+    second: &DirectedScreenMergeCandidate,
+) -> std::cmp::Ordering {
+    first
+        .0
+        .cmp(&second.0)
+        .then_with(|| second.1.total_cmp(&first.1))
+        .then_with(|| second.2.cmp(&first.2))
+        .then_with(|| first.3.cmp(&second.3))
+        .then_with(|| first.4.cmp(&second.4))
+}
+
 fn quotient_screen_component_root(parent: &mut [usize], mut vertex: usize) -> usize {
     let start = vertex;
     while parent[vertex] != vertex {
@@ -45288,7 +45351,8 @@ fn directed_quotient_screen_component_roots_with_scc_policy(
     }
     let mut modularity_merge_count = vec![0_usize; vertex_count];
     let mut modularity_merge_delta_q = vec![0.0; vertex_count];
-    let mut candidates = Vec::new();
+    let contact_signatures = directed_contact_minhash_signatures(vertex_count, edges);
+    let mut candidates = Vec::<DirectedScreenMergeCandidate>::new();
     for (first, second, cross_weight) in merge_edges {
         if incompatible[first].contains(&second) {
             continue;
@@ -45314,20 +45378,22 @@ fn directed_quotient_screen_component_roots_with_scc_policy(
         if preserve_sccs && !same_strong_component {
             continue;
         }
-        candidates.push((!same_strong_component, gain, first, second, cross_weight));
+        let contact_overlap = directed_contact_minhash_overlap(
+            &contact_signatures[first],
+            &contact_signatures[second],
+        );
+        candidates.push((
+            !same_strong_component,
+            gain,
+            contact_overlap,
+            first,
+            second,
+            cross_weight,
+        ));
     }
-    candidates.sort_unstable_by(
-        |(first_cross_scc, first_gain, first_a, first_b, _),
-         (second_cross_scc, second_gain, second_a, second_b, _)| {
-            first_cross_scc
-                .cmp(second_cross_scc)
-                .then_with(|| second_gain.total_cmp(first_gain))
-                .then_with(|| first_a.cmp(second_a))
-                .then_with(|| first_b.cmp(second_b))
-        },
-    );
+    candidates.sort_unstable_by(directed_screen_merge_candidate_order);
 
-    for (_, _, first, second, _) in candidates {
+    for (_, _, _, first, second, _) in candidates {
         let first = quotient_screen_component_root(&mut parent, first);
         let second = quotient_screen_component_root(&mut parent, second);
         if first == second || incompatible[first].contains(&second) {
@@ -45767,7 +45833,7 @@ fn dense_screen_portal_hop_label(audit: ScreenPortalHopAudit) -> String {
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and stores exact directed hop distances inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. The plain screen quotient does not preserve shortest paths or centrality. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and stores exact directed hop distances inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. The plain screen quotient does not preserve shortest paths or centrality. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -66043,6 +66109,44 @@ mod tests {
         assert_eq!(
             super::directed_quotient_modularity_merge_gain(0, 1, 1, 1, 1, 2),
             -1.0
+        );
+    }
+
+    #[test]
+    fn directed_contact_minhash_overlap_respects_in_and_out_neighbors() {
+        let edges = [
+            (0, 2, 1, 0, false),
+            (1, 2, 1, 0, false),
+            (3, 0, 1, 0, false),
+            (3, 1, 1, 0, false),
+            (4, 5, 1, 0, false),
+            (6, 7, 1, 0, false),
+        ];
+        let signatures = super::directed_contact_minhash_signatures(8, &edges);
+
+        assert_eq!(
+            super::directed_contact_minhash_overlap(&signatures[0], &signatures[1]),
+            8,
+            "shared outgoing and incoming contacts match all four sketches per direction"
+        );
+        assert_eq!(
+            super::directed_contact_minhash_overlap(&signatures[4], &signatures[6]),
+            0,
+            "disjoint directed contact profiles do not receive overlap preference"
+        );
+    }
+
+    #[test]
+    fn directed_screen_merge_ties_prefer_contact_overlap_after_modularity() {
+        let lower_overlap = (false, 1.25, 2, 0, 1, 4);
+        let higher_overlap = (false, 1.25, 7, 2, 3, 4);
+        let higher_gain = (false, 1.26, 0, 4, 5, 4);
+
+        assert!(
+            super::directed_screen_merge_candidate_order(&higher_overlap, &lower_overlap).is_lt()
+        );
+        assert!(
+            super::directed_screen_merge_candidate_order(&higher_gain, &higher_overlap).is_lt()
         );
     }
 
