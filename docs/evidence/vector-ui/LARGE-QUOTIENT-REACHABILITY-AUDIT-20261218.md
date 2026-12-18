@@ -27,9 +27,10 @@ The optimized viewport stress passed its 16.7 ms frame limits: maximum preparati
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` | **PASS**, 1 passed / 0 failed. The production test asserts zero reachability overstatement / understatement, computed hop diagnostics, scoped Q, and the pair-estimate marker. |
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline screen_ -- --nocapture --test-threads=1` | **PASS**, 43 passed / 0 failed / 1 ignored; includes directed-compression graph oracles, reachability-vs-Floyd checks, and centrality / geodesic regressions. |
 | `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_screen_compression_conserves_aggregate_counts_across_edge_pages -- --exact --nocapture --test-threads=1` | **PASS**, 1 passed / 0 failed; screen totals remain conserved across edge pages. |
+| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline -- --test-threads=1` | **PASS**, 337 passed / 0 failed / 26 ignored on the current source. Full-suite log SHA-256: `17480d68fadda121b217f04956c0c0c30a0e2f0fc8a412f5a8a94dd04d97304e`. |
 | `git diff --check` | **PASS** |
 
-Raw large-case log SHA-256: `3c639da13599982892d46b903af29c431e0a2d6e27b94ff132e8c5d6d6126ba1` ([log](large-quotient-audit-100k-1m-release-20261218.log)). Focused screen regressions log SHA-256: `8c0be040c61b955f06b14b9306448896867fe3684413c02e49ee395b6f46cf2d` ([log](screen-compression-oracle-regressions-release-20261218.log)).
+Raw large-case log SHA-256: `3c639da13599982892d46b903af29c431e0a2d6e27b94ff132e8c5d6d6126ba1` ([log](large-quotient-audit-100k-1m-release-20261218.log)). Focused screen regressions log SHA-256: `8c0be040c61b955f06b14b9306448896867fe3684413c02e49ee395b6f46cf2d` ([log](screen-compression-oracle-regressions-release-20261218.log)). Full-suite log: [337 passed / 0 failed / 26 ignored](FULL-RELEASE-SUITE-20261218.log).
 
 ## Remaining verification
 
