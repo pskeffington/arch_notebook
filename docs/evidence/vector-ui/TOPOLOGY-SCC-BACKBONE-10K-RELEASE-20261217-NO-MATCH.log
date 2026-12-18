@@ -1,0 +1,7 @@
+    Finished `release` profile [optimized] target(s) in 0.40s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 362 filtered out; finished in 0.00s
+
