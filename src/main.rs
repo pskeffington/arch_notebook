@@ -1030,6 +1030,10 @@ struct CommunityAnalysis {
     /// Prepared with the hierarchy so frame-time screen compression does not
     /// scan every entity-level proxy or perform per-proxy UUID lookups.
     hierarchy_proxy_representative_ranks: Vec<Vec<Option<usize>>>,
+    /// Rank of each hierarchy vertex by sampled directed betweenness.
+    /// Prepared off the render path so screen compression can retain brokerage
+    /// vertices before merging without recalculating centrality every frame.
+    hierarchy_betweenness_representative_ranks: Vec<Vec<Option<usize>>>,
     /// Quotient bridge edges by hierarchy level. These graph cuts remain
     /// visible when screen-space coarsening merges other connected vertices.
     hierarchy_bridges: Vec<HashSet<(usize, usize)>>,
@@ -1202,6 +1206,76 @@ fn approximate_betweenness_nano(neighbors: &[Vec<usize>]) -> (Vec<u32>, usize) {
 
 fn approximate_undirected_betweenness_nano(neighbors: &[Vec<usize>]) -> (Vec<u32>, usize) {
     approximate_betweenness_nano(neighbors)
+}
+
+/// Rank hierarchy vertices by sampled directed betweenness before graph
+/// rendering. These ranks are used as a bounded set of screen-compression
+/// anchors; computing them here keeps graph traversal out of the UI frame.
+fn hierarchy_directed_betweenness_ranks(
+    hierarchy_interactions: &[Vec<HierarchyInteractionSummary>],
+    hierarchy_vertex_counts: &[usize],
+) -> Vec<Vec<Option<usize>>> {
+    const MAX_HIERARCHY_CENTRALITY_WORK: usize = 350_000_000;
+    hierarchy_interactions
+        .iter()
+        .zip(hierarchy_vertex_counts)
+        .map(|(summaries, &vertex_count)| {
+            if dense_screen_centrality_source_work_bound(vertex_count, summaries.len())
+                > MAX_HIERARCHY_CENTRALITY_WORK
+            {
+                return vec![None; vertex_count];
+            }
+            let mut outgoing = vec![Vec::new(); vertex_count];
+            for summary in summaries {
+                if summary.first_community >= vertex_count
+                    || summary.second_community >= vertex_count
+                    || summary.first_community == summary.second_community
+                {
+                    continue;
+                }
+                let has_structural_tie = summary.distinct_endpoint_pair_count > 0
+                    || summary.relationship_record_count > 0;
+                let has_direction = summary.distinct_first_to_second_arc_count > 0
+                    || summary.distinct_second_to_first_arc_count > 0
+                    || summary.first_to_second_record_count > 0
+                    || summary.second_to_first_record_count > 0
+                    || summary.undirected_record_count > 0;
+                if has_structural_tie && !has_direction {
+                    return vec![None; vertex_count];
+                }
+                if summary.distinct_first_to_second_arc_count > 0
+                    || summary.first_to_second_record_count > 0
+                    || summary.undirected_record_count > 0
+                {
+                    outgoing[summary.first_community].push(summary.second_community);
+                }
+                if summary.distinct_second_to_first_arc_count > 0
+                    || summary.second_to_first_record_count > 0
+                    || summary.undirected_record_count > 0
+                {
+                    outgoing[summary.second_community].push(summary.first_community);
+                }
+            }
+            for neighbors in &mut outgoing {
+                neighbors.sort_unstable();
+                neighbors.dedup();
+            }
+            let (scores, _) = approximate_betweenness_nano(&outgoing);
+            let mut order: Vec<_> = (0..vertex_count).collect();
+            order.sort_unstable_by(|first, second| {
+                scores[*second]
+                    .cmp(&scores[*first])
+                    .then_with(|| first.cmp(second))
+            });
+            let mut ranks = vec![None; vertex_count];
+            for (rank, vertex) in order.into_iter().enumerate() {
+                if scores[vertex] > 0 {
+                    ranks[vertex] = Some(rank);
+                }
+            }
+            ranks
+        })
+        .collect()
 }
 
 fn community_proxy_order(first: &CommunityProxy, second: &CommunityProxy) -> std::cmp::Ordering {
@@ -22771,6 +22845,10 @@ fn detected_community_analysis_snapshot(
         .collect();
     let (hierarchy_interactions, hierarchy_neighbors) =
         build_hierarchy_interactions(&interactions, &hierarchy_levels, groups.len());
+    let hierarchy_betweenness_representative_ranks = hierarchy_directed_betweenness_ranks(
+        &hierarchy_interactions,
+        &hierarchy_levels.iter().map(Vec::len).collect::<Vec<_>>(),
+    );
     let hierarchy_internal_volumes: Vec<Vec<usize>> = hierarchy_levels
         .iter()
         .map(|level_groups| {
@@ -22955,6 +23033,7 @@ fn detected_community_analysis_snapshot(
         hierarchy_internal_in_volumes,
         hierarchy_core_numbers,
         hierarchy_proxy_representative_ranks,
+        hierarchy_betweenness_representative_ranks,
         hierarchy_bridges,
         hierarchy_two_edge_cut_edges,
         hierarchy_two_edge_cut_merge_guard_edges,
@@ -34663,7 +34742,7 @@ impl eframe::App for App {
                         };
                         if dense_node_mode && !dense_node_detail_mode {
                             let dense_chart_hint = if topology_quotient_mode {
-                                "TOPOLOGY GRAPH · communities as nodes · edges=distinct pairs · merge=directed modularity+conductance, same-SCC first · amber=bridge · violet=cut pair · pink=weak tie · mint/violet=articulation · gold=proxy".to_owned()
+                                "TOPOLOGY GRAPH · communities as nodes · edges=distinct pairs · merge=directed modularity+conductance, same-SCC first · amber=bridge · violet=cut pair · pink=weak tie · mint/violet=articulation · gold=proxy · blue=betweenness anchor".to_owned()
                             } else if dense_node_overview {
                                 let visible_entities = dense_entity_overview.visible_entity_count;
                                 let visible_marks = dense_entity_overview.markers.len();
@@ -35894,7 +35973,7 @@ impl eframe::App for App {
                                         ),
                                     );
                                 }
-                                if node.proxy_count > 0 {
+                                if node.proxy_count > 0 || node.centrality_anchor_rank.is_some() {
                                     if let Some(stroke) =
                                         dense_community_graph_proxy_ring_stroke(node)
                                     {
@@ -42523,6 +42602,7 @@ const DENSE_SCREEN_TOPOLOGY_LAYOUT_MIN_NODES: usize = 128;
 const DENSE_SCREEN_TOPOLOGY_LAYOUT_MAX_NODES: usize = 2_000;
 const DENSE_SCREEN_TOPOLOGY_LAYOUT_ITERATIONS: usize = 40;
 const DENSE_SCREEN_TOP_PROXY_ANCHOR_COUNT: usize = 4;
+const DENSE_SCREEN_TOP_BETWEENNESS_ANCHOR_COUNT: usize = 4;
 
 /// Allocate canvas regions in proportion to each weak component's quotient
 /// volume (vertices plus distinct incident neighbors). Deterministic
@@ -42790,6 +42870,8 @@ struct DenseCommunityGraphNode {
     /// Identity of the highest-ranked proxy anchored to this screen node.
     /// Other proxy entities may still be included in `proxy_count`.
     proxy_anchor_entity_id: Option<Uuid>,
+    /// Best sampled directed-betweenness rank represented by this screen node.
+    centrality_anchor_rank: Option<usize>,
     /// Directed and undirected betweenness for the visible proxy anchor.
     proxy_anchor_betweenness_nano: Option<(u32, u32)>,
     /// Distinct entity and community contacts for the visible proxy anchor.
@@ -43256,9 +43338,11 @@ fn dense_community_graph_overview_is_dense(node_count: usize, edge_count: usize)
 }
 
 fn dense_community_graph_proxy_ring_stroke(node: &DenseCommunityGraphNode) -> Option<egui::Stroke> {
-    (node.proxy_count > 0).then(|| {
+    (node.proxy_count > 0 || node.centrality_anchor_rank.is_some()).then(|| {
         let color = if node.proxy_anchor_entity_id.is_some() {
             egui::Color32::from_rgb(245, 195, 94)
+        } else if node.centrality_anchor_rank.is_some() {
+            egui::Color32::from_rgb(111, 184, 211)
         } else {
             egui::Color32::from_rgba_unmultiplied(178, 137, 65, 150)
         };
@@ -46755,7 +46839,7 @@ fn dense_screen_portal_hop_label(audit: ScreenPortalHopAudit) -> String {
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. The CENTRALITY RANK audit compares sampled directed betweenness ranks on the screen quotient with the strongest source hierarchy-vertex descendant in each group. It reports Spearman rho and top-four retention as a rank-retention diagnostic; it does not claim a merged group has single-vertex centrality. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and internal directed shortest distances connect its portals, storing exact hop lengths inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. The top-ranked proxy in each cell and the four highest-ranked visible proxy representatives globally remain explicit screen nodes. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Ordinary contractions do not preserve shortest paths or centrality values. The plain screen quotient does not preserve shortest paths or centrality values. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available; press Escape to clear it. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. The CENTRALITY RANK audit compares sampled directed betweenness ranks on the screen quotient with the strongest source hierarchy-vertex descendant in each group. It reports Spearman rho and top-four retention as a rank-retention diagnostic; it does not claim a merged group has single-vertex centrality. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and internal directed shortest distances connect its portals, storing exact hop lengths inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. The top-ranked proxy in each cell, the four highest-ranked visible proxy representatives globally, and up to four highest non-zero sampled directed-betweenness hierarchy vertices remain explicit screen nodes. Betweenness anchors have a blue ring and hover rank; their visibility does not preserve compressed-graph centrality scores or ordering. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Ordinary contractions do not preserve shortest paths or centrality values. The plain screen quotient does not preserve shortest paths or centrality values. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available; press Escape to clear it. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -46858,6 +46942,11 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
             contacts.distinct_in_community_contacts,
         )
     });
+    let centrality_anchor = node
+        .centrality_anchor_rank
+        .map_or_else(String::new, |rank| {
+            format!(" · sampled directed-betweenness anchor rank {}", rank + 1)
+        });
     let compression_summary = if node.quotient_vertex_count > 1
         || node.is_disconnected_component_tile
     {
@@ -46890,7 +46979,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         )
     };
     format!(
-        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · boundary records: {} directed in / {} directed out / {} undirected · {} proxy entities{}{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} · screen compression details: {} · screen-folded layer: {} interaction groups / {} endpoint pairs / {} records ({} directed, {} undirected) · hierarchy-internal layer: {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
+        "{} detected communities · {} entities · {} distinct neighboring on-screen groups · boundary records: {} directed in / {} directed out / {} undirected · {} proxy entities{}{}{} · {} entity articulation points · {} quotient articulation communities · {} · {} · {} · {} · screen compression details: {} · screen-folded layer: {} interaction groups / {} endpoint pairs / {} records ({} directed, {} undirected) · hierarchy-internal layer: {} endpoint pairs / {} records ({} directed, {} undirected) · click to zoom or inspect members",
         node.communities.len(),
         node.entity_count,
         node.distinct_neighbor_node_count,
@@ -46900,6 +46989,7 @@ fn dense_community_graph_node_hover_text_with_proxy_anchor(
         node.proxy_count,
         proxy_anchor,
         proxy_anchor_contacts,
+        centrality_anchor,
         node.articulation_count,
         node.quotient_articulation_count,
         core_summary,
@@ -47279,6 +47369,28 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             top_proxy_rank_by_hierarchy_vertex[hierarchy_vertex] = Some(rank);
         }
     }
+    let hierarchy_betweenness_ranks = analysis
+        .hierarchy_betweenness_representative_ranks
+        .get(hierarchy_level)
+        .filter(|ranks| ranks.len() == topology_community_count);
+    let mut top_betweenness_hierarchy_vertices = vec![false; topology_community_count];
+    let mut betweenness_rank_by_hierarchy_vertex = vec![None; topology_community_count];
+    if let Some(ranks) = hierarchy_betweenness_ranks {
+        let mut ranked_vertices: Vec<_> = ranks
+            .iter()
+            .enumerate()
+            .filter_map(|(vertex, rank)| rank.map(|rank| (rank, vertex)))
+            .filter(|(_, vertex)| visible_cells[*vertex].is_some())
+            .collect();
+        ranked_vertices.sort_unstable();
+        for (rank, hierarchy_vertex) in ranked_vertices
+            .into_iter()
+            .take(DENSE_SCREEN_TOP_BETWEENNESS_ANCHOR_COUNT)
+        {
+            top_betweenness_hierarchy_vertices[hierarchy_vertex] = true;
+            betweenness_rank_by_hierarchy_vertex[hierarchy_vertex] = Some(rank);
+        }
+    }
 
     // Screen proximity alone is not enough to collapse graph vertices: that
     // can visually invent a relationship between disconnected communities.
@@ -47287,7 +47399,8 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     // the local quotient graph, and isolated vertices remain independently
     // inspectable. The top-ranked proxy and one undirected maximum-core
     // representative per cell remain as anchors; up to four globally top-
-    // ranked proxy vertices and articulation vertices stay explicit too.
+    // ranked proxy and sampled directed-betweenness vertices, plus
+    // articulation vertices, stay explicit too.
     // Directional in/out-core values remain exact in aggregate ranges, so
     // their separate anchor marks are unnecessary in compact LOD.
     // Use the precomputed topology shortlist so edge pagination cannot alter
@@ -47311,12 +47424,14 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                 .is_some_and(|(_, representative)| *representative == hierarchy_community)
         });
         let is_top_proxy_anchor = top_proxy_hierarchy_vertices[hierarchy_community];
+        let is_top_betweenness_anchor = top_betweenness_hierarchy_vertices[hierarchy_community];
         let is_quotient_articulation = quotient_articulation_vertices
             .is_some_and(|vertices| vertices.contains(&hierarchy_community));
         protected_hierarchy_vertices[hierarchy_community] =
             is_core_representative
                 || is_proxy_representative
                 || is_top_proxy_anchor
+                || is_top_betweenness_anchor
                 || is_quotient_articulation
                 || base_communities.iter().any(|&community_id| {
                     let has_proxy =
@@ -47581,9 +47696,10 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         for (component, members) in weak_component_members.iter().enumerate() {
             if weak_component_sizes[component] > DENSE_TOPOLOGY_SMALL_COMPONENT_SUMMARY_LIMIT
                 || members.len() != weak_component_sizes[component]
-                || members
-                    .iter()
-                    .any(|&vertex| top_proxy_hierarchy_vertices[vertex])
+                || members.iter().any(|&vertex| {
+                    top_proxy_hierarchy_vertices[vertex]
+                        || top_betweenness_hierarchy_vertices[vertex]
+                })
             {
                 continue;
             }
@@ -47676,6 +47792,12 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         let member_count = members.len() as f32;
         for (hierarchy_community, position) in members {
             node.quotient_vertex_count += 1;
+            if let Some(rank) = betweenness_rank_by_hierarchy_vertex[hierarchy_community] {
+                node.centrality_anchor_rank = Some(
+                    node.centrality_anchor_rank
+                        .map_or(rank, |existing| existing.min(rank)),
+                );
+            }
             if let Some(&component) = strong_component_by_vertex.get(hierarchy_community) {
                 represented_strong_components.insert(component);
             }
@@ -69105,6 +69227,42 @@ mod tests {
             "CLINTON_SCALE_PROXY_ANCHORS ranked_visible={}",
             top_proxy_node_ids.len()
         );
+        let mut ranked_betweenness_vertices: Vec<_> = analysis
+            .hierarchy_betweenness_representative_ranks
+            .get(hierarchy_level)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(vertex, rank)| rank.map(|rank| (rank, vertex)))
+            .collect();
+        ranked_betweenness_vertices.sort_unstable();
+        let mut top_betweenness_node_ids = HashSet::new();
+        for &(rank, hierarchy_vertex) in ranked_betweenness_vertices
+            .iter()
+            .take(super::DENSE_SCREEN_TOP_BETWEENNESS_ANCHOR_COUNT)
+        {
+            let base_community = analysis.hierarchy_levels[hierarchy_level][hierarchy_vertex][0];
+            let node_id = rendered.community_to_node[base_community]
+                .expect("top directed-betweenness hierarchy vertex remains visible");
+            assert!(
+                top_betweenness_node_ids.insert(node_id),
+                "top directed-betweenness hierarchy vertices remain distinct graph nodes"
+            );
+            assert_eq!(
+                rendered.nodes[node_id].centrality_anchor_rank,
+                Some(rank),
+                "screen graph node discloses the source directed-betweenness rank"
+            );
+        }
+        println!(
+            "CLINTON_SCALE_BETWEENNESS_ANCHORS ranked_visible={}",
+            top_betweenness_node_ids.len()
+        );
+        assert_eq!(
+            top_betweenness_node_ids.len(),
+            super::DENSE_SCREEN_TOP_BETWEENNESS_ANCHOR_COUNT,
+            "all four strongest hierarchy brokerage vertices stay explicit"
+        );
         assert_eq!(
             visible_bridge_count,
             analysis.hierarchy_bridges[hierarchy_level].len(),
@@ -82205,6 +82363,20 @@ mod tests {
                     .copied()
             })
             .collect();
+        let mut ranked_betweenness_vertices: Vec<_> = analysis
+            .hierarchy_betweenness_representative_ranks
+            .get(expected_auto_level)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(vertex, rank)| {
+                rank.map(|rank| {
+                    let base_community = analysis.hierarchy_levels[expected_auto_level][vertex][0];
+                    (rank, base_community)
+                })
+            })
+            .collect();
+        ranked_betweenness_vertices.sort_unstable();
 
         let mut frame = eframe::Frame::_new_kittest();
         let viewport = egui::vec2(1_468.0, 952.0);
@@ -82274,6 +82446,35 @@ mod tests {
             distinct_top_proxy_nodes.len(),
             top_proxy_nodes.len(),
             "the highest-ranked visible source proxy representatives remain separate screen nodes"
+        );
+        let mut top_betweenness_nodes = std::collections::HashSet::new();
+        for &(rank, base_community) in ranked_betweenness_vertices
+            .iter()
+            .take(super::DENSE_SCREEN_TOP_BETWEENNESS_ANCHOR_COUNT)
+        {
+            let node_id = overview.community_to_node[base_community]
+                .expect("top source brokerage vertex remains visible");
+            assert!(
+                top_betweenness_nodes.insert(node_id),
+                "each top source brokerage vertex has its own screen node"
+            );
+            assert_eq!(overview.nodes[node_id].centrality_anchor_rank, Some(rank));
+        }
+        println!(
+            "RETAINED_DENSE_BETWEENNESS_ANCHORS ranked_visible={} screen_rank_top_four_retained={}",
+            top_betweenness_nodes.len(),
+            match overview.screen_centrality_rank_audit {
+                super::ScreenCentralityRankAudit::Computed {
+                    top_four_retained, ..
+                } => top_four_retained,
+                _ => 0,
+            },
+        );
+        assert_eq!(
+            top_betweenness_nodes.len(),
+            ranked_betweenness_vertices
+                .len()
+                .min(super::DENSE_SCREEN_TOP_BETWEENNESS_ANCHOR_COUNT)
         );
         assert!(
             top_proxy_nodes
@@ -87999,6 +88200,23 @@ mod tests {
             .contains("proxy distinct contacts: 7 entities (5 out / 4 in) across 2 communities (2 out / 1 in)")
         );
         assert!(super::dense_community_graph_node_hover_text(&node).contains("7 proxy entities"));
+        let centrality_anchor = super::DenseCommunityGraphNode {
+            centrality_anchor_rank: Some(2),
+            ..Default::default()
+        };
+        let centrality_stroke = super::dense_community_graph_proxy_ring_stroke(&centrality_anchor)
+            .expect("sampled betweenness anchor gets a visible ring");
+        assert_eq!(
+            centrality_stroke.color,
+            egui::Color32::from_rgb(111, 184, 211)
+        );
+        assert!(
+            super::dense_community_graph_node_hover_text_with_proxy_anchor(
+                &centrality_anchor,
+                None,
+            )
+            .contains("sampled directed-betweenness anchor rank 3")
+        );
     }
 
     #[test]
