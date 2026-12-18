@@ -34878,6 +34878,15 @@ impl eframe::App for App {
                                     egui::FontId::proportional(8.0),
                                     egui::Color32::from_rgb(154, 207, 220),
                                 );
+                                p.text(
+                                    rect.left_top() + egui::vec2(16.0, 110.0),
+                                    egui::Align2::LEFT_TOP,
+                                    dense_screen_portal_hop_label(
+                                        community_graph_overview.screen_portal_hop_audit,
+                                    ),
+                                    egui::FontId::proportional(8.0),
+                                    egui::Color32::from_rgb(154, 207, 220),
+                                );
                                 if community_graph_overview
                                     .nodes
                                     .iter()
@@ -42972,6 +42981,8 @@ struct DenseCommunityGraphOverview {
     screen_modularity_total_vertex_count: usize,
     screen_modularity_uses_reciprocal_pair_fallback: bool,
     screen_reachability_audit: ScreenReachabilityAudit,
+    /// Exact boundary-portal path summary audit for the compressed nodes.
+    screen_portal_hop_audit: ScreenPortalHopAudit,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42990,6 +43001,19 @@ enum ScreenReachabilityAudit {
     WorkBudgetExceeded,
     DirectionDataUnavailable,
     IncompleteVisibleGraph,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ScreenPortalHopAudit {
+    #[default]
+    NotComputed,
+    Computed {
+        compared_ordered_node_pairs: usize,
+        changed_hop_pairs: usize,
+        max_absolute_hop_delta: usize,
+    },
+    WorkBudgetExceeded,
+    DirectionDataUnavailable,
 }
 
 /// Compare existential reachability between screen groups in the exact
@@ -43181,6 +43205,253 @@ fn dense_screen_reachability_audit(
         compared_geodesic_pairs,
         shortened_geodesic_pairs,
         lengthened_geodesic_pairs,
+        max_absolute_hop_delta,
+    }
+}
+
+/// Audit a route-aware quotient that stores exact directed distances between
+/// the boundary portals of each screen group. Internal portal edges carry
+/// their uncompressed hop distance; cross-group edges retain unit cost.
+fn dense_screen_portal_hop_audit(
+    screen_node_count: usize,
+    hierarchy_vertex_to_node: &[Option<usize>],
+    summaries: &[HierarchyInteractionSummary],
+) -> ScreenPortalHopAudit {
+    const MAX_PORTAL_AUDIT_WORK: usize = 80_000_000;
+    const MAX_PORTAL_TRANSFER_SLOTS: usize = 2_000_000;
+    const MAX_PORTAL_PREPARATION_WORK: usize = 10_000_000;
+    let vertex_count = hierarchy_vertex_to_node.len();
+    let Some(preparation_work) = summaries
+        .len()
+        .checked_mul(2)
+        .and_then(|edge_slots| vertex_count.checked_add(edge_slots))
+    else {
+        return ScreenPortalHopAudit::WorkBudgetExceeded;
+    };
+    if preparation_work > MAX_PORTAL_PREPARATION_WORK {
+        return ScreenPortalHopAudit::WorkBudgetExceeded;
+    }
+    if screen_node_count == 0 {
+        return ScreenPortalHopAudit::Computed {
+            compared_ordered_node_pairs: 0,
+            changed_hop_pairs: 0,
+            max_absolute_hop_delta: 0,
+        };
+    }
+    if hierarchy_vertex_to_node
+        .iter()
+        .flatten()
+        .any(|node| *node >= screen_node_count)
+    {
+        return ScreenPortalHopAudit::DirectionDataUnavailable;
+    }
+
+    let mut hierarchy_outgoing = vec![Vec::<usize>::new(); vertex_count];
+    let mut portal_flags = vec![false; vertex_count];
+    for summary in summaries {
+        let (first, second) = (summary.first_community, summary.second_community);
+        if first >= vertex_count || second >= vertex_count {
+            return ScreenPortalHopAudit::DirectionDataUnavailable;
+        }
+        let (Some(Some(first_node)), Some(Some(second_node))) = (
+            hierarchy_vertex_to_node.get(first),
+            hierarchy_vertex_to_node.get(second),
+        ) else {
+            continue;
+        };
+        if (summary.distinct_endpoint_pair_count > 0 || summary.relationship_record_count > 0)
+            && summary.distinct_first_to_second_arc_count == 0
+            && summary.distinct_second_to_first_arc_count == 0
+            && summary.first_to_second_record_count == 0
+            && summary.second_to_first_record_count == 0
+            && summary.undirected_record_count == 0
+        {
+            return ScreenPortalHopAudit::DirectionDataUnavailable;
+        }
+        let forward = summary.distinct_first_to_second_arc_count > 0
+            || summary.first_to_second_record_count > 0
+            || summary.undirected_record_count > 0;
+        let reverse = summary.distinct_second_to_first_arc_count > 0
+            || summary.second_to_first_record_count > 0
+            || summary.undirected_record_count > 0;
+        if forward {
+            hierarchy_outgoing[first].push(second);
+        }
+        if reverse {
+            hierarchy_outgoing[second].push(first);
+        }
+        if first_node != second_node && (forward || reverse) {
+            portal_flags[first] = true;
+            portal_flags[second] = true;
+        }
+    }
+
+    let portal_vertices: Vec<_> = portal_flags
+        .iter()
+        .enumerate()
+        .filter_map(|(vertex, &is_portal)| is_portal.then_some(vertex))
+        .collect();
+    let portal_count = portal_vertices.len();
+    if portal_count == 0 {
+        return ScreenPortalHopAudit::Computed {
+            compared_ordered_node_pairs: 0,
+            changed_hop_pairs: 0,
+            max_absolute_hop_delta: 0,
+        };
+    }
+    let Some(portal_pair_slots) = portal_count.checked_mul(portal_count) else {
+        return ScreenPortalHopAudit::WorkBudgetExceeded;
+    };
+    if portal_pair_slots > MAX_PORTAL_TRANSFER_SLOTS {
+        return ScreenPortalHopAudit::WorkBudgetExceeded;
+    }
+    let dijkstra_factor = usize::BITS as usize - portal_count.max(1).leading_zeros() as usize;
+    let Some(work_bound) = portal_count.checked_mul(preparation_work).and_then(|work| {
+        screen_node_count
+            .checked_mul(portal_pair_slots.saturating_add(preparation_work))
+            .and_then(|work| work.checked_mul(dijkstra_factor))
+            .and_then(|queries| work.checked_add(queries))
+    }) else {
+        return ScreenPortalHopAudit::WorkBudgetExceeded;
+    };
+    if work_bound.saturating_add(preparation_work) > MAX_PORTAL_AUDIT_WORK {
+        return ScreenPortalHopAudit::WorkBudgetExceeded;
+    }
+
+    let mut portal_by_vertex = vec![None; vertex_count];
+    let mut portals_by_node = vec![Vec::<usize>::new(); screen_node_count];
+    for (portal, &vertex) in portal_vertices.iter().enumerate() {
+        portal_by_vertex[vertex] = Some(portal);
+        if let Some(Some(node)) = hierarchy_vertex_to_node.get(vertex) {
+            portals_by_node[*node].push(portal);
+        }
+    }
+
+    // Each group's internal transfer function is represented by all reachable
+    // portal pairs with exact minimum hop costs.
+    let mut portal_outgoing = vec![Vec::<(usize, usize)>::new(); portal_count];
+    for (portal, &source_vertex) in portal_vertices.iter().enumerate() {
+        let Some(Some(source_node)) = hierarchy_vertex_to_node.get(source_vertex) else {
+            continue;
+        };
+        let mut distance = vec![usize::MAX; vertex_count];
+        let mut pending = std::collections::VecDeque::new();
+        distance[source_vertex] = 0;
+        pending.push_back(source_vertex);
+        while let Some(vertex) = pending.pop_front() {
+            for &neighbor in &hierarchy_outgoing[vertex] {
+                if hierarchy_vertex_to_node[neighbor] != Some(*source_node)
+                    || distance[neighbor] != usize::MAX
+                {
+                    continue;
+                }
+                distance[neighbor] = distance[vertex].saturating_add(1);
+                pending.push_back(neighbor);
+            }
+        }
+        for &target_portal in &portals_by_node[*source_node] {
+            let hops = distance[portal_vertices[target_portal]];
+            if target_portal != portal && hops != usize::MAX {
+                portal_outgoing[portal].push((target_portal, hops));
+            }
+        }
+    }
+    // Boundary arcs stay explicit between their source and destination ports.
+    for (portal, &source_vertex) in portal_vertices.iter().enumerate() {
+        for &neighbor in &hierarchy_outgoing[source_vertex] {
+            if hierarchy_vertex_to_node[neighbor] == hierarchy_vertex_to_node[source_vertex] {
+                continue;
+            }
+            let Some(target_portal) = portal_by_vertex.get(neighbor).copied().flatten() else {
+                return ScreenPortalHopAudit::DirectionDataUnavailable;
+            };
+            portal_outgoing[portal].push((target_portal, 1));
+        }
+    }
+    for outgoing in &mut portal_outgoing {
+        outgoing.sort_unstable();
+        outgoing.dedup();
+    }
+
+    let mut vertices_by_node = vec![Vec::<usize>::new(); screen_node_count];
+    for (vertex, node) in hierarchy_vertex_to_node.iter().enumerate() {
+        if let Some(node) = node {
+            vertices_by_node[*node].push(vertex);
+        }
+    }
+    let mut source_distance = vec![usize::MAX; vertex_count];
+    let mut source_node_distance = vec![usize::MAX; screen_node_count];
+    let mut portal_distance = vec![usize::MAX; portal_count];
+    let mut pending_vertices = std::collections::VecDeque::new();
+    let mut changed_hop_pairs = 0;
+    let mut compared_ordered_node_pairs = 0;
+    let mut max_absolute_hop_delta = 0;
+    for source_node in 0..screen_node_count {
+        source_distance.fill(usize::MAX);
+        pending_vertices.clear();
+        for &vertex in &vertices_by_node[source_node] {
+            source_distance[vertex] = 0;
+            pending_vertices.push_back(vertex);
+        }
+        while let Some(vertex) = pending_vertices.pop_front() {
+            for &neighbor in &hierarchy_outgoing[vertex] {
+                if source_distance[neighbor] == usize::MAX {
+                    source_distance[neighbor] = source_distance[vertex].saturating_add(1);
+                    pending_vertices.push_back(neighbor);
+                }
+            }
+        }
+        source_node_distance.fill(usize::MAX);
+        for (vertex, &distance) in source_distance.iter().enumerate() {
+            if let Some(Some(node)) = hierarchy_vertex_to_node.get(vertex) {
+                source_node_distance[*node] = source_node_distance[*node].min(distance);
+            }
+        }
+
+        portal_distance.fill(usize::MAX);
+        let mut pending_portals = std::collections::BinaryHeap::new();
+        for &portal in &portals_by_node[source_node] {
+            portal_distance[portal] = 0;
+            pending_portals.push(std::cmp::Reverse((0usize, portal)));
+        }
+        while let Some(std::cmp::Reverse((distance, portal))) = pending_portals.pop() {
+            if portal_distance[portal] != distance {
+                continue;
+            }
+            for &(neighbor, weight) in &portal_outgoing[portal] {
+                let candidate = distance.saturating_add(weight);
+                if candidate < portal_distance[neighbor] {
+                    portal_distance[neighbor] = candidate;
+                    pending_portals.push(std::cmp::Reverse((candidate, neighbor)));
+                }
+            }
+        }
+        for target_node in 0..screen_node_count {
+            if source_node == target_node {
+                continue;
+            }
+            let source_hops = source_node_distance[target_node];
+            if source_hops == usize::MAX {
+                continue;
+            }
+            let portal_hops = portals_by_node[target_node]
+                .iter()
+                .map(|&portal| portal_distance[portal])
+                .min()
+                .unwrap_or(usize::MAX);
+            compared_ordered_node_pairs += 1;
+            if portal_hops != source_hops {
+                changed_hop_pairs += 1;
+                if portal_hops != usize::MAX {
+                    max_absolute_hop_delta =
+                        max_absolute_hop_delta.max(portal_hops.abs_diff(source_hops));
+                }
+            }
+        }
+    }
+    ScreenPortalHopAudit::Computed {
+        compared_ordered_node_pairs,
+        changed_hop_pairs,
         max_absolute_hop_delta,
     }
 }
@@ -45299,8 +45570,25 @@ fn dense_screen_modularity_suffix(overview: &DenseCommunityGraphOverview) -> Str
     )
 }
 
+fn dense_screen_portal_hop_label(audit: ScreenPortalHopAudit) -> String {
+    match audit {
+        ScreenPortalHopAudit::NotComputed => "PORTAL ROUTES · n/a".to_owned(),
+        ScreenPortalHopAudit::Computed {
+            compared_ordered_node_pairs,
+            changed_hop_pairs,
+            max_absolute_hop_delta,
+        } => format!(
+            "PORTAL ROUTES · exact hop summary · Δ {changed_hop_pairs}/{compared_ordered_node_pairs} · max {max_absolute_hop_delta}"
+        ),
+        ScreenPortalHopAudit::WorkBudgetExceeded => "PORTAL ROUTES · n/a · work budget".to_owned(),
+        ScreenPortalHopAudit::DirectionDataUnavailable => {
+            "PORTAL ROUTES · n/a · direction unavailable".to_owned()
+        }
+    }
+}
+
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. It can run while the canvas pages edge details because it uses complete hierarchy interaction summaries; it is not computed when those summaries or direction data are unavailable, or when the view exceeds its explicit work budget. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Screen compression summaries do not preserve shortest paths or centrality values. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and stores exact directed hop distances inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. The plain screen quotient does not preserve shortest paths or centrality. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -46839,6 +47127,16 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     } else {
         ScreenReachabilityAudit::IncompleteVisibleGraph
     };
+    overview.screen_portal_hop_audit = analysis.hierarchy_interactions.get(hierarchy_level).map_or(
+        ScreenPortalHopAudit::DirectionDataUnavailable,
+        |summaries| {
+            dense_screen_portal_hop_audit(
+                overview.nodes.len(),
+                &hierarchy_vertex_to_node,
+                summaries,
+            )
+        },
+    );
     overview.screen_modularity_uses_reciprocal_pair_fallback = screen_modularity_accumulator
         .as_ref()
         .is_some_and(|accumulator| accumulator.used_reciprocal_pair_fallback);
@@ -64390,6 +64688,109 @@ mod tests {
     }
 
     #[test]
+    fn portal_transfer_summary_preserves_hops_through_a_folded_group() {
+        // The plain quotient turns 0→1→2→3 into two displayed hops because
+        // vertices 1 and 2 share a screen node. Their portal transfer must
+        // retain the internal 1→2 hop, restoring the exact three-hop route.
+        let mapping = [Some(0), Some(1), Some(1), Some(2)];
+        let summaries = [
+            super::HierarchyInteractionSummary {
+                first_community: 0,
+                second_community: 1,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            },
+            super::HierarchyInteractionSummary {
+                first_community: 1,
+                second_community: 2,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            },
+            super::HierarchyInteractionSummary {
+                first_community: 2,
+                second_community: 3,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            },
+        ];
+        assert!(matches!(
+            super::dense_screen_reachability_audit(3, &mapping, &summaries),
+            super::ScreenReachabilityAudit::Computed {
+                shortened_geodesic_pairs: 1,
+                max_absolute_hop_delta: 1,
+                ..
+            }
+        ));
+        assert_eq!(
+            super::dense_screen_portal_hop_audit(3, &mapping, &summaries),
+            super::ScreenPortalHopAudit::Computed {
+                compared_ordered_node_pairs: 3,
+                changed_hop_pairs: 0,
+                max_absolute_hop_delta: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn portal_transfer_summary_matches_all_four_vertex_digraph_oracles() {
+        let mappings = [
+            [Some(0), Some(0), Some(1), Some(1)],
+            [Some(0), Some(1), Some(0), Some(1)],
+        ];
+        let arcs: Vec<_> = (0..4)
+            .flat_map(|from| {
+                (0..4)
+                    .filter(move |&to| to != from)
+                    .map(move |to| (from, to))
+            })
+            .collect();
+        for mask in 0u16..(1 << arcs.len()) {
+            let mut pair_weights =
+                std::collections::BTreeMap::<(usize, usize), (usize, usize)>::new();
+            for (index, &(from, to)) in arcs.iter().enumerate() {
+                if mask & (1 << index) == 0 {
+                    continue;
+                }
+                let key = (from.min(to), from.max(to));
+                let weights = pair_weights.entry(key).or_default();
+                if from < to {
+                    weights.0 += 1;
+                } else {
+                    weights.1 += 1;
+                }
+            }
+            let summaries: Vec<_> = pair_weights
+                .into_iter()
+                .map(
+                    |((first, second), (forward, reverse))| super::HierarchyInteractionSummary {
+                        first_community: first,
+                        second_community: second,
+                        distinct_endpoint_pair_count: 1,
+                        distinct_first_to_second_arc_count: forward,
+                        distinct_second_to_first_arc_count: reverse,
+                        ..Default::default()
+                    },
+                )
+                .collect();
+            for mapping in &mappings {
+                let expected = floyd_screen_geodesic_distortion_oracle(2, mapping, &summaries).0;
+                assert_eq!(
+                    super::dense_screen_portal_hop_audit(2, mapping, &summaries),
+                    super::ScreenPortalHopAudit::Computed {
+                        compared_ordered_node_pairs: expected,
+                        changed_hop_pairs: 0,
+                        max_absolute_hop_delta: 0,
+                    },
+                    "portal transfer distances must match all-pairs oracle for directed mask {mask:#05x} and mapping {mapping:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn screen_reachability_audit_finds_paths_invented_by_node_contraction() {
         // The screen merges vertices 0 and 1. One has the incoming tie and
         // the other has the outgoing tie, so the quotient invents 2 -> 3.
@@ -64891,6 +65292,24 @@ mod tests {
             super::dense_screen_reachability_audit(2, &[Some(0), Some(1)], &unknown_direction),
             super::ScreenReachabilityAudit::DirectionDataUnavailable
         );
+        assert_eq!(
+            super::dense_screen_portal_hop_audit(2, &[Some(0), Some(1)], &unknown_direction),
+            super::ScreenPortalHopAudit::DirectionDataUnavailable
+        );
+        let over_budget_mapping: Vec<_> = (0..1_500).map(|vertex| Some(vertex % 2)).collect();
+        let over_budget_cycle: Vec<_> = (0..1_500)
+            .map(|vertex| super::HierarchyInteractionSummary {
+                first_community: vertex,
+                second_community: (vertex + 1) % 1_500,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(
+            super::dense_screen_portal_hop_audit(2, &over_budget_mapping, &over_budget_cycle),
+            super::ScreenPortalHopAudit::WorkBudgetExceeded
+        );
     }
 
     #[test]
@@ -64941,6 +65360,14 @@ mod tests {
             overview.screen_reachability_audit,
             super::ScreenReachabilityAudit::Computed { .. }
         ));
+        assert!(matches!(
+            overview.screen_portal_hop_audit,
+            super::ScreenPortalHopAudit::Computed { .. }
+        ));
+        assert!(
+            super::dense_screen_portal_hop_label(overview.screen_portal_hop_audit)
+                .starts_with("PORTAL ROUTES · exact hop summary")
+        );
         let audit_label = super::dense_screen_modularity_suffix(&overview);
         assert!(audit_label.contains("quotient reach"));
         assert!(audit_label.contains("hops ↓") && audit_label.contains("↑"));
@@ -75063,6 +75490,14 @@ mod tests {
                 ..
             }
         ));
+        assert!(matches!(
+            compressed.screen_portal_hop_audit,
+            super::ScreenPortalHopAudit::Computed {
+                changed_hop_pairs: 0,
+                max_absolute_hop_delta: 0,
+                ..
+            }
+        ));
         assert_eq!(screen_folded_pairs + visible_pairs, expected_pairs);
         assert_eq!(screen_folded_records + visible_records, expected_records);
         assert_eq!(
@@ -75071,9 +75506,10 @@ mod tests {
             "all cycle cut-pair members remain disclosed after screen folding"
         );
         eprintln!(
-            "DENSE_QUOTIENT_SCREEN_FOLD_10K groups={COMMUNITY_COUNT} nodes={} edges={} folded_pairs={screen_folded_pairs} visible_pairs={visible_pairs} folded_records={screen_folded_records} visible_records={visible_records} folded_cut_members={screen_folded_cut_members} visible_cut_members={visible_cut_members}",
+            "DENSE_QUOTIENT_SCREEN_FOLD_10K groups={COMMUNITY_COUNT} nodes={} edges={} folded_pairs={screen_folded_pairs} visible_pairs={visible_pairs} folded_records={screen_folded_records} visible_records={visible_records} folded_cut_members={screen_folded_cut_members} visible_cut_members={visible_cut_members} portal_audit={:?}",
             compressed.nodes.len(),
             compressed.edges.len(),
+            compressed.screen_portal_hop_audit,
         );
 
         let topology_ready_deadline = Instant::now() + std::time::Duration::from_secs(60);
@@ -75217,6 +75653,11 @@ mod tests {
             "screen modularity and path audits are available, with reachability preserved in the 100k / 1m fixture: {screen_modularity_text}"
         );
         eprintln!("DENSE_QUOTIENT_SCREEN_AUDIT {screen_modularity_text}");
+        let portal_route_text = final_warmed_texts
+            .iter()
+            .find(|text| text.starts_with("PORTAL ROUTES"))
+            .expect("large topology view exposes its route-aware hop summary status");
+        eprintln!("DENSE_QUOTIENT_PORTAL_AUDIT {portal_route_text}");
         eprintln!(
             "DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms={:.3} dense_overview_ms={:.3} chart_prepare_ms={:.3} scene_setup_ms={:.3} canvas_render_ms={:.3} canvas_panel_ms={:.3} total_update_ms={:.3}",
             max_prepare_frame_ns as f64 / 1_000_000.0,
@@ -78899,6 +79340,9 @@ mod tests {
             "independent of which reduced or forest subset the canvas currently draws",
             "compares minimum directed hop counts",
             "The visible status says PATHS SHORTER",
+            "PORTAL ROUTES",
+            "internal directed shortest distances connect its portals",
+            "The plain screen quotient does not preserve shortest paths or centrality",
             "maximum absolute hop change",
             "+ counts pairs reachable only in the compressed graph",
             "canvas pages edge details",

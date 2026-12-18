@@ -1,0 +1,103 @@
+   Compiling arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
+    Finished `release` profile [optimized] target(s) in 3m 21s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/61d7f5861b49ab99/out/arch_notebook-61d7f5861b49ab99)
+
+running 2 tests
+test tests::portal_transfer_summary_preserves_hops_through_a_folded_group ... ok
+test tests::portal_transfer_summary_matches_all_four_vertex_digraph_oracles ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 363 filtered out; finished in 0.02s
+
+    Finished `release` profile [optimized] target(s) in 0.23s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/61d7f5861b49ab99/out/arch_notebook-61d7f5861b49ab99)
+
+running 1 test
+test tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links ... DENSE_QUOTIENT_BACKBONE_100K entities=100000 links=1000000 communities=10000 screen_nodes=46 initially_dense=false page_edges=47 backbone_edges=47 backbone_painted=47 all_ties_painted=47
+DENSE_QUOTIENT_SCREEN_FOLD_10K groups=10000 nodes=2 edges=1 folded_pairs=99980 visible_pairs=20 folded_records=49999996 visible_records=5004 folded_cut_members=9998 visible_cut_members=2 portal_audit=Computed { compared_ordered_node_pairs: 2, changed_hop_pairs: 0, max_absolute_hop_delta: 0 }
+DENSE_QUOTIENT_SCREEN_AUDIT SCREEN Q≈+0.969 · ΔQ +0.969 · 10000/10000 · PAIR EST. · quotient reach +0/-0/2162 · PATHS SHORTER · hops ↓2115/↑0/2162 · max Δ9685
+DENSE_QUOTIENT_PORTAL_AUDIT PORTAL ROUTES · exact hop summary · Δ 0/2162 · max 0
+DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms=6.028 dense_overview_ms=0.268 chart_prepare_ms=0.001 scene_setup_ms=0.268 canvas_render_ms=1.556 canvas_panel_ms=1.630 total_update_ms=4.452
+DENSE_QUOTIENT_100K entities=100000 links=1000000 communities=10000 visible_nodes=46 source_ties_on_page=240 selected_quotient_edges=47 rendered_line_segments=132 center_matched_edge_segments=47 max_prepare_frame_ms=6.028 prepare_dense_overview_ms=0.268 max_warmed_frame_ms=0.813 warmed_dense_overview_ms=0.022
+DENSE_QUOTIENT_PHASES cold_chart_prepare_ms=0.001 cold_scene_setup_ms=0.268 cold_canvas_pre_scene_ms=0.017 cold_relationship_paint_ms=0.001 cold_entity_paint_ms=0.000 cold_canvas_render_ms=1.556 cold_canvas_panel_ms=1.630 cold_total_update_ms=4.452 warm_chart_prepare_ms=0.001 warm_scene_setup_ms=0.023 warm_canvas_pre_scene_ms=0.005 warm_relationship_paint_ms=0.000 warm_entity_paint_ms=0.009 warm_canvas_render_ms=0.071 warm_canvas_panel_ms=0.089 warm_total_update_ms=0.325
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 364 filtered out; finished in 3.41s
+
+    Finished `release` profile [optimized] target(s) in 0.33s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/61d7f5861b49ab99/out/arch_notebook-61d7f5861b49ab99)
+
+running 1 test
+test tests::dense_topology_overview_exposes_bounded_reachability_audit ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 364 filtered out; finished in 0.00s
+
+    Finished `release` profile [optimized] target(s) in 0.29s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/61d7f5861b49ab99/out/arch_notebook-61d7f5861b49ab99)
+
+running 1 test
+CLINTON_SCALE_SCREEN_COMPRESSION vertices=2813 records=6173 compressed_nodes=39 protected_proxies=8 preserved_bridges=7 singleton_rank_rho=0.989796 singleton_top4_retained=4/4 singleton_count=21 group_max_member_rank_rho=0.824797 group_top4_retained=4/4 group_count=39
+CLINTON_SCALE_PRODUCTION_QUOTIENT entities=2813 records=6173 detected_base_communities=1251 quotient_vertices=1251 rendered_nodes=18 proxies=2091 visible_bridges=4
+test tests::clinton_scale_dense_quotient_compresses_clusters_and_preserves_boundaries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 364 filtered out; finished in 0.17s
+
+   Compiling arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
+    Finished `release` profile [optimized] target(s) in 3m 22s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/61d7f5861b49ab99/out/arch_notebook-61d7f5861b49ab99)
+
+running 44 tests
+test tests::dense_entity_community_markers_cap_mixed_groups_per_screen_cell ... ok
+test tests::dense_screen_compression_coarsens_directional_core_anchors_with_exact_ranges ... ok
+test tests::dense_screen_compression_conserves_aggregate_counts_across_edge_pages ... ok
+test tests::dense_screen_compression_keeps_negative_modularity_communities_separate ... ok
+test tests::dense_screen_compression_keeps_top_proxy_and_discloses_coarsened_proxy ... ok
+test tests::dense_screen_compression_maps_base_ties_to_selected_hierarchy_level ... ok
+test tests::dense_screen_compression_preserves_disconnected_quotient_components ... ok
+test tests::dense_screen_compression_preserves_low_strength_multi_edge_cut_signal ... ok
+test tests::dense_screen_compression_preserves_proxy_and_articulation_vertices ... ok
+test tests::dense_screen_compression_preserves_quotient_articulation_vertices ... ok
+test tests::dense_screen_compression_preserves_quotient_bridge_cuts ... ok
+test tests::directed_scc_screen_compression_condenses_one_way_100k_node_band ... ignored, opt-in bounded and SCC-preserving 100k-node / 1m-arc compression scale check
+test tests::directed_screen_compression_keeps_a_visible_complement ... ok
+test tests::directed_screen_compression_keeps_protected_quotient_bridges_separate ... ok
+test tests::directed_screen_compression_matches_volume_oracle_for_all_four_vertex_digraphs ... ok
+test tests::directed_screen_compression_requires_positive_flow_modularity ... ok
+test tests::directed_screen_compression_uses_aggregated_cross_arcs_after_merge ... ok
+test tests::directed_screen_compression_uses_sccs_as_a_merge_priority ... ok
+test tests::directed_screen_conductance_blocks_boundary_worsening_merge ... ok
+test tests::directed_screen_conductance_uses_full_cut_and_degree_volumes ... ok
+test tests::directed_screen_merge_gain_uses_in_and_out_strengths ... ok
+test tests::directed_screen_role_fold_groups_exact_nonadjacent_contact_twins ... ok
+test tests::directed_screen_role_fold_respects_direction_and_protected_anchors ... ok
+test tests::directed_screen_role_fold_respects_preserve_scc_policy_in_production_path ... ok
+test tests::directed_screen_role_fold_scales_on_1300_vertices_and_196_ties ... ok
+test tests::headless_chart_paint_culls_offscreen_relationships_and_entities ... ok
+test tests::navigator_projection_maps_anomalous_entities_and_clips_offscreen_viewports ... ok
+test tests::quotient_bridges_match_edge_removal_oracle_and_survive_screen_compression ... ok
+test tests::screen_centrality_rank_matrix_covers_hub_and_articulation_motifs ... SCREEN_CENTRALITY_RANK_MOTIF name="hub fan contracted into hub group" singleton_nodes=6 spearman_rho=0.904 top4_retained=3/4
+SCREEN_CENTRALITY_RANK_MOTIF name="articulation with exact twin branches merged" singleton_nodes=7 spearman_rho=1.000 top4_retained=4/4
+SCREEN_CENTRALITY_RANK_MOTIF name="broker chain with local contraction" singleton_nodes=6 spearman_rho=1.000 top4_retained=4/4
+SCREEN_CENTRALITY_RANK_MOTIF name="diamond hub contracted with its first branch" singleton_nodes=7 spearman_rho=0.972 top4_retained=4/4
+ok
+test tests::screen_compression_prefers_stronger_modularity_merge_before_protected_cut ... ok
+test tests::screen_compression_recomputes_modularity_after_each_component_merge ... ok
+test tests::screen_geodesic_audit_handles_10k_chain_with_three_screen_groups ... SCREEN_GEODESIC_AUDIT_10K vertices=10000 summaries=9999 screen_nodes=3 elapsed_ms=2.692 result=Computed { compared_ordered_node_pairs: 6, overstated_pairs: 0, understated_pairs: 0, compared_geodesic_pairs: 3, shortened_geodesic_pairs: 1, lengthened_geodesic_pairs: 0, max_absolute_hop_delta: 7999 }
+ok
+test tests::screen_geodesic_oracle_measures_distance_shortening_from_quotient_transit ... ok
+test tests::screen_merge_modularity_gain_matches_configuration_model_expectation ... ok
+test tests::screen_partition_modularity_compares_folds_on_the_same_visible_induced_graph ... ok
+test tests::screen_quotient_centrality_rank_audit_measures_singleton_retention ... SCREEN_CENTRALITY_RANK_FIXTURE source_nodes=8 quotient_nodes=7 singleton_nodes=6 spearman_rho=0.853 top4_retained=3/4 source_scores=[0, 83333333, 47619048, 333333333, 166666667, 35714286] quotient_scores=[0, 50000000, 0, 400000000, 233333333, 50000000]
+ok
+test tests::screen_quotient_centrality_rank_is_stable_on_10k_chain_with_local_merge ... SCREEN_CENTRALITY_RANK_10K vertices=10000 quotient_nodes=9999 singleton_nodes=9998 sources=64 spearman_rho=0.999938 top4_retained=3/4
+ok
+test tests::screen_quotient_fixture_exposes_betweenness_shift_on_unmerged_proxy ... ok
+test tests::screen_reachability_audit_bails_out_on_100k_vertices_and_one_million_summaries ... REACHABILITY_AUDIT_BUDGET vertices=100000 summaries=1000000 elapsed_ms=0.000 result=WorkBudgetExceeded
+ok
+test tests::screen_reachability_audit_finds_paths_invented_by_node_contraction ... ok
+test tests::screen_reachability_audit_matches_oracle_for_protected_and_summarized_topologies ... ok
+test tests::screen_reachability_audit_matches_uncompressed_dag_quotient ... ok
+test tests::screen_reachability_audit_reports_budget_and_direction_limits ... ok
+test tests::topology_screen_cell_size_scales_with_canvas_and_stays_bounded ... ok
+
+test result: ok. 43 passed; 0 failed; 1 ignored; 0 measured; 321 filtered out; finished in 0.29s
+
