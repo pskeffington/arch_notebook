@@ -44,6 +44,29 @@ This is an identity/visibility safeguard, not centrality-score preservation. The
 
 The opt-in 100k entity / 1m link production worker stress also passed. It prepared two hierarchy levels (`[50000, 8]`), rendered the bounded quotient at 8 nodes / 19 edges while representing all 100,000 entities and proxies, and reported a cold quotient frame of 31.626 ms and warmed frame of 8.964 ms. The test took 287.92 s and peak RSS was 1,429,528 KiB; these are material deployment costs. The case is generated test data, not the Clinton corpus.
 
+### Centrality audit across hierarchy levels
+
+The retained 10k synthetic replay now measures the same standalone 1468 × 952 canvas rectangle at each hierarchy level. These node counts differ from the full UI canvas, which loses space to its surrounding panels; the controlled rectangle is used to compare the rank audit consistently across levels. The two tie-bearing views have poor compression rank agreement; the two coarsest views have no ties and no non-zero betweenness signal:
+
+| Level | Hierarchy vertices | Screen nodes | Screen ties | Rank audit |
+|---|---:|---:|---:|---|
+| 1/4 | 5,000 | 3,895 | 238 | ρ `-0.067`, top four `0/4` |
+| 2/4 | 2,215 | 543 | 62 | ρ `-0.109`, top four `0/4` |
+| 3/4 | 1,300 | 26 | 0 | `n/a · no varying betweenness` |
+| 4/4 | 900 | 14 | 0 | `n/a · no varying betweenness` |
+
+The no-signal classification fixes a false-perfect result: previously, all-zero scores in an edgeless view could compare as ρ `1.000` and top-four `4/4`. The production default still chooses a tie-bearing level; this audit fix does not repair rank distortion on meaningful views.
+
+Reproduction command, exit 0:
+
+```sh
+ARCH_NOTEBOOK_TOPOLOGY_LAYOUT_CASE=/tmp/arch-notebook-native-dense-10k-100k.case.json \
+CARGO_TARGET_DIR=/tmp/arch-notebook-target \
+cargo test --locked --offline \
+  dense_screen_layout_replays_retained_10k_case_and_measures_crossings \
+  -- --ignored --nocapture
+```
+
 **Acceptance:**
 
 - **PASS:** incomplete edge pages are no longer used as if they define full connectivity; the full scaffold is built from hierarchy summaries and rendered with a clear directed-reachability limitation.
@@ -53,6 +76,7 @@ The opt-in 100k entity / 1m link production worker stress also passed. It prepar
 - **PASS:** generated Clinton-scale and retained 10k synthetic fixtures retain their highest non-zero sampled directed-betweenness hierarchy vertices as separate blue-ringed nodes. The 100k/1m community-hierarchy worker stress passes at 8 rendered nodes / 19 quotient edges with all entities represented.
 - **FAIL:** source-anchor visibility does not fix quotient betweenness. The 10k screen audit remains ρ `-0.072` and `0/4` top-four rank overlap after all four source leaders remain distinct.
 - **PASS WITH LIMITS:** 100k/1m stress logged 31.626 ms cold and 8.964 ms warm quotient frames, but took 287.92 s and peaked at 1,429,528 KiB RSS.
+- **PASS:** centrality audit now returns `n/a · no varying betweenness` for empty or all-zero views rather than reporting a misleading perfect rank match. The four-level retained 10k sweep records 0/4 top-rank overlap at both tie-bearing levels.
 - **FAIL:** rank preservation remains unproven for the actual corpus. In the retained 10k no-proxy case, the sampled screen centrality readout is ρ `-0.072` with `0/4` top-four overlap; preserving source proxy anchors does not itself repair quotient betweenness distortion.
 - **PASS:** crossing counts fell for the 63 detail ties (506 → 1) and the full overview scaffold (24,717 → 73); the overview SVG was rasterized and visually inspected. Median nearest-node spacing is 14.411 px.
 - **FAIL:** 576 nodes still need stronger visual hierarchy and analyst interaction for quick interpretation. The retained graph has 165 small components, so many island motifs remain compact. All 526 overview ties are cut separators in this case, so graph theory correctly prevents further edge removal; meaningful component summaries and focused drill-down remain the next improvement. Graph UI QA remains active and launch readability is not accepted yet.
@@ -82,6 +106,8 @@ The full offline suite passed after proxy-anchor retention: `CARGO_TARGET_DIR=/t
 After directed-betweenness anchors were added, the complete suite again passed: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` → exit 0, `346 passed; 0 failed; 27 ignored`, finished in `101.51s`. The generated synthetic Clinton-scale quotient test passed and printed `CLINTON_SCALE_BETWEENNESS_ANCHORS ranked_visible=4`. The retained 10k replay passed and printed `RETAINED_DENSE_BETWEENNESS_ANCHORS ranked_visible=4 screen_rank_top_four_retained=0`; this confirms visibility while preserving the `FAIL` status for quotient centrality rank retention. The focused proxy/betweenness ring and hover test passed (`1 passed; 0 failed`). `cargo fmt --all -- --check`, `git diff --check`, and `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline` also exited 0.
 
 The opt-in production hierarchy worker stress command `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline community_hierarchy_worker_handles_100k_entities_and_1m_links -- --ignored --nocapture` exited 0 (`1 passed; 0 failed; 372 filtered out; finished in 287.92s`). It printed `elapsed_ms=128011`, `rss_during_worker_max_kib=1429176`, `cold_quotient_frame_ms=31.626`, and `warm_quotient_frame_ms=8.964`. This benchmark creates a generated 100k/1m workload and is not the Clinton corpus.
+
+The no-signal change initially exposed a stale phrase assertion in `topology_compression_help_explains_graph_invariants_and_summary_limits`; the help wording and assertion were aligned. After adding the equal-score / zero-variance guard, the centrality motif matrix and audit-limit tests passed, then the complete offline suite passed: `346 passed; 0 failed; 27 ignored`, exit 0, finished in `103.20s`.
 
 The 100k-entity / 1m-link quotient canvas stress test passed after component tiling: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` → exit 0, `1 passed; 0 failed; 371 filtered out; finished in 46.83s`. It rendered 46 screen nodes and 47 overview edges; bounded dense-overview preparation measured `1.940 ms`, maximum initial preparation frame `30.967 ms`, and maximum warmed frame `8.796 ms`. This is a headless debug CPU stress run, not a GPU/native desktop measurement.
 
