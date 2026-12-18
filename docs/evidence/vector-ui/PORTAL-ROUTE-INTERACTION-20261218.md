@@ -136,3 +136,14 @@ The failed variants demonstrate that preserving broker vertices alone does not p
 - The restored production code passed the explicitly selected release 100k/1m overview fixture — **PASS**, 1 test; 46 nodes, ρ +0.135, top-four 2/4, 2,115/2,162 ordinary quotient paths shortened (maximum delta 9,685), and portal distances unchanged for 0/2,162 pairs. These are synthetic and headless measurements.
 
 **Acceptance:** **FAIL** for both added anchor policies; both were removed from production. **PASS** for reproducing the rank-drift signal, catching the compression regression, and documenting why anchor protection alone is insufficient. The actual Clinton mailbox, a fidelity-aware merge objective, native desktop acceptance, and full corpus validation remain open.
+
+## Direct quotient versus portal geodesic recheck — 2026-12-18
+
+- **Source:** `9aeadfc0e3c129da72385701c9e571c49ed76702`, clean and synced on `codex/screen-centrality-rank-retention-20261217`.
+- **Command:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` — **PASS**, exit 0; 1 test, 3.28s.
+- **Input:** synthetic 100k-entity / 1m-link fixture, 10k hierarchy communities; not the Clinton email corpus.
+- **Observed together:** 46 screen nodes; source-descendant betweenness rank ρ +0.135, top-four 2/4; direct quotient shortened 2,115/2,162 comparable ordered node paths, maximum delta 9,685; portal transfer paths changed 0/2,162, maximum delta 0.
+- **Interpretation:** exact portal distances preserve analyst route queries through folded groups, while the drawn direct-contact quotient still distorts graph geodesics. The portal graph is not an input to the merge objective and does not repair the compressed graph's centrality or path lengths.
+- **Performance:** headless synthetic overview preparation 5.954ms maximum; warmed frame maximum 0.594ms. These are not native desktop or real-corpus timings.
+
+**Acceptance:** **PASS** for reproducing the distinct direct-quotient and portal-geodesic behaviors at scale. **FAIL** for graph-view geodesic fidelity; future merge scoring needs to use path distortion itself, not assume exact route-query support makes the displayed quotient faithful.
