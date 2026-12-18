@@ -22,10 +22,18 @@ The production 10,000-SCC / 100,000-arc headless chart also computed and display
 - **PASS** — optimized 100k / 1m directed SCC compression plus reachability audit (1 passed, 0 failed). Bounded compression: 1,251.758 ms; strict: 829.251 ms; audit: 59.807 ms.
 - **PASS** — optimized 10k / 100k production headless canvas interaction (1 passed, 0 failed). Bounded overview max frame: 6.231 ms; strict first complete frame: 4.554 ms; zoomed first complete frame: 0.774 ms.
 - **PASS** — current release compression regression set (10 passed, 0 failed), covering directional core ranges, aggregate conservation across edge pages, negative-modularity separation, proxy anchors, disconnected components, weak cuts, articulation vertices, and bridge cuts. See [release regression log](TOPOLOGY-COMPRESSION-REGRESSIONS-RELEASE-20261217.log), SHA-256 `2f586c61ecd660250c1c3662120cd5006523313197cb70e90fd49f6445332d39`.
-- **PASS** — current release reachability audit regression set (5 passed, 0 failed), including invented-path detection, an exact DAG oracle, summarized/protected topologies, direction-data limits, and early work-budget rejection. See [release regression log](TOPOLOGY-REACHABILITY-REGRESSIONS-RELEASE-20261217.log), SHA-256 `3af748b96a58a48cfb7ec21bd05a53b9d2627c41a2a721d9652bda15545309b0`.
+- **PASS** — current release reachability audit regression set (5 passed, 0 failed), including invented-path detection, an exact DAG oracle, summarized/protected topologies, direction-data limits, and early work-budget rejection. See [release regression log](TOPOLOGY-REACHABILITY-REGRESSIONS-RELEASE-20261217.log), SHA-256 `64a246e40a22b0c1ab023674f0959b9b50157d532f404f6840102f15eb119d0e`.
 - **PASS** — exhaustive directed-modularity comparison against the volume-based oracle for all 4-vertex digraphs (1 test passed; internal oracle covers all 4,096 arc masks). [Raw log](TOPOLOGY-MODULARITY-ORACLE-RELEASE-20261217.log), SHA-256 `00427a1496bd4b8817d364bd8fdadf3d5a49aeb44713bff83979a3214791e468`.
 - **PASS** — quotient SCC labels match mutual-reachability truth across every directed graph through four vertices. [Raw log](TOPOLOGY-SCC-ORACLE-RELEASE-20261217.log), SHA-256 `da06a749f74a9be9b4ba433b11f40982e5f246520d271af04eb6b0e3f3ba6990`.
 - **PASS** — quotient bridge detection matches edge-removal connectivity and protected bridges survive screen compression. [Raw log](TOPOLOGY-BRIDGE-ORACLE-RELEASE-20261217.log), SHA-256 `8439e365f857d1c2e24d1c495e6904d628b4b96c90f50584e7a63bfd0842c75a`.
+
+## UI scope clarification — 2026-12-17
+
+Inspection found the painted audit label could be read as a claim about the currently drawn edge subset. The audit actually compares reachability and hop counts on the **full compressed screen quotient**, using complete aggregate ties; the canvas may separately paint a transitive reduction or a maximum spanning forest. The label now says “quotient reachability,” and the topology help explains that scope and its relationship to the drawn edge set. This is a wording correction; the graph calculation and compression policy are unchanged.
+
+- **PASS** — the production overview test confirms the quotient-specific label and geodesic counts. [Release output](TOPOLOGY-QUOTIENT-AUDIT-LABEL-RELEASE-20261217.log), SHA-256 `795f70bbc16747b2b0e6d8ded6bcedc333a186e850bbd3f71474483e875d026a`.
+- **PASS** — the topology-help regression confirms the full-quotient versus drawn-subset explanation. [Release output](TOPOLOGY-HELP-SCOPE-RELEASE-20261217.log), SHA-256 `f8e7d7e32d04f0669b9a38304d39148d0164f4e1e34ab941c7f627947c204afe`.
+- **PASS** — latest release reachability regression log: 5 passed, 0 failed. SHA-256 `64a246e40a22b0c1ab023674f0959b9b50157d532f404f6840102f15eb119d0e`.
 
 Raw logs and SHA-256:
 
