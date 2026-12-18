@@ -1,0 +1,31 @@
+Final command: CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1
+Final source state: four explicit hierarchy betweenness anchors; large stress fixture computes production hierarchy betweenness ranks and asserts at least four are present before rendering.
+Final command exit code: 0
+Historical note: the centrality metric in these captured outputs sampled source and screen vertices independently. It was superseded by the matched-source audit documented in GRAPH-THEORY-SAME-PIVOT-CENTRALITY-100K-1M-RELEASE-20261218.log and BETWEENNESS-ANCHOR-32-MATCHED-SOURCE-20261218.log; do not compare the legacy rho values directly with the corrected audit.
+
+Finished `release` profile [optimized] target(s) in 4m 25s
+Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links ... DENSE_QUOTIENT_CENTRALITY CENTRALITY RANK · group vs best source node ρ -0.251 · top-four 0/4 · 50 groups
+DENSE_QUOTIENT_BACKBONE_100K entities=100000 links=1000000 communities=10000 screen_nodes=50 initially_dense=false page_edges=52 backbone_edges=52 backbone_painted=52 all_ties_painted=52
+DENSE_QUOTIENT_SCREEN_FOLD_10K groups=10000 nodes=10 edges=10 folded_pairs=99900 visible_pairs=100 folded_records=49925435 visible_records=79565 folded_cut_members=9990 visible_cut_members=10 portal_audit=Computed { compared_ordered_node_pairs: 90, changed_hop_pairs: 0, max_absolute_hop_delta: 0 }
+DENSE_QUOTIENT_SCREEN_AUDIT SCREEN Q≈+0.969 · ΔQ +0.969 · 10000/10000 · PAIR EST.
+DENSE_QUOTIENT_REACHABILITY_AUDIT quotient reach +0/-0/2862 · PATHS SHORTER · hops ↓2804/↑0/2862 · max Δ9942
+DENSE_QUOTIENT_PORTAL_AUDIT PORTAL ROUTES · exact hop summary · Δ 0/2862 · max 0
+DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms=5.097 dense_overview_ms=0.174 chart_prepare_ms=0.001 scene_setup_ms=0.174 canvas_render_ms=1.380 canvas_panel_ms=1.424 total_update_ms=3.936
+DENSE_QUOTIENT_100K entities=100000 links=1000000 communities=10000 visible_nodes=50 source_ties_on_page=240 selected_quotient_edges=54 rendered_line_segments=142 center_matched_edge_segments=54 max_prepare_frame_ms=5.097 prepare_dense_overview_ms=0.174 max_warmed_frame_ms=0.813 warmed_dense_overview_ms=0.023
+DENSE_QUOTIENT_PHASES cold_chart_prepare_ms=0.001 cold_scene_setup_ms=0.174 cold_canvas_pre_scene_ms=0.015 cold_relationship_paint_ms=0.004 cold_entity_paint_ms=0.004 cold_canvas_render_ms=1.380 cold_canvas_panel_ms=1.424 cold_total_update_ms=3.936 warm_chart_prepare_ms=0.001 warm_scene_setup_ms=0.023 warm_canvas_pre_scene_ms=0.004 warm_relationship_paint_ms=0.001 warm_entity_paint_ms=0.012 warm_canvas_render_ms=0.073 warm_canvas_panel_ms=0.089 warm_total_update_ms=0.384
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 377 filtered out; finished in 4.18s
+
+Rejected experiment: temporarily raise DENSE_SCREEN_TOP_BETWEENNESS_ANCHOR_COUNT from 4 to 32 with the same production-ranked fixture. The release stress passed mechanically but emitted rho -0.728, top-four 0/4, 79 screen nodes, 11,848/11,990 shortened reachable pairs, max hop delta 9,886, and max preparation frame 7.356 ms. This cap change was reverted. Raw observed output:
+
+DENSE_QUOTIENT_CENTRALITY CENTRALITY RANK · group vs best source node ρ -0.728 · top-four 0/4 · 79 groups
+DENSE_QUOTIENT_BACKBONE_100K entities=100000 links=1000000 communities=10000 screen_nodes=79 initially_dense=false page_edges=91 backbone_edges=91 backbone_painted=91 all_ties_painted=91
+DENSE_QUOTIENT_SCREEN_FOLD_10K groups=10000 nodes=64 edges=64 folded_pairs=99360 visible_pairs=640 folded_records=49679944 visible_records=325056 folded_cut_members=9936 visible_cut_members=64 portal_audit=Computed { compared_ordered_node_pairs: 4032, changed_hop_pairs: 0, max_absolute_hop_delta: 0 }
+DENSE_QUOTIENT_SCREEN_AUDIT SCREEN Q≈+0.970 · ΔQ +0.971 · 10000/10000 · PAIR EST.
+DENSE_QUOTIENT_REACHABILITY_AUDIT quotient reach +0/-0/11990 · PATHS SHORTER · hops ↓11848/↑0/11990 · max Δ9886
+DENSE_QUOTIENT_PORTAL_AUDIT PORTAL ROUTES · exact hop summary · Δ 0/11990 · max 0
+DENSE_QUOTIENT_100K entities=100000 links=1000000 communities=10000 visible_nodes=79 source_ties_on_page=240 selected_quotient_edges=110 rendered_line_segments=226 center_matched_edge_segments=110 max_prepare_frame_ms=7.356 max_warmed_frame_ms=1.136

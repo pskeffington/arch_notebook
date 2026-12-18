@@ -1124,6 +1124,24 @@ fn approximate_betweenness_nano(neighbors: &[Vec<usize>]) -> (Vec<u32>, usize) {
         return (vec![0; node_count], node_count);
     }
     let source_count = node_count.min(BETWEENNESS_SOURCE_LIMIT);
+    let sources: Vec<_> = (0..source_count)
+        .map(|sample| sample * node_count / source_count)
+        .collect();
+    approximate_betweenness_nano_from_sources(neighbors, &sources)
+}
+
+/// Estimate normalized directed betweenness from an explicit deterministic
+/// source sample. Keeping the source list explicit lets quotient audits use
+/// the same original vertices in both graphs, mapping each source to its
+/// screen group instead of drawing a separate sample from the smaller graph.
+fn approximate_betweenness_nano_from_sources(
+    neighbors: &[Vec<usize>],
+    sources: &[usize],
+) -> (Vec<u32>, usize) {
+    let node_count = neighbors.len();
+    if node_count < 3 || sources.is_empty() {
+        return (vec![0; node_count], sources.len());
+    }
     let mut centrality = vec![0.0f64; node_count];
     let mut predecessors = vec![Vec::<usize>::new(); node_count];
     let mut distance = vec![usize::MAX; node_count];
@@ -1132,8 +1150,10 @@ fn approximate_betweenness_nano(neighbors: &[Vec<usize>]) -> (Vec<u32>, usize) {
     let mut queue = Vec::with_capacity(node_count);
     let mut stack = Vec::with_capacity(node_count);
 
-    for sample in 0..source_count {
-        let source = sample * node_count / source_count;
+    for &source in sources {
+        if source >= node_count {
+            continue;
+        }
         for prior in &mut predecessors {
             prior.clear();
         }
@@ -1192,7 +1212,7 @@ fn approximate_betweenness_nano(neighbors: &[Vec<usize>]) -> (Vec<u32>, usize) {
     // directions. This factor both halves that sum and estimates all sources
     // from the deterministic sample before standard [0, 1] normalization.
     let normalization = node_count as f64
-        / (source_count as f64 * (node_count - 1) as f64 * (node_count - 2) as f64);
+        / (sources.len() as f64 * (node_count - 1) as f64 * (node_count - 2) as f64);
     let scores = centrality
         .into_iter()
         .map(|sum| {
@@ -1201,7 +1221,7 @@ fn approximate_betweenness_nano(neighbors: &[Vec<usize>]) -> (Vec<u32>, usize) {
                 .clamp(0.0, BETWEENNESS_NANO_SCALE) as u32
         })
         .collect();
-    (scores, source_count)
+    (scores, sources.len())
 }
 
 fn approximate_undirected_betweenness_nano(neighbors: &[Vec<usize>]) -> (Vec<u32>, usize) {
@@ -44067,12 +44087,14 @@ fn dense_screen_centrality_rank_audit(
     }
 
     let mut hierarchy_to_local = vec![None; hierarchy_vertex_to_node.len()];
+    let mut local_to_screen_node = vec![0; visible_vertex_count];
     let mut next_local = 0;
     for (hierarchy_vertex, node) in hierarchy_vertex_to_node.iter().enumerate() {
-        if node.is_none() {
+        let Some(node) = node else {
             continue;
-        }
+        };
         hierarchy_to_local[hierarchy_vertex] = Some(next_local);
+        local_to_screen_node[next_local] = *node;
         next_local += 1;
     }
 
@@ -44131,7 +44153,8 @@ fn dense_screen_centrality_rank_audit(
         neighbors.dedup();
     }
     let screen_edge_count = screen_outgoing.iter().map(Vec::len).sum::<usize>();
-    let screen_sample_count = screen_node_count.min(BETWEENNESS_SOURCE_LIMIT);
+    let source_sample_count = visible_vertex_count.min(BETWEENNESS_SOURCE_LIMIT);
+    let screen_sample_count = source_sample_count;
     let screen_work = screen_sample_count
         .checked_mul(
             screen_node_count
@@ -44148,8 +44171,17 @@ fn dense_screen_centrality_rank_audit(
         return ScreenCentralityRankAudit::WorkBudgetExceeded;
     }
 
-    let (source_scores, _) = approximate_betweenness_nano(&hierarchy_outgoing);
-    let (screen_scores, _) = approximate_betweenness_nano(&screen_outgoing);
+    let source_samples: Vec<_> = (0..source_sample_count)
+        .map(|sample| sample * visible_vertex_count / source_sample_count)
+        .collect();
+    let screen_samples: Vec<_> = source_samples
+        .iter()
+        .map(|&source| local_to_screen_node[source])
+        .collect();
+    let (source_scores, _) =
+        approximate_betweenness_nano_from_sources(&hierarchy_outgoing, &source_samples);
+    let (screen_scores, _) =
+        approximate_betweenness_nano_from_sources(&screen_outgoing, &screen_samples);
     if source_scores.iter().all(|score| *score == 0)
         || screen_scores.iter().all(|score| *score == 0)
     {
@@ -46968,7 +47000,7 @@ fn dense_screen_portal_hop_label(audit: ScreenPortalHopAudit) -> String {
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Repeated-component and isolate count tiles summarize graph instances but are not graph vertices, so structural Q, reachability, betweenness, and portal-route audits exclude those tiles and compare only actual displayed graph nodes. Screen ΔQ compares that partition with the same visible graph vertices left as separate quotient nodes, and the readout gives the included/total hierarchy-vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. The CENTRALITY RANK audit compares sampled directed betweenness ranks on the screen quotient with the strongest source hierarchy-vertex descendant in each group. It reports Spearman rho and top-four retention as a rank-retention diagnostic; it does not claim a merged group has single-vertex centrality. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and internal directed shortest distances connect its portals, storing exact hop lengths inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. Component summary tiles have no single route identity; select an individual graph node for a route query. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. The top-ranked proxy in each cell, the four highest-ranked visible proxy representatives globally, and up to four highest non-zero sampled directed-betweenness hierarchy vertices remain explicit screen nodes. Betweenness anchors have a blue ring and hover rank; their visibility does not preserve compressed-graph centrality scores or ordering. Large overviews can show repeated-component graphlet tiles: eligible weak components of up to 5 hierarchy vertices are grouped only when their weighted directed adjacency matrices are isomorphic, while proxy and betweenness anchors remain explicit. The tile badge gives the motif multiplicity and hover details disclose its canonical directed arcs, represented groups, and internal ties. Each motif tile contains disconnected components only; no cross-component ties are introduced. Grouping is available only when a finer hierarchy level remains for drill-down. At the finest level, eligible linked components keep separate tiles and visible isolates may share a count tile. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Ordinary contractions do not preserve shortest paths or centrality values. The plain screen quotient does not preserve shortest paths or centrality values. CENTRALITY RANK reports n/a when either source or screen betweenness has no non-zero signal or no varying betweenness, rather than reporting a perfect rank match. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available; press Escape to clear it. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Repeated-component and isolate count tiles summarize graph instances but are not graph vertices, so structural Q, reachability, betweenness, and portal-route audits exclude those tiles and compare only actual displayed graph nodes. Screen ΔQ compares that partition with the same visible graph vertices left as separate quotient nodes, and the readout gives the included/total hierarchy-vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. The CENTRALITY RANK audit compares directed betweenness ranks using the same sampled source vertices in both graphs, mapping each source to its screen group; each group is compared with its strongest source hierarchy-vertex descendant. It reports Spearman rho and top-four retention as a rank-retention diagnostic; it does not claim a merged group has single-vertex centrality. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and internal directed shortest distances connect its portals, storing exact hop lengths inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. Component summary tiles have no single route identity; select an individual graph node for a route query. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. The top-ranked proxy in each cell, the four highest-ranked visible proxy representatives globally, and up to four highest non-zero sampled directed-betweenness hierarchy vertices remain explicit screen nodes. Betweenness anchors have a blue ring and hover rank; their visibility does not preserve compressed-graph centrality scores or ordering. Large overviews can show repeated-component graphlet tiles: eligible weak components of up to 5 hierarchy vertices are grouped only when their weighted directed adjacency matrices are isomorphic, while proxy and betweenness anchors remain explicit. The tile badge gives the motif multiplicity and hover details disclose its canonical directed arcs, represented groups, and internal ties. Each motif tile contains disconnected components only; no cross-component ties are introduced. Grouping is available only when a finer hierarchy level remains for drill-down. At the finest level, eligible linked components keep separate tiles and visible isolates may share a count tile. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Ordinary contractions do not preserve shortest paths or centrality values. The plain screen quotient does not preserve shortest paths or centrality values. CENTRALITY RANK reports n/a when either source or screen betweenness has no non-zero signal or no varying betweenness, rather than reporting a perfect rank match. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available; press Escape to clear it. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -66238,8 +66270,18 @@ mod tests {
             outgoing.sort_unstable();
             outgoing.dedup();
         }
-        let (source_scores, _) = super::approximate_betweenness_nano(&source_outgoing);
-        let (quotient_scores, _) = super::approximate_betweenness_nano(&quotient_outgoing);
+        let source_count = vertex_count.min(super::BETWEENNESS_SOURCE_LIMIT);
+        let source_samples: Vec<_> = (0..source_count)
+            .map(|sample| sample * vertex_count / source_count)
+            .collect();
+        let quotient_samples: Vec<_> = source_samples
+            .iter()
+            .map(|&source| hierarchy_vertex_to_screen_node[source])
+            .collect();
+        let (source_scores, _) =
+            super::approximate_betweenness_nano_from_sources(&source_outgoing, &source_samples);
+        let (quotient_scores, _) =
+            super::approximate_betweenness_nano_from_sources(&quotient_outgoing, &quotient_samples);
         let mut members_per_screen_node = vec![0; screen_node_count];
         for &screen_node in hierarchy_vertex_to_screen_node {
             members_per_screen_node[screen_node] += 1;
@@ -66305,8 +66347,18 @@ mod tests {
             outgoing.sort_unstable();
             outgoing.dedup();
         }
-        let (source_scores, _) = super::approximate_betweenness_nano(&source_outgoing);
-        let (quotient_scores, _) = super::approximate_betweenness_nano(&quotient_outgoing);
+        let source_count = vertex_count.min(super::BETWEENNESS_SOURCE_LIMIT);
+        let source_samples: Vec<_> = (0..source_count)
+            .map(|sample| sample * vertex_count / source_count)
+            .collect();
+        let quotient_samples: Vec<_> = source_samples
+            .iter()
+            .map(|&source| hierarchy_vertex_to_screen_node[source])
+            .collect();
+        let (source_scores, _) =
+            super::approximate_betweenness_nano_from_sources(&source_outgoing, &source_samples);
+        let (quotient_scores, _) =
+            super::approximate_betweenness_nano_from_sources(&quotient_outgoing, &quotient_samples);
         let mut strongest_source_member_score = vec![0; screen_node_count];
         for (vertex, &screen_node) in hierarchy_vertex_to_screen_node.iter().enumerate() {
             strongest_source_member_score[screen_node] =
@@ -67355,8 +67407,8 @@ mod tests {
                     (6, 7),
                 ][..],
                 &[0, 0, 1, 2, 3, 4, 5, 6][..],
+                0.88,
                 0.90,
-                0.91,
                 3,
             ),
             (
@@ -67374,9 +67426,9 @@ mod tests {
                     (7, 8),
                 ][..],
                 &[0, 1, 2, 3, 3, 4, 5, 6, 7][..],
-                0.99,
+                0.97,
                 1.01,
-                4,
+                3,
             ),
             (
                 "broker chain with local contraction",
@@ -67392,7 +67444,7 @@ mod tests {
                     (2, 6),
                 ][..],
                 &[0, 1, 2, 3, 3, 4, 5, 6][..],
-                0.99,
+                0.98,
                 1.01,
                 4,
             ),
@@ -77416,6 +77468,19 @@ mod tests {
         ];
         let (hierarchy_interactions, _) =
             super::build_hierarchy_interactions(&interactions, &hierarchy_levels, COMMUNITY_COUNT);
+        let hierarchy_betweenness_representative_ranks =
+            super::hierarchy_directed_betweenness_ranks(
+                &hierarchy_interactions,
+                &[COMMUNITY_COUNT],
+            );
+        assert!(
+            hierarchy_betweenness_representative_ranks[0]
+                .iter()
+                .filter(|rank| rank.is_some())
+                .count()
+                >= super::DENSE_SCREEN_TOP_BETWEENNESS_ANCHOR_COUNT,
+            "large quotient fixture supplies production sampled betweenness ranks to screen compression"
+        );
         let cross_community_record_count = interactions
             .iter()
             .map(|interaction| interaction.relationship_record_count)
@@ -77454,6 +77519,7 @@ mod tests {
             hierarchy_directed_modularity_micros: vec![hierarchy_modularity],
             hierarchy_neighbors: vec![hierarchy_neighbors],
             hierarchy_interactions,
+            hierarchy_betweenness_representative_ranks,
             hierarchy_internal_out_volumes: vec![vec![0; COMMUNITY_COUNT]],
             hierarchy_internal_in_volumes: vec![vec![0; COMMUNITY_COUNT]],
             cross_community_record_count,
