@@ -21,6 +21,8 @@ The production 10,000-SCC / 100,000-arc headless chart also computed and display
 - **PASS** — `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline screen_reachability_audit -- --test-threads=1` (5 passed, 0 failed).
 - **PASS** — optimized 100k / 1m directed SCC compression plus reachability audit (1 passed, 0 failed). Bounded compression: 1,251.758 ms; strict: 829.251 ms; audit: 59.807 ms.
 - **PASS** — optimized 10k / 100k production headless canvas interaction (1 passed, 0 failed). Bounded overview max frame: 6.231 ms; strict first complete frame: 4.554 ms; zoomed first complete frame: 0.774 ms.
+- **PASS** — current release compression regression set (10 passed, 0 failed), covering directional core ranges, aggregate conservation across edge pages, negative-modularity separation, proxy anchors, disconnected components, weak cuts, articulation vertices, and bridge cuts. See [release regression log](TOPOLOGY-COMPRESSION-REGRESSIONS-RELEASE-20261217.log), SHA-256 `2f586c61ecd660250c1c3662120cd5006523313197cb70e90fd49f6445332d39`.
+- **PASS** — current release reachability audit regression set (5 passed, 0 failed), including invented-path detection, an exact DAG oracle, summarized/protected topologies, direction-data limits, and early work-budget rejection. See [release regression log](TOPOLOGY-REACHABILITY-REGRESSIONS-RELEASE-20261217.log), SHA-256 `3af748b96a58a48cfb7ec21bd05a53b9d2627c41a2a721d9652bda15545309b0`.
 
 Raw logs and SHA-256:
 

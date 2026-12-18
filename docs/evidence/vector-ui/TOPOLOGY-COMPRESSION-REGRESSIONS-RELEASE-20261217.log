@@ -1,0 +1,17 @@
+    Finished `release` profile [optimized] target(s) in 0.87s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 10 tests
+test tests::dense_screen_compression_coarsens_directional_core_anchors_with_exact_ranges ... ok
+test tests::dense_screen_compression_conserves_aggregate_counts_across_edge_pages ... ok
+test tests::dense_screen_compression_keeps_negative_modularity_communities_separate ... ok
+test tests::dense_screen_compression_keeps_top_proxy_and_discloses_coarsened_proxy ... ok
+test tests::dense_screen_compression_maps_base_ties_to_selected_hierarchy_level ... ok
+test tests::dense_screen_compression_preserves_disconnected_quotient_components ... ok
+test tests::dense_screen_compression_preserves_low_strength_multi_edge_cut_signal ... ok
+test tests::dense_screen_compression_preserves_proxy_and_articulation_vertices ... ok
+test tests::dense_screen_compression_preserves_quotient_articulation_vertices ... ok
+test tests::dense_screen_compression_preserves_quotient_bridge_cuts ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 352 filtered out; finished in 0.00s
+
