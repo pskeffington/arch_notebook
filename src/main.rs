@@ -66605,6 +66605,131 @@ mod tests {
     }
 
     #[test]
+    fn structural_audits_exclude_count_tiles_around_a_contracted_directed_hub_fan() {
+        const VERTEX_COUNT: usize = 9;
+        let arcs = [
+            (0, 1),
+            (0, 2),
+            (0, 3),
+            (0, 4),
+            (1, 5),
+            (2, 5),
+            (3, 6),
+            (4, 6),
+            (5, 7),
+            (6, 7),
+            (7, 8),
+        ];
+        let screen_node_by_vertex = [0, 0, 1, 2, 3, 4, 5, 6, 7];
+        let summaries: Vec<_> = arcs
+            .iter()
+            .map(
+                |&(first_community, second_community)| super::HierarchyInteractionSummary {
+                    first_community,
+                    second_community,
+                    relationship_record_count: 1,
+                    first_to_second_record_count: 1,
+                    distinct_endpoint_pair_count: 1,
+                    distinct_first_to_second_arc_count: 1,
+                    ..Default::default()
+                },
+            )
+            .collect();
+        let mut display_nodes = Vec::with_capacity(10);
+        display_nodes.push(super::DenseCommunityGraphNode {
+            is_disconnected_component_tile: true,
+            ..Default::default()
+        });
+        display_nodes.extend((0..8).map(|_| super::DenseCommunityGraphNode::default()));
+        display_nodes.push(super::DenseCommunityGraphNode {
+            is_disconnected_component_tile: true,
+            ..Default::default()
+        });
+        let hierarchy_vertex_to_display_node: Vec<_> = screen_node_by_vertex
+            .iter()
+            .map(|&screen_node| Some(screen_node + 1))
+            .collect();
+        let (
+            hierarchy_vertex_to_structural_node,
+            display_node_to_structural_node,
+            structural_node_to_display_node,
+        ) = super::dense_topology_structural_node_mapping(
+            &display_nodes,
+            &hierarchy_vertex_to_display_node,
+        );
+        assert_eq!(
+            hierarchy_vertex_to_structural_node,
+            screen_node_by_vertex.map(Some)
+        );
+        assert_eq!(display_node_to_structural_node[0], None);
+        assert_eq!(display_node_to_structural_node[9], None);
+        assert_eq!(structural_node_to_display_node, (1..=8).collect::<Vec<_>>());
+
+        let (expected_rho, expected_top_four, expected_group_count) =
+            directed_screen_group_centrality_retention(VERTEX_COUNT, &arcs, &screen_node_by_vertex);
+        let rank_audit = super::dense_screen_centrality_rank_audit(
+            structural_node_to_display_node.len(),
+            &hierarchy_vertex_to_structural_node,
+            &summaries,
+        );
+        assert_eq!(
+            rank_audit,
+            super::ScreenCentralityRankAudit::Computed {
+                screen_node_count: expected_group_count,
+                spearman_milli: (expected_rho * 1_000.0).round() as i32,
+                top_four_retained: expected_top_four,
+            }
+        );
+        assert!(expected_top_four >= 2);
+        let reachability_oracle = floyd_screen_reachability_oracle(
+            structural_node_to_display_node.len(),
+            &hierarchy_vertex_to_structural_node,
+            &summaries,
+        );
+        assert_screen_reachability_matches_floyd_oracle(
+            "contracted hub-and-diamond motifs with a one-way bridge and count tiles",
+            structural_node_to_display_node.len(),
+            &hierarchy_vertex_to_structural_node,
+            &summaries,
+            reachability_oracle.1,
+            reachability_oracle.2,
+        );
+        let mut weak_neighbors = vec![Vec::new(); VERTEX_COUNT];
+        for &(first, second) in &arcs {
+            weak_neighbors[first].push(second);
+            weak_neighbors[second].push(first);
+        }
+        assert!(
+            super::quotient_graph_bridges(&weak_neighbors).contains(&(7, 8)),
+            "the terminal directed arc is also a weak bridge in the fixture"
+        );
+        let (_, portal_graph) = super::dense_screen_portal_hop_audit_and_graph_with_display_mapping(
+            structural_node_to_display_node.len(),
+            &hierarchy_vertex_to_structural_node,
+            &display_node_to_structural_node,
+            &structural_node_to_display_node,
+            &summaries,
+        );
+        let path = portal_graph
+            .expect("the hub-fan route graph excludes count-tile nodes")
+            .shortest_path(1, 8)
+            .expect("the source hub retains routes to its sink through broker branches");
+        assert_eq!(path.hop_count, 3);
+        assert_eq!(path.screen_nodes.first(), Some(&1));
+        assert_eq!(path.screen_nodes.last(), Some(&8));
+        assert!(path.screen_nodes.iter().all(|node| (1..=8).contains(node)));
+        println!(
+            "STRUCTURAL_TILE_BROKER_FIXTURE source_vertices={VERTEX_COUNT} display_nodes={} structural_nodes={} merged_source_vertices={} rho={expected_rho:.3} top4_retained={expected_top_four}/4 reachability_overstated={} reachability_understated={} terminal_bridge=true route_hops={}",
+            display_nodes.len(),
+            structural_node_to_display_node.len(),
+            VERTEX_COUNT - expected_group_count,
+            reachability_oracle.1,
+            reachability_oracle.2,
+            path.hop_count,
+        );
+    }
+
+    #[test]
     fn portal_route_selection_resolves_and_retains_displayed_group_path() {
         let mapping = [Some(0), Some(1), Some(1), Some(2)];
         let summaries = [

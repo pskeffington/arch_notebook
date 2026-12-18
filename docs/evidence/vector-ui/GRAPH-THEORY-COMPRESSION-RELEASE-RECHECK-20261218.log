@@ -1,0 +1,21 @@
+Command: CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1
+Working directory: /tmp/arch-notebook-remote-candidate
+Source commit: 21b96bc3eb87c645f11cb05b277fadb82eabcf7e plus uncommitted structural-tile broker fixture and evidence updates
+Exit code: 0
+
+Finished `release` profile [optimized] target(s) in 4m 24s
+Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links ... DENSE_QUOTIENT_CENTRALITY CENTRALITY RANK · group vs best source node ρ +0.135 · top-four 2/4 · 46 groups
+DENSE_QUOTIENT_BACKBONE_100K entities=100000 links=1000000 communities=10000 screen_nodes=46 initially_dense=false page_edges=47 backbone_edges=47 backbone_painted=47 all_ties_painted=47
+DENSE_QUOTIENT_SCREEN_FOLD_10K groups=10000 nodes=2 edges=1 folded_pairs=99980 visible_pairs=20 folded_records=49999996 visible_records=5004 folded_cut_members=9998 visible_cut_members=2 portal_audit=Computed { compared_ordered_node_pairs: 2, changed_hop_pairs: 0, max_absolute_hop_delta: 0 }
+DENSE_QUOTIENT_SCREEN_AUDIT SCREEN Q≈+0.969 · ΔQ +0.969 · 10000/10000 · PAIR EST.
+DENSE_QUOTIENT_REACHABILITY_AUDIT quotient reach +0/-0/2162 · PATHS SHORTER · hops ↓2115/↑0/2162 · max Δ9685
+DENSE_QUOTIENT_PORTAL_AUDIT PORTAL ROUTES · exact hop summary · Δ 0/2162 · max 0
+DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms=4.923 dense_overview_ms=0.187 chart_prepare_ms=0.001 scene_setup_ms=0.187 canvas_render_ms=1.777 canvas_panel_ms=1.834 total_update_ms=3.807
+DENSE_QUOTIENT_100K entities=100000 links=1000000 communities=10000 visible_nodes=46 source_ties_on_page=240 selected_quotient_edges=47 rendered_line_segments=132 center_matched_edge_segments=47 max_prepare_frame_ms=4.923 prepare_dense_overview_ms=0.187 max_warmed_frame_ms=1.553 warmed_dense_overview_ms=0.038
+DENSE_QUOTIENT_PHASES cold_chart_prepare_ms=0.001 cold_scene_setup_ms=0.187 cold_canvas_pre_scene_ms=0.010 cold_relationship_paint_ms=0.001 cold_entity_paint_ms=0.000 cold_canvas_render_ms=1.777 cold_canvas_panel_ms=1.834 cold_total_update_ms=3.807 warm_chart_prepare_ms=0.001 warm_scene_setup_ms=0.039 warm_canvas_pre_scene_ms=0.006 warm_relationship_paint_ms=0.001 warm_entity_paint_ms=0.022 warm_canvas_render_ms=0.137 warm_canvas_panel_ms=0.179 warm_total_update_ms=0.624
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 377 filtered out; finished in 4.00s
