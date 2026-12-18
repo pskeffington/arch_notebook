@@ -34790,9 +34790,20 @@ impl eframe::App for App {
                             && community_graph_overview
                                 .reachability_backbone_edges
                                 .is_some();
+                        let full_layout_backbone_active = topology_quotient_mode
+                            && !self.show_all_topology_edges
+                            && !self.preserve_topology_sccs
+                            && community_graph_overview.layout_backbone_edges.is_some();
+                        let full_topology_backbone_active =
+                            full_reachability_backbone_active || full_layout_backbone_active;
                         let overview_draw_edges = if full_reachability_backbone_active {
                             community_graph_overview
                                 .reachability_backbone_edges
+                                .as_deref()
+                                .unwrap_or(&community_graph_overview.edges)
+                        } else if full_layout_backbone_active {
+                            community_graph_overview
+                                .layout_backbone_edges
                                 .as_deref()
                                 .unwrap_or(&community_graph_overview.edges)
                         } else {
@@ -34801,6 +34812,8 @@ impl eframe::App for App {
                         let (overview_edge_indices, overview_uses_reachability_reduction) =
                             if full_reachability_backbone_active {
                                 ((0..overview_draw_edges.len()).collect(), true)
+                            } else if full_layout_backbone_active {
+                                ((0..overview_draw_edges.len()).collect(), false)
                             } else if topology_quotient_mode && !self.show_all_topology_edges {
                                 (
                                     community_graph_overview.overview_edge_indices.clone(),
@@ -34830,7 +34843,7 @@ impl eframe::App for App {
                                         .iter()
                                         .map(|node| node.within_hierarchy_distinct_pair_count)
                                         .sum();
-                                let aggregate_edge_status = if full_reachability_backbone_active {
+                                let aggregate_edge_status = if full_topology_backbone_active {
                                     "BACKBONE · DETAIL PAGE"
                                 } else if community_graph_overview.aggregate_edges_complete {
                                     "VISIBLE EDGES COMPLETE"
@@ -34840,6 +34853,8 @@ impl eframe::App for App {
                                 let external_edge_count = if full_reachability_backbone_active {
                                     community_graph_overview
                                         .reachability_backbone_source_edge_count
+                                } else if full_layout_backbone_active {
+                                    community_graph_overview.layout_backbone_source_edge_count
                                 } else {
                                     community_graph_overview.edges.len()
                                 };
@@ -34941,7 +34956,7 @@ impl eframe::App for App {
                                         egui::Color32::from_rgb(154, 207, 220),
                                     );
                                 }
-                                if full_reachability_backbone_active
+                                if full_topology_backbone_active
                                     || dense_community_graph_overview_is_dense(
                                         community_graph_overview.nodes.len(),
                                         overview_draw_edges.len(),
@@ -34967,6 +34982,12 @@ impl eframe::App for App {
                                                 "DIRECTED SCC-CONDENSATION REACHABILITY BACKBONE · {} / {} ties",
                                                 overview_draw_edges.len(),
                                                 community_graph_overview.reachability_backbone_source_edge_count,
+                                            )
+                                        } else if full_layout_backbone_active {
+                                            format!(
+                                                "WEAK-CONNECTIVITY OVERVIEW SCAFFOLD · {} / {} quotient ties · not a directed reachability guarantee; detail page retained",
+                                                overview_draw_edges.len(),
+                                                community_graph_overview.layout_backbone_source_edge_count,
                                             )
                                         } else {
                                             format!(
@@ -44742,7 +44763,7 @@ fn dense_community_graph_weak_connectivity_backbone_from_summaries(
             *second_node,
             *source_summary,
             false,
-            false,
+            source_summary.is_two_edge_cut,
         );
     }
 
@@ -44772,6 +44793,13 @@ fn dense_community_graph_weak_connectivity_backbone_from_summaries(
         let second_root = quotient_screen_component_root(&mut roots, edge.second_node);
         if first_root != second_root {
             roots[second_root] = first_root;
+            selected[index] = true;
+        }
+    }
+    // Keep certified two-edge separators visible alongside the maximum
+    // spanning forest so the overview does not erase known cut structure.
+    for (index, edge) in source_edges.iter().enumerate() {
+        if edge.is_quotient_two_edge_cut {
             selected[index] = true;
         }
     }
@@ -45285,21 +45313,85 @@ fn dense_topology_overview_zoom_for_level(level: usize, level_count: usize) -> f
     (level_boundary - 0.01).max(level_center)
 }
 
+fn dense_topology_hierarchy_largest_weak_component(
+    analysis: &CommunityAnalysis,
+    level: usize,
+) -> usize {
+    let node_count = analysis
+        .hierarchy_levels
+        .get(level)
+        .map_or(analysis.groups.len(), Vec::len);
+    if node_count == 0 {
+        return 0;
+    }
+    let mut neighbors = vec![Vec::new(); node_count];
+    if let Some(summaries) = analysis.hierarchy_interactions.get(level) {
+        for summary in summaries {
+            if summary.first_community >= node_count
+                || summary.second_community >= node_count
+                || summary.first_community == summary.second_community
+                || summary.distinct_endpoint_pair_count == 0
+            {
+                continue;
+            }
+            neighbors[summary.first_community].push(summary.second_community);
+            neighbors[summary.second_community].push(summary.first_community);
+        }
+    } else if let Some(level_neighbors) = analysis.hierarchy_neighbors.get(level) {
+        for (first, adjacent) in level_neighbors.iter().enumerate().take(node_count) {
+            for &second in adjacent {
+                if second < node_count && first != second {
+                    neighbors[first].push(second);
+                    neighbors[second].push(first);
+                }
+            }
+        }
+    }
+    for adjacent in &mut neighbors {
+        adjacent.sort_unstable();
+        adjacent.dedup();
+    }
+    let (_, component_sizes) = quotient_graph_weak_component_labels(&neighbors);
+    component_sizes.into_iter().max().unwrap_or(0)
+}
+
 fn dense_topology_initial_overview_zoom(analysis: &CommunityAnalysis) -> f32 {
     let level_count = analysis.hierarchy_levels.len().max(1);
     let coarsest_level = level_count - 1;
+    let has_non_tile_component = (0..level_count).any(|level| {
+        dense_topology_hierarchy_largest_weak_component(analysis, level)
+            > DENSE_TOPOLOGY_SMALL_COMPONENT_SUMMARY_LIMIT
+    });
     let informative_level = (0..level_count)
         .rev()
         .find(|&level| {
-            analysis
-                .hierarchy_interactions
-                .get(level)
-                .is_some_and(|interactions| {
-                    interactions.iter().any(|interaction| {
-                        interaction.first_community != interaction.second_community
-                            && interaction.distinct_endpoint_pair_count > 0
+            let has_external_ties =
+                analysis
+                    .hierarchy_interactions
+                    .get(level)
+                    .is_some_and(|interactions| {
+                        interactions.iter().any(|interaction| {
+                            interaction.first_community != interaction.second_community
+                                && interaction.distinct_endpoint_pair_count > 0
+                        })
+                    });
+            has_external_ties
+                && (!has_non_tile_component
+                    || dense_topology_hierarchy_largest_weak_component(analysis, level)
+                        > DENSE_TOPOLOGY_SMALL_COMPONENT_SUMMARY_LIMIT)
+        })
+        .or_else(|| {
+            (0..level_count).rev().find(|&level| {
+                analysis
+                    .hierarchy_interactions
+                    .get(level)
+                    .is_some_and(|interactions| {
+                        interactions.iter().any(|interaction| {
+                            interaction.first_community != interaction.second_community
+                                && interaction.distinct_endpoint_pair_count > 0
+                        })
                     })
-                })
+            })
         })
         .unwrap_or(coarsest_level);
     dense_topology_overview_zoom_for_level(informative_level, level_count)
@@ -78524,7 +78616,11 @@ mod tests {
                     .find(|text| text.starts_with("TIES ·"))
                     .expect("graph tie status is disclosed separately from LOD counts");
                 assert!(headless_text_fits_clip(&shapes, tie_status));
-                assert!(tie_status.contains("240 EDGE BUDGET · DETAIL PAGE"));
+                assert!(tie_status.contains("BACKBONE · DETAIL PAGE"));
+                assert!(texts.iter().any(|text| {
+                    text.contains("WEAK-CONNECTIVITY OVERVIEW SCAFFOLD")
+                        && text.contains("not a directed reachability guarantee")
+                }));
                 assert!(!tie_status.contains("VISIBLE EDGES COMPLETE"));
                 break;
             }
@@ -81860,6 +81956,10 @@ mod tests {
             .community_analysis
             .as_deref()
             .expect("retained case publishes production community analysis");
+        let expected_auto_level = super::dense_topology_hierarchy_level(
+            analysis.hierarchy_levels.len(),
+            super::dense_topology_initial_overview_zoom(analysis),
+        );
         let level_interaction_counts: Vec<_> = analysis
             .hierarchy_interactions
             .iter()
@@ -81903,6 +82003,13 @@ mod tests {
             if texts.iter().any(|label| label.starts_with("GRAPH LOD ·"))
                 && let Some(cache) = app.topology_graph_overview_cache.as_ref()
             {
+                assert!(
+                    texts.iter().any(|label| {
+                        label.contains("WEAK-CONNECTIVITY OVERVIEW SCAFFOLD")
+                            && label.contains("not a directed reachability guarantee")
+                    }),
+                    "the overview scaffold discloses that it does not preserve directed reachability"
+                );
                 println!("RETAINED_DENSE_UI_LABELS {texts:?}");
                 break &cache.overview;
             }
@@ -81928,46 +82035,14 @@ mod tests {
             initial_edge_count,
             initial_layout_backbone_count,
         );
-        let target_level = initial_level.saturating_sub(1);
-        let level_count = overview.hierarchy_level_count;
-
-        // The historical 821-node capture used this finer hierarchy level.
-        // Force the exact next level to check whether today's overview still
-        // contains a useful external quotient graph before evaluating layout.
-        app.chart_zoom = super::dense_topology_zoom_for_level(target_level, level_count);
-        app.chart_pan = egui::Vec2::ZERO;
-        app.sync_active_chart_viewport();
-        app.topology_graph_overview_cache = None;
-        let finer_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        let overview = loop {
-            let shapes = render_headless_app_frame_at(
-                &context,
-                &mut app,
-                &mut frame,
-                time,
-                Vec::new(),
-                viewport,
-            );
-            time += 1.0 / 60.0;
-            let texts = collect_headless_texts(&shapes);
-            if texts.iter().any(|label| {
-                label.starts_with("GRAPH LOD ·")
-                    && label.contains(&format!("level {}/{}:", target_level + 1, level_count))
-            }) && let Some(cache) = app
-                .topology_graph_overview_cache
-                .as_ref()
-                .filter(|cache| cache.overview.hierarchy_level == target_level)
-            {
-                println!("RETAINED_DENSE_FINER_UI_LABELS {texts:?}");
-                break &cache.overview;
-            }
-            assert!(
-                std::time::Instant::now() < finer_deadline,
-                "the retained case produces its next finer topology overview"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        };
-
+        assert_eq!(
+            initial_level, expected_auto_level,
+            "the production auto-LOD selects the rendered hierarchy level"
+        );
+        assert!(
+            initial_edge_count > 0,
+            "the retained dense graph opens with visible external quotient ties"
+        );
         let before = &overview.screen_layout_input_centers;
         let after: Vec<_> = overview.nodes.iter().map(|node| node.center).collect();
         assert_eq!(before.len(), after.len());
@@ -81980,12 +82055,18 @@ mod tests {
         assert!(!layout_edges.is_empty());
         let before_crossings = proper_crossing_count(before, edges);
         let after_crossings = proper_crossing_count(&after, edges);
+        let before_backbone_crossings = proper_crossing_count(before, layout_edges);
+        let after_backbone_crossings = proper_crossing_count(&after, layout_edges);
+        let layout_two_edge_cut_count = layout_edges
+            .iter()
+            .filter(|edge| edge.is_quotient_two_edge_cut)
+            .count();
         let before_nearest_median = nearest_neighbor_median(before);
         let after_nearest_median = nearest_neighbor_median(&after);
         let before_area = bounds_area(before);
         let after_area = bounds_area(&after);
         println!(
-            "RETAINED_DENSE_CASE topology_level={}/{} groups={} nodes={} visible_edges={} aggregate_edges_complete={} layout_backbone_edges={} source_quotient_edge_count={} visible_edge_crossings_before={} visible_edge_crossings_after={} nearest_neighbor_median_before_px={:.3} nearest_neighbor_median_after_px={:.3} bounds_area_before_px2={:.1} bounds_area_after_px2={:.1}",
+            "RETAINED_DENSE_CASE topology_level={}/{} groups={} nodes={} visible_edges={} aggregate_edges_complete={} layout_backbone_edges={} source_quotient_edge_count={} layout_certified_two_edge_cut_ties={} visible_edge_crossings_before={} visible_edge_crossings_after={} backbone_crossings_before={} backbone_crossings_after={} nearest_neighbor_median_before_px={:.3} nearest_neighbor_median_after_px={:.3} bounds_area_before_px2={:.1} bounds_area_after_px2={:.1}",
             overview.hierarchy_level + 1,
             overview.hierarchy_level_count,
             overview.topology_community_count,
@@ -81994,8 +82075,11 @@ mod tests {
             overview.aggregate_edges_complete,
             layout_edges.len(),
             overview.layout_backbone_source_edge_count,
+            layout_two_edge_cut_count,
             before_crossings,
             after_crossings,
+            before_backbone_crossings,
+            after_backbone_crossings,
             before_nearest_median,
             after_nearest_median,
             before_area,
@@ -82005,8 +82089,16 @@ mod tests {
         if let Ok(artifact_dir) = std::env::var("ARCH_NOTEBOOK_TOPOLOGY_LAYOUT_ARTIFACT_DIR") {
             let artifact_dir = std::path::Path::new(&artifact_dir);
             std::fs::create_dir_all(artifact_dir).expect("create topology preview directory");
-            write_preview(&artifact_dir.join("retained-10k-before.svg"), before, edges);
-            write_preview(&artifact_dir.join("retained-10k-after.svg"), &after, edges);
+            write_preview(
+                &artifact_dir.join("retained-10k-before.svg"),
+                before,
+                layout_edges,
+            );
+            write_preview(
+                &artifact_dir.join("retained-10k-after.svg"),
+                &after,
+                layout_edges,
+            );
         }
     }
 
