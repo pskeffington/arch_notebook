@@ -169,3 +169,25 @@ Both variants produced the same scale result: 46 visible nodes; centrality ρ +0
 - **Observed before failure:** The 100k/1m synthetic fixture produced 525 visible groups, centrality ρ +0.574 and top-four 0/4, but only 2 displayed page edges. The follow-up 10k-cycle fold did not meet its required 10× node reduction (`compressed.nodes.len() < 1,000`), so the run stopped before reporting path distortion.
 
 **Acceptance:** **FAIL**. Better Spearman correlation alone did not compensate for 0/4 top-broker retention, a sparse displayed edge page, and insufficient condensation. The cumulative-budget code and its temporary pagination-test adjustment were removed; production remains at the baseline policy. No path-fidelity improvement was demonstrated.
+
+## Group-centrality measurement sanity check — 2026-12-18
+
+- **Task/owner:** Check whether the screen-group centrality diagnostic should aggregate source hierarchy scores / orchestrator.
+- **Source baseline:** `2979967c6a4b9740103bc7d98092e4638076e777`, branch `codex/screen-centrality-rank-retention-20261217`.
+- **Input:** Synthetic 100,000 entities / 1,000,000 directed links / 10,000 injected communities; this is a scale fixture, not the Clinton email corpus.
+- **Hypothesis:** The existing `group vs best source node` comparison may understate group-level rank alignment. Compare the quotient's directed Brandes rank against (a) maximum descendant score, (b) sum of descendant scores, and (c) mean descendant score, holding the fixture, quotient, and score estimator fixed.
+- **Method:** Temporary diagnostic-only instrumentation collected source descendant sum/count and computed dense Spearman rank plus top-four overlap for the three aggregations. It did not change merge selection, rendered labels, or production behavior. The instrumentation was removed after measurement.
+
+| Source hierarchy score represented by each group | Spearman ρ vs quotient rank | Top-four overlap |
+| --- | ---: | ---: |
+| Maximum descendant (current diagnostic) | +0.135 | 2/4 |
+| Sum of descendants | +0.151 | 2/4 |
+| Mean of descendants | +0.117 | 1/4 |
+
+- **Scale command:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` — **PASS**, exit 0; 1 passed in 3.29s. The existing test also reported 46 visible groups, 2,115/2,162 shorter direct-quotient paths (maximum hop delta 9,685), and unchanged portal distances for 0/2,162 pairs.
+- **Focused checks before the scale run:** `screen_quotient_centrality_rank_audit_compares_best_descendants` and `topology_compression_help_explains_graph_invariants_and_summary_limits` — **PASS**, exit 0 each.
+- **Production source:** unchanged from baseline after removing temporary instrumentation. No full suite was rerun because no product code remains changed.
+
+**Acceptance:** **PASS** for the measurement comparison; **FAIL** for treating any of the three rank correlations as evidence of centrality preservation. Sum provides only a small Spearman change and no top-four gain; mean is worse. The UI's existing `best source node` wording stays the least ambiguous of the tested summaries, and all values remain diagnostics, not fidelity guarantees.
+
+**Graph-theory integration gap and next design:** Current contraction already uses directed modularity, conductance, SCC/bridge and structural-cut constraints, and preserves a per-cell proxy representative. However, the measured source path/centrality distortion is downstream-only: it does not constrain the resulting partition. Prior direct-anchor, edge-betweenness ordering, and cumulative geodesic-budget trials did not meet combined scale, rank, and compression acceptance. A further implementation should evaluate candidate *partitions* against deterministic source-pair geodesics and proxy-rank retention under an explicit overview-node budget, reject merges that exceed configured distortion bounds, and mark the view `overview only` when fidelity bounds prevent adequate reduction. Acceptance should require path distortion and top-broker retention together with a useful node/edge budget on synthetic and real corpus fixtures; modularity/Q alone must not stand in for these measures.
