@@ -5,12 +5,14 @@
 - **Task / owner:** measure rank changes among source entities that remain singleton screen nodes / Codex implementer.
 - **Baseline:** `146f6cf3b7e52a536c79cf2978a9a0eb4d84b375` on `codex/ui-00-chart-nested-conditions`.
 - **Scope:** test-only directed motif and rank metric in `src/main.rs`; runtime scores and compression remain unchanged.
-- **Source digest:** `src/main.rs` SHA-256 `78ee45cc59287ad77e53004aa8d7832477fc16deb931c917094842ea40ab69e8`.
+- **Source digest:** `src/main.rs` SHA-256 `010e1747822a638346079fee4402e3daa430a4a50808f90f99ad69f3dbf43488`.
 - **Metric:** exact all-source directed Brandes scores from the app helper; Spearman rank correlation with average ranks for ties; top-four intersection among singleton nodes. Source and quotient scores are ranked within their own graph. Folded members are excluded rather than assigned an invented group score.
 
 ## Fixture and result
 
 The eight-node directed broker mesh contracts vertices 0 and 1 into one screen node. Six other vertices remain singletons. Among those singletons, source-vs-quotient score ordering has Spearman **ρ = 0.853**. The source and quotient top-four sets retain **3/4** entities. In particular, source vertex 4 outranks vertex 7 before contraction, while their screen-quotient centralities reverse that order.
+
+A separate 10,000-vertex directed chain contracts just the two middle vertices. Among the 9,998 surviving singleton vertices, sampled Brandes (64 deterministic sources) yields Spearman **ρ = 0.999938** and top-four retention **3/4**. Thus a very high global rank correlation can still miss one analyst-relevant top-four candidate.
 
 The exact displayed score vectors for singleton vertices 2–7 are:
 
@@ -31,8 +33,8 @@ Observed exit code: **0**, 1 passed. Raw focused output: [rank fixture log](CENT
 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- --test-threads=1
 ```
 
-Observed exit code: **0**. Result: **333 passed, 0 failed, 26 ignored**, 262.51 seconds. Raw output: [full debug suite log](CENTRALITY-RANK-STABILITY-FULL-DEBUG-20261217.log).
+The 10k focused test passed in 0.19 seconds; raw output: [10k rank log](CENTRALITY-RANK-STABILITY-10K-DEBUG-20261217.log). Full-suite command observed exit code: **0**. Result: **334 passed, 0 failed, 26 ignored**, 268.02 seconds. Raw output: [full debug suite log](CENTRALITY-RANK-STABILITY-FULL-DEBUG-20261217.log).
 
 ## Limits and next work
 
-This fixture demonstrates that contraction can change proxy ordering. It is one small motif and does not estimate stability across graph families, sampled Brandes sources, top-k values beyond four, or the Clinton corpus. The app retains source-graph proxy scores on visible anchors; these quotient measurements are diagnostic and are not a replacement ranking. Extend the fixture matrix across chains, articulation brokers, dense communities, hubs, and realistic imports before drawing general conclusions.
+These fixtures demonstrate rank reversal on a small broker mesh and localized top-four loss on a 10k chain. They do not estimate stability across broad graph families, top-k values beyond four, dense communities, hubs, or the Clinton corpus. The retained case at `/home/sysadmin/Research.Databases/TRANSCRIBE/clinton-emails-arch-notebook.case.json` was absent, and no NFS/SMB mount was active during this run, so corpus rank retention is **NOT VERIFIED**. The app retains source-graph proxy scores on visible anchors; these quotient measurements are diagnostic and are not a replacement ranking. Extend the fixture matrix and run it against the retained Clinton case when available before drawing general conclusions.

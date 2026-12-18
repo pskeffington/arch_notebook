@@ -64506,6 +64506,67 @@ mod tests {
     }
 
     #[test]
+    fn screen_quotient_centrality_rank_is_stable_on_10k_chain_with_local_merge() {
+        const VERTEX_COUNT: usize = 10_000;
+        const FIRST_MERGED_VERTEX: usize = 5_000;
+        const SECOND_MERGED_VERTEX: usize = 5_001;
+        let screen_node_for = |vertex: usize| {
+            if vertex <= FIRST_MERGED_VERTEX {
+                vertex
+            } else if vertex == SECOND_MERGED_VERTEX {
+                FIRST_MERGED_VERTEX
+            } else {
+                vertex - 1
+            }
+        };
+        let mut source_outgoing = vec![Vec::new(); VERTEX_COUNT];
+        let mut quotient_outgoing = vec![Vec::new(); VERTEX_COUNT - 1];
+        for vertex in 0..VERTEX_COUNT - 1 {
+            source_outgoing[vertex].push(vertex + 1);
+            let (screen_from, screen_to) = (screen_node_for(vertex), screen_node_for(vertex + 1));
+            if screen_from != screen_to {
+                quotient_outgoing[screen_from].push(screen_to);
+            }
+        }
+        let (source_scores, source_count) = super::approximate_betweenness_nano(&source_outgoing);
+        let (quotient_scores, quotient_count) =
+            super::approximate_betweenness_nano(&quotient_outgoing);
+        assert_eq!((source_count, quotient_count), (64, 64));
+
+        let mut source_singleton_scores = Vec::with_capacity(VERTEX_COUNT - 2);
+        let mut quotient_singleton_scores = Vec::with_capacity(VERTEX_COUNT - 2);
+        for vertex in 0..VERTEX_COUNT {
+            if vertex == FIRST_MERGED_VERTEX || vertex == SECOND_MERGED_VERTEX {
+                continue;
+            }
+            source_singleton_scores.push(source_scores[vertex]);
+            quotient_singleton_scores.push(quotient_scores[screen_node_for(vertex)]);
+        }
+        let spearman =
+            spearman_rank_correlation(&source_singleton_scores, &quotient_singleton_scores);
+        assert!(spearman > 0.99, "10k-chain Spearman rho={spearman}");
+
+        let top_four = |scores: &[u32]| {
+            let mut order: Vec<_> = (0..scores.len()).collect();
+            order.sort_unstable_by(|&first, &second| {
+                scores[second]
+                    .cmp(&scores[first])
+                    .then_with(|| first.cmp(&second))
+            });
+            order.into_iter().take(4).collect::<HashSet<_>>()
+        };
+        let source_top_four = top_four(&source_singleton_scores);
+        let quotient_top_four = top_four(&quotient_singleton_scores);
+        let top_four_retained = source_top_four.intersection(&quotient_top_four).count();
+        assert!(top_four_retained >= 3);
+        println!(
+            "SCREEN_CENTRALITY_RANK_10K vertices={VERTEX_COUNT} quotient_nodes={} singleton_nodes={} sources={source_count} spearman_rho={spearman:.6} top4_retained={top_four_retained}/4",
+            quotient_outgoing.len(),
+            source_singleton_scores.len(),
+        );
+    }
+
+    #[test]
     fn screen_reachability_audit_reports_budget_and_direction_limits() {
         let large_mapping: Vec<_> = (0..501).map(Some).collect();
         assert_eq!(

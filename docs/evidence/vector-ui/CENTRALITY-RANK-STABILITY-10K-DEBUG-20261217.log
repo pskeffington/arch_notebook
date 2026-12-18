@@ -1,0 +1,9 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
+
+running 1 test
+SCREEN_CENTRALITY_RANK_10K vertices=10000 quotient_nodes=9999 singleton_nodes=9998 sources=64 spearman_rho=0.999938 top4_retained=3/4
+test tests::screen_quotient_centrality_rank_is_stable_on_10k_chain_with_local_merge ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 359 filtered out; finished in 0.19s
+
