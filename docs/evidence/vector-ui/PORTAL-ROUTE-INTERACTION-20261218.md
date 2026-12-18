@@ -1,0 +1,25 @@
+# Analyst-selected portal routes — 2026-12-18
+
+- **Task / owner:** Large-scale topology Q/A and graph interaction / Codex implementation session
+- **Source baseline:** `63343843befb975560721e78667089f541ec92f5` on `codex/screen-centrality-rank-retention-20261217`
+- **Scope:** Connect the cached directed portal-path query to the production topology canvas. This is a transient UI selection; it does not change or save case data.
+- **Input:** Synthetic directed quotient fixture with a compressed middle group. No Clinton mailbox input was used.
+
+## Interaction
+
+In topology graph mode, Shift-click a displayed group to set the source, then Shift-click a target. The canvas queries the retained portal graph and highlights the exact directed route in gold, including an arrow and node rings; the source-only state has a cyan ring. The readout shows the exact hop count and displayed group count. A missing route or unavailable portal graph is reported in the canvas label. Shift-click after a completed path starts a new source selection. Escape clears the route state. Plain click retains the existing zoom/drilldown behavior. Route group identities are checked against the current overview before drawing so stale screen indices are not used after a view change.
+
+The route is exact for the cached directed portal summary and its represented hierarchy vertices. The ordinary quotient edge drawing may still shorten paths; this interaction does not make quotient centrality exact.
+
+## Verification
+
+- `cargo fmt --all -- --check` — **PASS**, exit 0.
+- `git diff --check` — **PASS**, exit 0.
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline portal_route_selection_resolves_and_retains_displayed_group_path -- --test-threads=1` — **PASS**, exit 0; source/target selection returns the three-hop path through the folded group and resolves its node identities for drawing.
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline clicking_rendered_parent_node_starts_scoped_topology_drilldown -- --nocapture` — **PASS**, exit 0; headless production-canvas pointer test Shift-clicks a source and target, verifies the exact one-hop portal route and gold route segment, then confirms plain click still starts parent drilldown.
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline screen_compression -- --test-threads=1` — **PASS**, exit 0; 19 passed, 0 failed, 1 ignored.
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline` — **PASS**, exit 0. It emitted 18 dead-code warnings for existing unused helpers and fields; no new route code warnings were emitted.
+
+## Remaining acceptance
+
+This validates the production egui event and paint path in a headless test. Native physical-pointer acceptance, the real Clinton mailbox, and persisted visual evidence remain open. The interaction is read-only and local.

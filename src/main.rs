@@ -4293,6 +4293,7 @@ struct App {
     chart_focus_group_covers_chart: bool,
     network_groups: Option<std::sync::Arc<Vec<Vec<Uuid>>>>,
     community_analysis: Option<std::sync::Arc<CommunityAnalysis>>,
+    topology_portal_route_selection: DensePortalRouteSelection,
     topology_graph_overview_cache: Option<DenseCommunityGraphOverviewCache>,
     topology_graph_overview_worker: Option<Receiver<DenseCommunityGraphOverviewWorkerResult>>,
     topology_navigator_graph_overview_cache: Option<DenseCommunityGraphOverviewCache>,
@@ -5081,6 +5082,7 @@ impl Default for App {
             chart_focus_group_covers_chart: false,
             network_groups: None,
             community_analysis: None,
+            topology_portal_route_selection: DensePortalRouteSelection::default(),
             topology_graph_overview_cache: None,
             topology_graph_overview_worker: None,
             topology_navigator_graph_overview_cache: None,
@@ -7621,6 +7623,7 @@ impl App {
         let (sender, receiver) = mpsc::channel();
         self.community_analysis_worker = Some(receiver);
         self.community_analysis = None;
+        self.topology_portal_route_selection.clear();
         self.community_graph_edge_offset = 0;
         self.chart_topology_focus = None;
         self.topology_focus_min_level = None;
@@ -8595,6 +8598,7 @@ impl App {
         self.path_pair_records_cache = None;
         self.network_groups = None;
         self.community_analysis = None;
+        self.topology_portal_route_selection.clear();
         self.community_graph_edge_offset = 0;
         self.chart_topology_focus = None;
         self.topology_focus_min_level = None;
@@ -10819,6 +10823,7 @@ impl App {
             chart_focus_group_covers_chart: false,
             network_groups: None,
             community_analysis: None,
+            topology_portal_route_selection: DensePortalRouteSelection::default(),
             topology_graph_overview_cache: None,
             topology_graph_overview_worker: None,
             topology_navigator_graph_overview_cache: None,
@@ -11738,6 +11743,7 @@ impl App {
                 self.reset_case_transient_analysis();
                 self.network_groups = None;
                 self.community_analysis = None;
+                self.topology_portal_route_selection.clear();
                 self.chart_topology_focus = None;
                 self.topology_focus_min_level = None;
                 self.topology_focus_render_data = None;
@@ -19728,6 +19734,7 @@ impl App {
         self.reset_case_transient_analysis();
         self.network_groups = None;
         self.community_analysis = None;
+        self.topology_portal_route_selection.clear();
         self.chart_topology_focus = None;
         self.topology_focus_min_level = None;
         self.topology_focus_render_data = None;
@@ -28437,6 +28444,11 @@ impl eframe::App for App {
             } else if self.pending_case_action.is_some() {
                 self.pending_case_action = None;
                 self.pending_case_action_scale_confirmation = false;
+            } else if self.page == WorkspacePage::Chart
+                && self.topology_portal_route_selection.has_state()
+                && !ctx.wants_keyboard_input()
+            {
+                self.topology_portal_route_selection.clear();
             } else if !ctx.wants_keyboard_input() {
                 if self.chart_label_creation_armed {
                     self.chart_label_creation_armed = false;
@@ -34887,13 +34899,20 @@ impl eframe::App for App {
                                     egui::FontId::proportional(8.0),
                                     egui::Color32::from_rgb(154, 207, 220),
                                 );
+                                p.text(
+                                    rect.left_top() + egui::vec2(16.0, 128.0),
+                                    egui::Align2::LEFT_TOP,
+                                    self.topology_portal_route_selection.label(),
+                                    egui::FontId::proportional(8.0),
+                                    egui::Color32::from_rgb(245, 195, 94),
+                                );
                                 if community_graph_overview
                                     .nodes
                                     .iter()
                                     .any(|node| node.is_disconnected_component_tile)
                                 {
                                     p.text(
-                                        rect.left_top() + egui::vec2(16.0, 128.0),
+                                        rect.left_top() + egui::vec2(16.0, 144.0),
                                         egui::Align2::LEFT_TOP,
                                         "TILE BADGE = weak components · hover = members and internal ties",
                                         egui::FontId::proportional(8.0),
@@ -34957,7 +34976,7 @@ impl eframe::App for App {
                             }
                             if self.chart_topology_focus.is_some() {
                                 p.text(
-                                    rect.left_top() + egui::vec2(16.0, 148.0),
+                                    rect.left_top() + egui::vec2(16.0, 160.0),
                                     egui::Align2::LEFT_TOP,
                                     format!(
                                         "PARENT DETAIL · {} communities · {} boundary ties / {} endpoint pairs / {} records",
@@ -34974,6 +34993,18 @@ impl eframe::App for App {
                         let mut clicked_community_members = None;
                         let mut clicked_graph_cluster: Option<(egui::Pos2, egui::Pos2, Vec<usize>)> = None;
                         let mut nearest_dense_marker_hover: Option<(f32, String)> = None;
+                        let active_portal_route_nodes = if topology_quotient_mode {
+                            self.topology_portal_route_selection
+                                .route_node_indices(&community_graph_overview)
+                        } else {
+                            None
+                        };
+                        let active_portal_source_node = if topology_quotient_mode {
+                            self.topology_portal_route_selection
+                                .source_node_index(&community_graph_overview)
+                        } else {
+                            None
+                        };
                         if topology_quotient_mode {
                             let pointer = response.hover_pos();
                             let mut nearest_hover: Option<(f32, String)> = None;
@@ -35019,6 +35050,28 @@ impl eframe::App for App {
                                             ),
                                         ));
                                     }
+                                }
+                            }
+                            if let Some(route_nodes) = active_portal_route_nodes.as_ref() {
+                                for pair in route_nodes.windows(2) {
+                                    let (Some(from_node), Some(to_node)) = (
+                                        community_graph_overview.nodes.get(pair[0]),
+                                        community_graph_overview.nodes.get(pair[1]),
+                                    ) else {
+                                        continue;
+                                    };
+                                    let route_color = egui::Color32::from_rgb(255, 211, 105);
+                                    p.line_segment(
+                                        [from_node.center, to_node.center],
+                                        egui::Stroke::new(2.5_f32, route_color),
+                                    );
+                                    paint_dense_community_arrow(
+                                        &p,
+                                        from_node.center,
+                                        to_node.center,
+                                        route_color,
+                                        2.5_f32,
+                                    );
                                 }
                             }
                             if let Some((_, tooltip)) = nearest_hover {
@@ -35725,7 +35778,9 @@ impl eframe::App for App {
                             response = response.on_hover_text(tooltip);
                         }
                         if topology_quotient_mode {
-                            for node in &community_graph_overview.nodes {
+                            for (node_index, node) in
+                                community_graph_overview.nodes.iter().enumerate()
+                            {
                                 let center = node.center;
                                 let radius = dense_community_graph_node_radius(node);
                                 let decoration_scale = dense_community_graph_node_display_scale(node);
@@ -35839,6 +35894,28 @@ impl eframe::App for App {
                                         ),
                                     );
                                 }
+                                if active_portal_route_nodes
+                                    .as_ref()
+                                    .is_some_and(|route| route.contains(&node_index))
+                                {
+                                    p.circle_stroke(
+                                        center,
+                                        pick_radius + 6.0,
+                                        egui::Stroke::new(
+                                            2.0_f32,
+                                            egui::Color32::from_rgb(255, 211, 105),
+                                        ),
+                                    );
+                                } else if active_portal_source_node == Some(node_index) {
+                                    p.circle_stroke(
+                                        center,
+                                        pick_radius + 6.0,
+                                        egui::Stroke::new(
+                                            2.0_f32,
+                                            egui::Color32::from_rgb(92, 218, 210),
+                                        ),
+                                    );
+                                }
                                 if response.hover_pos().is_some_and(|pointer| {
                                     pointer.distance_sq(center) <= pick_radius.powi(2)
                                 }) {
@@ -35859,35 +35936,68 @@ impl eframe::App for App {
                                     };
                                     response = response.on_hover_text(hover_text);
                                 }
-                                if response.clicked()
-                                    && response.interact_pointer_pos().is_some_and(|pointer| {
+                                let shift_route_click = ctx.input(|input| {
+                                    response.hovered()
+                                        && input.pointer.button_clicked(
+                                            egui::PointerButton::Primary,
+                                        )
+                                        && input.raw.events.iter().any(|event| {
+                                            matches!(
+                                                event,
+                                                egui::Event::PointerButton {
+                                                    button: egui::PointerButton::Primary,
+                                                    modifiers,
+                                                    ..
+                                                } if modifiers.shift
+                                            )
+                                        })
+                                });
+                                let click_pointer_pos = response
+                                    .interact_pointer_pos()
+                                    .or_else(|| ctx.input(|input| input.pointer.interact_pos()));
+                                if (response.clicked() || shift_route_click)
+                                    && click_pointer_pos.is_some_and(|pointer| {
                                         pointer.distance_sq(center) <= pick_radius.powi(2)
                                     })
                                 {
-                                    let hierarchy_level = self
-                                        .community_analysis
-                                        .as_deref()
-                                        .map_or(0, |analysis| {
-                                            dense_topology_hierarchy_level(
-                                                analysis.hierarchy_levels.len(),
-                                                self.chart_zoom,
-                                            )
-                                            .min(self.topology_focus_min_level.unwrap_or(usize::MAX))
-                                        });
-                                    if hierarchy_level == 0 && node.communities.len() == 1 {
-                                        self.chart_topology_focus = None;
-                                        self.topology_focus_min_level = None;
-                                        self.topology_focus_render_data = None;
-                                        self.topology_focus_worker = None;
-                                        if let Some(analysis) = self.community_analysis.as_deref() {
-                                            clicked_community_members = Some(
-                                                analysis.groups[node.communities[0]].clone(),
-                                            );
+                                    if shift_route_click {
+                                        self.topology_portal_route_selection
+                                            .select_node(node_index, &community_graph_overview);
+                                    } else {
+                                        let hierarchy_level = self
+                                            .community_analysis
+                                            .as_deref()
+                                            .map_or(0, |analysis| {
+                                                dense_topology_hierarchy_level(
+                                                    analysis.hierarchy_levels.len(),
+                                                    self.chart_zoom,
+                                                )
+                                                .min(
+                                                    self.topology_focus_min_level
+                                                        .unwrap_or(usize::MAX),
+                                                )
+                                            });
+                                        if hierarchy_level == 0 && node.communities.len() == 1 {
+                                            self.chart_topology_focus = None;
+                                            self.topology_focus_min_level = None;
+                                            self.topology_focus_render_data = None;
+                                            self.topology_focus_worker = None;
+                                            if let Some(analysis) =
+                                                self.community_analysis.as_deref()
+                                            {
+                                                clicked_community_members = Some(
+                                                    analysis.groups[node.communities[0]].clone(),
+                                                );
+                                            }
+                                        } else if let Some(pointer) =
+                                            response.interact_pointer_pos()
+                                        {
+                                            clicked_graph_cluster = Some((
+                                                center,
+                                                pointer,
+                                                node.communities.clone(),
+                                            ));
                                         }
-                                    } else if let Some(pointer) =
-                                        response.interact_pointer_pos()
-                                    {
-                                        clicked_graph_cluster = Some((center, pointer, node.communities.clone()));
                                     }
                                 }
                             }
@@ -40645,6 +40755,7 @@ impl eframe::App for App {
                             self.clear_path_result();
                             self.analysis_method_card = None;
                             self.community_analysis = None;
+                            self.topology_portal_route_selection.clear();
                             self.chart_topology_focus = None;
                             self.topology_focus_min_level = None;
                             self.topology_focus_render_data = None;
@@ -43162,6 +43273,120 @@ impl DenseScreenPortalGraph {
         }
         path.reverse();
         Some(path)
+    }
+}
+
+#[derive(Debug, Default)]
+struct DensePortalRouteSelection {
+    source_communities: Option<Vec<usize>>,
+    path_communities: Option<Vec<Vec<usize>>>,
+    hop_count: Option<usize>,
+    status: Option<String>,
+}
+
+impl DensePortalRouteSelection {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn has_state(&self) -> bool {
+        self.source_communities.is_some()
+    }
+
+    fn label(&self) -> String {
+        if let Some(hop_count) = self.hop_count {
+            let groups = self.path_communities.as_ref().map_or(0, Vec::len);
+            return format!(
+                "DIRECTED PORTAL ROUTE · {hop_count} hops · {groups} displayed groups · Shift-click to replace · Esc clears"
+            );
+        }
+        self.status.clone().unwrap_or_else(|| {
+            "SHIFT-CLICK A SOURCE GROUP, THEN A TARGET GROUP FOR AN EXACT DIRECTED ROUTE · ESC CLEARS"
+                .to_owned()
+        })
+    }
+
+    fn source_node_index(&self, overview: &DenseCommunityGraphOverview) -> Option<usize> {
+        let source = self.source_communities.as_ref()?;
+        overview
+            .nodes
+            .iter()
+            .position(|node| &node.communities == source)
+    }
+
+    fn route_node_indices(&self, overview: &DenseCommunityGraphOverview) -> Option<Vec<usize>> {
+        self.path_communities
+            .as_ref()?
+            .iter()
+            .map(|communities| {
+                overview
+                    .nodes
+                    .iter()
+                    .position(|node| &node.communities == communities)
+            })
+            .collect()
+    }
+
+    fn select_node(&mut self, target_node: usize, overview: &DenseCommunityGraphOverview) {
+        let Some(target) = overview.nodes.get(target_node) else {
+            return;
+        };
+        if self.source_communities.is_none() || self.path_communities.is_some() {
+            self.source_communities = Some(target.communities.clone());
+            self.path_communities = None;
+            self.hop_count = None;
+            self.status =
+                Some("ROUTE SOURCE SET · SHIFT-CLICK A TARGET GROUP · ESC CLEARS".to_owned());
+            return;
+        }
+
+        let Some(source_node) = self.source_node_index(overview) else {
+            self.source_communities = Some(target.communities.clone());
+            self.path_communities = None;
+            self.hop_count = None;
+            self.status = Some("GROUP VIEW CHANGED · ROUTE SOURCE RESET".to_owned());
+            return;
+        };
+        let Some(portal_graph) = overview.screen_portal_graph.as_ref() else {
+            self.path_communities = None;
+            self.hop_count = None;
+            self.status = Some("DIRECTED ROUTE SUMMARY UNAVAILABLE AT THIS VIEW".to_owned());
+            return;
+        };
+        let path = if source_node == target_node {
+            Some(DenseScreenPortalPath {
+                hop_count: 0,
+                hierarchy_vertices: Vec::new(),
+                screen_nodes: vec![source_node],
+            })
+        } else {
+            portal_graph.shortest_path(source_node, target_node)
+        };
+        let Some(path) = path else {
+            self.path_communities = None;
+            self.hop_count = None;
+            self.status = Some("NO DIRECTED ROUTE · SHIFT-CLICK ANOTHER TARGET".to_owned());
+            return;
+        };
+        let Some(path_communities) = path
+            .screen_nodes
+            .iter()
+            .map(|&node| {
+                overview
+                    .nodes
+                    .get(node)
+                    .map(|node| node.communities.clone())
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            self.path_communities = None;
+            self.hop_count = None;
+            self.status = Some("ROUTE GROUPS CHANGED · SELECT A SOURCE AGAIN".to_owned());
+            return;
+        };
+        self.hop_count = Some(path.hop_count);
+        self.path_communities = Some(path_communities);
+        self.status = None;
     }
 }
 
@@ -45833,7 +46058,7 @@ fn dense_screen_portal_hop_label(audit: ScreenPortalHopAudit) -> String {
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and stores exact directed hop distances inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. The plain screen quotient does not preserve shortest paths or centrality. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and stores exact directed hop distances inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. Large overviews can show component tiles: the tile badge gives the number of represented disconnected weak components, and hover details show represented vertices and internal ties. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. The plain screen quotient does not preserve shortest paths or centrality. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available; press Escape to clear it. Plain click or zoom a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -64996,6 +65221,70 @@ mod tests {
     }
 
     #[test]
+    fn portal_route_selection_resolves_and_retains_displayed_group_path() {
+        let mapping = [Some(0), Some(1), Some(1), Some(2)];
+        let summaries = [
+            super::HierarchyInteractionSummary {
+                first_community: 0,
+                second_community: 1,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            },
+            super::HierarchyInteractionSummary {
+                first_community: 1,
+                second_community: 2,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            },
+            super::HierarchyInteractionSummary {
+                first_community: 2,
+                second_community: 3,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            },
+        ];
+        let (_, portal_graph) =
+            super::dense_screen_portal_hop_audit_and_graph(3, &mapping, &summaries);
+        let overview = super::DenseCommunityGraphOverview {
+            nodes: vec![
+                super::DenseCommunityGraphNode {
+                    communities: vec![0],
+                    ..Default::default()
+                },
+                super::DenseCommunityGraphNode {
+                    communities: vec![1, 2],
+                    ..Default::default()
+                },
+                super::DenseCommunityGraphNode {
+                    communities: vec![3],
+                    ..Default::default()
+                },
+            ],
+            screen_portal_graph: portal_graph,
+            ..Default::default()
+        };
+        let mut selection = super::DensePortalRouteSelection::default();
+
+        selection.select_node(0, &overview);
+        assert!(selection.has_state());
+        assert!(selection.path_communities.is_none());
+        selection.select_node(2, &overview);
+
+        assert_eq!(selection.hop_count, Some(3));
+        assert_eq!(selection.route_node_indices(&overview), Some(vec![0, 1, 2]));
+        assert!(selection.label().contains("3 hops"));
+
+        selection.select_node(1, &overview);
+        assert_eq!(selection.source_node_index(&overview), Some(1));
+        assert!(selection.path_communities.is_none());
+        selection.clear();
+        assert!(!selection.has_state());
+    }
+
+    #[test]
     fn portal_transfer_summary_matches_all_four_vertex_digraph_oracles() {
         let mappings = [
             [Some(0), Some(0), Some(1), Some(1)],
@@ -80424,6 +80713,31 @@ mod tests {
                 vec![vec![2], vec![2], vec![0, 1], vec![]],
                 vec![vec![1], vec![0]],
             ],
+            hierarchy_interactions: vec![
+                vec![
+                    super::HierarchyInteractionSummary {
+                        first_community: 0,
+                        second_community: 2,
+                        distinct_endpoint_pair_count: 1,
+                        distinct_first_to_second_arc_count: 1,
+                        ..Default::default()
+                    },
+                    super::HierarchyInteractionSummary {
+                        first_community: 1,
+                        second_community: 2,
+                        distinct_endpoint_pair_count: 1,
+                        distinct_first_to_second_arc_count: 1,
+                        ..Default::default()
+                    },
+                ],
+                vec![super::HierarchyInteractionSummary {
+                    first_community: 0,
+                    second_community: 1,
+                    distinct_endpoint_pair_count: 1,
+                    distinct_first_to_second_arc_count: 1,
+                    ..Default::default()
+                }],
+            ],
             hierarchy_bridges: vec![HashSet::from([(0, 2), (1, 2)]), HashSet::from([(0, 1)])],
             hierarchy_core_numbers: vec![],
             hierarchy_positions: vec![
@@ -80491,11 +80805,15 @@ mod tests {
             "two parent quotient nodes should be painted and clickable"
         );
         let pointer = node_centers[0];
-        let button_event = |pressed| egui::Event::PointerButton {
-            pos: pointer,
+        let button_event = |position, pressed, modifiers| egui::Event::PointerButton {
+            pos: position,
             button: egui::PointerButton::Primary,
             pressed,
-            modifiers: egui::Modifiers::default(),
+            modifiers,
+        };
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
         };
         time += 1.0 / 60.0;
         render_headless_app_frame(
@@ -80503,7 +80821,10 @@ mod tests {
             &mut app,
             &mut frame,
             time,
-            vec![egui::Event::PointerMoved(pointer), button_event(true)],
+            vec![
+                egui::Event::PointerMoved(pointer),
+                button_event(pointer, true, shift),
+            ],
         );
         time += 1.0 / 60.0;
         render_headless_app_frame(
@@ -80511,7 +80832,67 @@ mod tests {
             &mut app,
             &mut frame,
             time,
-            vec![button_event(false)],
+            vec![button_event(pointer, false, shift)],
+        );
+        assert!(app.topology_portal_route_selection.has_state());
+        assert!(app.chart_topology_focus.is_none());
+
+        let target_pointer = node_centers[1];
+        time += 1.0 / 60.0;
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(target_pointer),
+                button_event(target_pointer, true, shift),
+            ],
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![button_event(target_pointer, false, shift)],
+        );
+        assert_eq!(
+            app.topology_portal_route_selection.hop_count,
+            Some(1),
+            "portal selection status: {:?}",
+            app.topology_portal_route_selection.status
+        );
+        time += 1.0 / 60.0;
+        let route_shapes =
+            render_headless_app_frame(&context, &mut app, &mut frame, time, Vec::new());
+        assert!(
+            route_shapes.iter().any(|clipped| matches!(
+                &clipped.shape,
+                egui::epaint::Shape::LineSegment { stroke, .. }
+                    if stroke.color == egui::Color32::from_rgb(255, 211, 105)
+            )),
+            "the selected portal path is painted over the quotient edge"
+        );
+
+        time += 1.0 / 60.0;
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![
+                egui::Event::PointerMoved(pointer),
+                button_event(pointer, true, egui::Modifiers::default()),
+            ],
+        );
+        time += 1.0 / 60.0;
+        render_headless_app_frame(
+            &context,
+            &mut app,
+            &mut frame,
+            time,
+            vec![button_event(pointer, false, egui::Modifiers::default())],
         );
 
         assert!(
