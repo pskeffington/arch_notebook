@@ -46,3 +46,25 @@ The route label now validates its stored community identities against the curren
 - `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline` — **PASS**, exit 0; 18 existing dead-code warnings, no route-code warnings.
 - Release `portal_route_selection_resolves_and_retains_displayed_group_path` — **PASS**, exit 0.
 - Release `clicking_rendered_parent_node_starts_scoped_topology_drilldown` — **PASS**, exit 0.
+
+## Graph-theoretic compression recheck — 2026-12-18
+
+- **Task/owner:** Large-scale topology compression QA / orchestrator.
+- **Baseline:** `6e424ea2224882bf856bc8f66def335cc7972ea2`, branch `codex/screen-centrality-rank-retention-20261217`.
+- **Scope:** Release-mode graph compression guards, proxy preservation, reachability audit, and 100k-entity production overview stress fixture. The stress fixture is synthetic Clinton-scale data, not the Clinton email corpus.
+- **Environment:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target`, `CARGO_PROFILE_RELEASE_LTO=false`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8`, `CARGO_BUILD_JOBS=1`; Cargo ran offline and locked.
+
+| Check | Result |
+| --- | --- |
+| Release test binary build (`cargo test --release --locked --offline --no-run`) | **PASS**, exit 0. |
+| `tests::directed_screen_conductance_blocks_boundary_worsening_merge` | **PASS**, 1 passed. |
+| `tests::directed_screen_compression_keeps_protected_quotient_bridges_separate` | **PASS**, 1 passed. |
+| `tests::screen_quotient_fixture_exposes_betweenness_shift_on_unmerged_proxy` | **PASS**, 1 passed; confirms that compression can change quotient betweenness while retaining the source proxy anchor. |
+| `tests::screen_reachability_audit_matches_oracle_for_protected_and_summarized_topologies` | **PASS**, 1 passed. |
+| `tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links` (ignored scale test, explicitly selected) | **PASS**, 1 passed in 3.58s. |
+
+The scale run processed 100,000 entities and 1,000,000 links into 46 visible overview nodes and 47 selected quotient edges. The forced 10,000-group fold showed 2 nodes / 1 edge and accounted for 99,980 folded plus 20 visible distinct pairs, and 49,999,996 folded plus 5,004 visible records. Portal-hop comparison changed 0/2,162 distances (maximum delta 0). The ordinary quotient still shortened 2,115/2,162 comparable paths, with maximum delta 9,685. The graph's visible quotient score reported `SCREEN Q≈+0.969 · ΔQ +0.969 · 10000/10000 · PAIR EST.`; this modularity value is not a path-fidelity or centrality score.
+
+The measured maximum preparation frame was 6.165 ms; dense overview preparation was 0.286 ms and the warmed dense overview was 0.023 ms. These are headless egui fixture timings, not native desktop or real-corpus measurements.
+
+**Acceptance:** **PASS** for large synthetic-fixture compression, protected bridge/cut and conductance checks, proxy-anchor retention, and exact portal-route hop summaries. **FAIL** for interpreting the ordinary quotient as a distance- or centrality-preserving graph: path shortening remains substantial. The current audit reports the distortion but does not feed it back into candidate merge selection. Next work: measure merge-level path/proxy impact and offer a fidelity-aware compression policy without losing the compact overview's scale.
