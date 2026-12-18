@@ -4,33 +4,35 @@
 
 - **Task / owner:** make the graph-theoretic screen-compression mode legible in the topology controls / Codex.
 - **Baseline:** `57cd0982fb754861babe79373a1f957eb239392c` on `codex/ui-00-chart-nested-conditions`.
-- **Changed paths:** `src/main.rs`, `README.md`, this report, and the debug/release production-test logs.
+- **Changed paths:** `src/main.rs`, `README.md`, this report, and focused/full-suite logs.
 - **Scope:** distinguish bounded screen compression from SCC-preserving mode at a glance; verify both labels in the existing 10k-vertex / 100k-arc production canvas interaction.
 
 ## Change
 
-The toolbar retains the **Preserve SCCs** checkbox and now shows a nearby state label:
+The toolbar retains the **Preserve SCCs** checkbox and uses its existing heading to show the active policy:
 
-- `BOUNDED · SCC MIXING POSSIBLE` when screen groups may combine distinct SCCs.
-- `CROSS-SCC MERGES OFF` when SCC preservation is enabled.
+- `TOPOLOGY · BOUNDED` when screen groups may combine distinct SCCs.
+- `TOPOLOGY · STRICT SCC` when cross-SCC merges are disabled.
 
-The status label hover explains that SCC grouping alone does not guarantee every reachability property: the reduction also needs complete bounded graph data and supported conditions. Bounded mode points analysts to per-node SCC counts and the reachability audit.
+The heading hover and checkbox hover describe the reachability limits. The cue occupies the existing heading, so it does not consume another toolbar control slot.
 
 ## Verification
 
 | Check | Result |
 |---|---|
-| `cargo fmt --all` and `git diff --check` | **PASS**, exit 0 before focused runs. |
-| `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::production_quotient_overview_condenses_one_way_sccs_and_discloses_mixed_groups -- --ignored --exact --nocapture --test-threads=1` | **PASS**, 1 passed / 0 failed. The production headless interaction verifies both policy labels on 10k SCCs / 100k one-way arcs, bounded compression to 4 nodes, strict view at 10k nodes, and the 2,180-node zoomed viewport. Raw log SHA-256: `281f028aa975252b3e0e86c678dd0c077cbaeac43eba636bf0977470fea34b2c`. |
-| Debug frame diagnostics | **NOT PERFORMANCE ACCEPTED**: cold bounded canvas 41.758 ms; strict first complete frame 26.737 ms; tie-page frames 21.528 / 18.889 ms; warmed strict frame 14.916 ms; strict zoomed warm max 8.138 ms. These are debug results and do not establish optimized deployment performance. |
-| `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::production_quotient_overview_condenses_one_way_sccs_and_discloses_mixed_groups -- --ignored --exact --nocapture --test-threads=1` | **PASS**, exit 0, 1 passed / 0 failed. Optimized maximum canvas frames: bounded 6.509 ms, strict 5.881 ms first complete / 1.822 ms warmed, zoomed strict 1.621 ms maximum transition; tie pages 2.056 / 2.147 ms. Release compile plus test took 3m 19s; test execution 7.62s. Raw log SHA-256: `ca3355287d3fd37147479bc624a4d7d941fdd332dce0ddba0cccc5a13bd2d082`. |
+| Initial full optimized suite with a separate status widget | **FAIL**, 335 passed / 1 failed / 26 ignored. The narrow-chart pager test expected `community_graph_edge_offset = 240` after clicking **More ties →**, but got 0. The additional widget widened the toolbar and made the pager interaction unreachable. First-failure log SHA-256: `4fd60f4b80e8a7d2b6c681d87082fc47daa93d29ed8348027b19f8ba32ee807c`. |
+| Focused debug regression after moving the policy into the existing heading | **PASS**, `tests::headless_ui_drives_geodesic_and_detected_community_actions`, 1 passed / 0 failed. This verifies the 240-item paging action still works. |
+| Full optimized offline suite after the layout fix | **PASS**, 336 passed / 0 failed / 26 ignored, 32.06 seconds. Raw log SHA-256: `05e20ac566d8aa8e7e4a0e82d569fa2b3f77344ce7266d34e7cdceebbd612d61`. |
+| Final optimized production interaction | **PASS**, 10k SCCs / 100k one-way arcs. Verifies `TOPOLOGY · BOUNDED`, `TOPOLOGY · STRICT SCC`, 4-node bounded view, 10k-node strict view, 2,180-node zoomed viewport, and edge paging. Bounded max canvas frame 6.829 ms; strict first complete 3.572 ms / warmed 1.704 ms; zoomed max transition 0.742 ms; tie pages 1.633 / 1.857 ms. Test execution 7.40 seconds. Raw log SHA-256: `705b661efcb939700e0febfd1f78a656f15e9b0d08ceb2c667b6861b264f6dce`. |
+| `cargo fmt --all -- --check` and `git diff --check` | **PASS**, exit 0 after the fix. |
 
-Raw output: [10k/100k debug log](COMPRESSION-MODE-CUE-10K-100K-DEBUG-20261217.log) and [optimized 10k/100k log](COMPRESSION-MODE-CUE-10K-100K-RELEASE-20261217.log).
+Raw output: [initial full-suite failure](COMPRESSION-MODE-CUE-FULL-RELEASE-FIRST-FAIL-20261217.log), [full-suite retry](COMPRESSION-MODE-CUE-FULL-RELEASE-RETRY-20261217.log), [10k/100k debug interaction](COMPRESSION-MODE-CUE-10K-100K-DEBUG-20261217.log), and [final optimized 10k/100k interaction](COMPRESSION-MODE-CUE-10K-100K-FINAL-RELEASE-20261217.log).
 
 ## Remaining acceptance
 
 - **PASS:** both active policies are visible in the real toolbar and asserted through the production headless interaction.
-- **PASS:** optimized 10k/100k frame timing in this run; native desktop readability remains open.
+- **PASS:** the added policy cue no longer breaks tie paging; the full optimized suite and final large production interaction pass.
+- **OPEN:** native desktop readability.
 - **NOT VERIFIED:** Clinton-corpus reachability and proxy-rank retention; the retained corpus/share is unavailable in this session.
 
-This change clarifies the graph-theory guarantee presented to analysts. It does not alter merge behavior or claim that bounded compression preserves reachability, shortest paths, or centrality.
+This change clarifies the graph-theory policy presented to analysts. It does not alter merge behavior or claim that bounded compression preserves reachability, shortest paths, or centrality.
