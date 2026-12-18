@@ -42620,11 +42620,11 @@ fn dense_layout_screen_quotient_topologically(
             .or_default()
             .push(index);
     }
-    // Small numbers of disconnected components should read as separate
-    // graph regions. Force repulsion alone can leave large components
-    // interleaved when their centroid seeds coincide, so pack their
-    // independently laid out bounds into deterministic canvas tiles.
-    if (2..=16).contains(&members_by_component.len()) {
+    // Disconnected components have no force-directed path between them.
+    // Pack every component into its own deterministic canvas tile so
+    // unrelated groups cannot interleave into a matrix-like overview.
+    let mut component_tile_bounds = vec![rect; nodes.len()];
+    if members_by_component.len() > 1 {
         let columns = (members_by_component.len() as f32).sqrt().ceil() as usize;
         let rows = members_by_component.len().div_ceil(columns);
         for (component_index, members) in members_by_component.values().enumerate() {
@@ -42634,7 +42634,19 @@ fn dense_layout_screen_quotient_topologically(
             let tile_right = (column + 1) as f32 / columns as f32;
             let tile_top = row as f32 / rows as f32;
             let tile_bottom = (row + 1) as f32 / rows as f32;
-            let padding = 0.035;
+            let tile_rect = egui::Rect::from_min_max(
+                egui::pos2(
+                    rect.left() + tile_left * rect.width(),
+                    rect.top() + tile_top * rect.height(),
+                ),
+                egui::pos2(
+                    rect.left() + tile_right * rect.width(),
+                    rect.top() + tile_bottom * rect.height(),
+                ),
+            );
+            let padding_x = (tile_rect.width() * 0.08).min(12.0);
+            let padding_y = (tile_rect.height() * 0.08).min(12.0);
+            let inner_tile = tile_rect.shrink2(egui::vec2(padding_x, padding_y));
             let (mut min_x, mut max_x, mut min_y, mut max_y) = {
                 let (x, y) = positions[members[0]];
                 (x, x, y, y)
@@ -42648,14 +42660,17 @@ fn dense_layout_screen_quotient_topologically(
             }
             let span_x = (max_x - min_x).max(f32::EPSILON);
             let span_y = (max_y - min_y).max(f32::EPSILON);
-            let available_width = (tile_right - tile_left - padding * 2.0).max(f32::EPSILON);
-            let available_height = (tile_bottom - tile_top - padding * 2.0).max(f32::EPSILON);
+            let available_width = (inner_tile.width() / rect.width()).max(f32::EPSILON);
+            let available_height = (inner_tile.height() / rect.height()).max(f32::EPSILON);
             let scale = (available_width / span_x).min(available_height / span_y);
             let placed_width = span_x * scale;
             let placed_height = span_y * scale;
-            let origin_x = tile_left + (tile_right - tile_left - placed_width) * 0.5;
-            let origin_y = tile_top + (tile_bottom - tile_top - placed_height) * 0.5;
+            let origin_x = (inner_tile.left() - rect.left()) / rect.width()
+                + (available_width - placed_width) * 0.5;
+            let origin_y = (inner_tile.top() - rect.top()) / rect.height()
+                + (available_height - placed_height) * 0.5;
             for &member in members {
+                component_tile_bounds[member] = tile_rect;
                 positions[member] = (
                     origin_x + (positions[member].0 - min_x) * scale,
                     origin_y + (positions[member].1 - min_y) * scale,
@@ -42682,6 +42697,7 @@ fn dense_layout_screen_quotient_topologically(
         &node_cells,
         &component_scopes,
         rect,
+        Some(&component_tile_bounds),
     );
 }
 
@@ -45486,6 +45502,7 @@ fn separate_collocated_dense_community_nodes(
         node_cells,
         &vec![0; nodes.len()],
         rect,
+        None,
     );
 }
 
@@ -45494,6 +45511,7 @@ fn separate_collocated_dense_community_nodes_in_scopes(
     node_cells: &[(i32, i32)],
     scopes: &[usize],
     rect: egui::Rect,
+    scope_bounds: Option<&[egui::Rect]>,
 ) {
     let mut nodes_by_cell = BTreeMap::<(usize, i32, i32), Vec<usize>>::new();
     for (node_id, cell) in node_cells.iter().copied().enumerate() {
@@ -45520,10 +45538,15 @@ fn separate_collocated_dense_community_nodes_in_scopes(
         for &node_id in node_ids {
             let radius = dense_community_graph_node_visual_radius(&nodes[node_id]);
             let inset = radius + 1.0;
-            let min_x = rect.left() + inset;
-            let max_x = rect.right() - inset;
-            let min_y = rect.top() + inset;
-            let max_y = rect.bottom() - inset;
+            let placement_rect = scope_bounds
+                .and_then(|bounds| bounds.get(node_id))
+                .copied()
+                .unwrap_or(rect)
+                .intersect(rect);
+            let min_x = placement_rect.left() + inset;
+            let max_x = placement_rect.right() - inset;
+            let min_y = placement_rect.top() + inset;
+            let max_y = placement_rect.bottom() - inset;
             let in_bounds = |center: egui::Pos2| {
                 center.x >= min_x && center.x <= max_x && center.y >= min_y && center.y <= max_y
             };
@@ -45584,12 +45607,12 @@ fn separate_collocated_dense_community_nodes_in_scopes(
                         if min_x <= max_x {
                             origin.x.clamp(min_x, max_x)
                         } else {
-                            rect.center().x
+                            placement_rect.center().x
                         },
                         if min_y <= max_y {
                             origin.y.clamp(min_y, max_y)
                         } else {
-                            rect.center().y
+                            placement_rect.center().y
                         },
                     );
                 }
@@ -81831,6 +81854,65 @@ mod tests {
     }
 
     #[test]
+    fn dense_screen_quotient_layout_tiles_many_disconnected_components() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_468.0, 952.0));
+        const COMPONENT_COUNT: usize = 165;
+        const COMPONENT_SIZE: usize = 3;
+        let mut nodes: Vec<_> = (0..COMPONENT_COUNT * COMPONENT_SIZE)
+            .map(|_| super::DenseCommunityGraphNode {
+                center: rect.center(),
+                ..Default::default()
+            })
+            .collect();
+        let edges: Vec<_> = (0..COMPONENT_COUNT)
+            .flat_map(|component| {
+                let first = component * COMPONENT_SIZE;
+                [
+                    super::DenseCommunityGraphEdge {
+                        first_node: first,
+                        second_node: first + 1,
+                        distinct_endpoint_pair_count: 1,
+                        ..Default::default()
+                    },
+                    super::DenseCommunityGraphEdge {
+                        first_node: first + 1,
+                        second_node: first + 2,
+                        distinct_endpoint_pair_count: 1,
+                        ..Default::default()
+                    },
+                ]
+            })
+            .collect();
+
+        super::dense_layout_screen_quotient_topologically(&mut nodes, &edges, rect, true);
+
+        for members in nodes.chunks_exact(COMPONENT_SIZE) {
+            let center = members
+                .iter()
+                .fold(egui::Vec2::ZERO, |sum, node| sum + node.center.to_vec2())
+                / COMPONENT_SIZE as f32;
+            let tile_x = (center.x / (rect.width() / 13.0)).floor() as usize;
+            let tile_y = (center.y / (rect.height() / 13.0)).floor() as usize;
+            assert!(tile_x < 13 && tile_y < 13);
+        }
+        let unique_tiles: std::collections::BTreeSet<_> = nodes
+            .chunks_exact(COMPONENT_SIZE)
+            .map(|members| {
+                let center = members
+                    .iter()
+                    .fold(egui::Vec2::ZERO, |sum, node| sum + node.center.to_vec2())
+                    / COMPONENT_SIZE as f32;
+                (
+                    (center.x / (rect.width() / 13.0)).floor() as usize,
+                    (center.y / (rect.height() / 13.0)).floor() as usize,
+                )
+            })
+            .collect();
+        assert_eq!(unique_tiles.len(), COMPONENT_COUNT);
+        assert!(nodes.iter().all(|node| rect.contains(node.center)));
+    }
+
+    #[test]
     #[ignore = "opt-in replay of the retained synthetic 10k native screenshot case"]
     fn dense_screen_layout_replays_retained_10k_case_and_measures_crossings() {
         fn orientation(a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> f32 {
@@ -82053,6 +82135,22 @@ mod tests {
             .as_ref()
             .expect("paged overview derives a complete source-summary layout backbone");
         assert!(!layout_edges.is_empty());
+        let mut layout_neighbors = vec![Vec::new(); overview.nodes.len()];
+        for edge in layout_edges {
+            layout_neighbors[edge.first_node].push(edge.second_node);
+            layout_neighbors[edge.second_node].push(edge.first_node);
+        }
+        let (_, layout_component_sizes) =
+            super::quotient_graph_weak_component_labels(&layout_neighbors);
+        println!(
+            "RETAINED_DENSE_COMPONENTS count={} largest={} singleton_count={}",
+            layout_component_sizes.len(),
+            layout_component_sizes.iter().copied().max().unwrap_or(0),
+            layout_component_sizes
+                .iter()
+                .filter(|&&size| size == 1)
+                .count(),
+        );
         let before_crossings = proper_crossing_count(before, edges);
         let after_crossings = proper_crossing_count(&after, edges);
         let before_backbone_crossings = proper_crossing_count(before, layout_edges);
