@@ -172,7 +172,9 @@ The following follow-up then showed 528 nodes and rank 0/4 at the four-vertex mo
 
 After structure-ordered component placement, the focused cycle/path regression passed (`1 passed; 0 failed`) and the retained 10k replay passed (`1 passed; 0 failed; 373 filtered out; finished in 19.53s`). The latest replay reports detail crossings 507 → 1, scaffold crossings 23,804 → 98, and median spacing 12.000 → 14.782 px. `cargo fmt --all -- --check` and `git diff --check` passed. The complete offline suite passed: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` → exit 0, `347 passed; 0 failed; 27 ignored`, finished in 98.30s.
 
-## Bounded five-vertex directed graphlet compression
+## Initial five-vertex replay before tile-aware audits
+
+The score figures in this initial replay included motif tiles as graph vertices. They are superseded by [the structural audit correction](#structural-audits-exclude-motif-count-tiles) below; the compression and fixture details remain current.
 
 **Task / owner:** Continue large-import graph readability QA; implementation owner `/root`
 **Baseline:** `1fa4bf0b501b51833ea3957e2ba3d31f021c35eb` on `codex/screen-centrality-rank-retention-20261217`
@@ -197,3 +199,28 @@ The focused regression now includes relabeled repeated directed five-cycles and 
 **Changed paths:** `src/main.rs`, `docs/notebook-workflows.md`, `README.md`, this report, and the captured replay log.
 
 **Next action:** improve connected-component and centrality fidelity without hiding the route structure inside motif tiles; validate on the Clinton corpus and in the native desktop, then rerun the scale and readability gates.
+
+## Structural audits exclude motif count tiles
+
+**Task / owner:** Continue graph-theory integration for large-import overview; implementation owner `/root`
+**Baseline:** `99b77ccecf9a5d1afac61de79f3a38c0c13ddf35` on `codex/screen-centrality-rank-retention-20261217`
+**Input:** retained fictional 10k entity / 100k relationship workload; not Clinton data.
+**Scope:** separate display tile IDs from structural graph-node IDs for graph audits and exact route selection.
+
+The previous replay treated a motif count tile as one vertex in screen modularity, reachability, centrality, and portal-route measurements. That is the wrong graph model: a tile represents multiple disconnected components and has no single vertex identity. The overview now builds a compact structural mapping that excludes disconnected-component count tiles from these audits. Portal paths use structural IDs internally and map each route back to its actual displayed node IDs. Selecting a motif tile for a route returns an explanation that an individual graph node is required. The tile stays visible and its component count and canonical directed motif remain available.
+
+The retained default view still displays 23 items: 20 actual graph nodes and three component-summary tiles (500 isolates, 285 four-vertex motifs, and 111 eligible five-vertex motifs). Structural modularity compares the 20 actual graph nodes and 20 hierarchy vertices represented by them: `SCREEN Q +0.807 · ΔQ +0.000 · 20/2215`. Directed reachability matches across 380 ordered structural-node pairs; 80 reachable pairs have unchanged hop length. Portal routes also report 0 changed hop pairs out of 80. The centrality audit says `n/a · no varying betweenness` for this structural subset rather than assigning a misleading rank score to disconnected motif summaries. At level 1/4, the same correction excludes 500 summary tile nodes from the audit (`4,365` display nodes; `3,865` structural nodes); sampled rank correlation is `+0.041`, but top-four retention remains `0/4`.
+
+The reported zero modularity delta only covers actual graph nodes, not motif tile contents, and it does not prove analyst readability. The level 2 subset is a small collection of directed cycles with no varying betweenness; the centrality result is therefore unavailable, and anchor visibility alone does not guarantee brokerage-order preservation. The synthetic case, not the Clinton corpus, is the evidence source. A current local search found no retained 7,000-email case or requested Clinton release PDF and no SMB/NFS archive mount; the cached `CLINTON-CORPUS-QA-current-232484a.json` is only 2,058 bytes of prior-run summary metadata, not the source case. The Clinton main-QA rerun is therefore still unavailable.
+
+Regressions verify that all-summary views contain zero structural vertices and no portal graph, tile selection is rejected for route queries, and route paths map compact audit nodes back to the correct display nodes around intervening tiles. A five-node directed chain placed between two count tiles retains exact reachability, portal routes, Spearman ρ `1.000`, and top-four retention `4/4`. Commands: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::repeated_component_graphlets_group_isomorphic_directed_motifs_and_drill_down -- --exact --nocapture`, `... tests::portal_routes_map_structural_nodes_back_to_display_nodes_around_summary_tiles -- --exact`, `... tests::portal_transfer_summary_preserves_hops_through_a_folded_group -- --exact`, and `... tests::topology_compression_help_explains_graph_invariants_and_summary_limits -- --exact`, and `... tests::structural_audits_exclude_count_tiles_but_preserve_brokerage_on_a_chain -- --exact` → each exit 0 (`1 passed`). The retained production replay is in [the captured log](retained-10k-five-vertex-graphlet-replay-20261218.log) → exit 0 (`1 passed`). Full suite: `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline` → exit 0 (`349 passed; 0 failed; 27 ignored; finished in 104.71s`); see [raw suite log](FULL-SUITE-STRUCTURAL-MOTIF-AUDIT-20261218.log). `cargo fmt --all -- --check`, `git diff --check`, and `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline` exited 0; the check reports 17 dead-code warnings.
+
+**Acceptance:**
+
+- **PASS:** count tiles are excluded from structural modularity, reachability, betweenness, and portal calculations; portal route display IDs remain correct.
+- **PASS WITH LIMITS:** on the retained synthetic 10k case, the actual-node subset has ΔQ `+0.000`, matching reachability, and exact 0/80 portal-hop changes.
+- **NOT VERIFIED:** analyst readability, non-trivial brokerage rank retention at this LOD, Clinton-corpus QA, and native desktop interaction.
+
+**Changed paths:** `src/main.rs`, `README.md`, this evidence report, `retained-10k-five-vertex-graphlet-replay-20261218.log`, and `FULL-SUITE-STRUCTURAL-MOTIF-AUDIT-20261218.log`.
+
+**Next action:** exercise the same graphlet/count-tile mapping on mixed connected components with non-zero varying betweenness, then compare full-screen ranks, routes, and detail interactions; continue with the Clinton corpus and native graph view when those inputs are available.

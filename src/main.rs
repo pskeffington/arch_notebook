@@ -42936,6 +42936,38 @@ struct DenseCommunityGraphNode {
     within_hierarchy_undirected_record_count: usize,
 }
 
+/// Build the graph-node view used by structural audits. Repeated-component
+/// and isolate count tiles are display summaries, not quotient vertices.
+fn dense_topology_structural_node_mapping(
+    display_nodes: &[DenseCommunityGraphNode],
+    hierarchy_vertex_to_display_node: &[Option<usize>],
+) -> (Vec<Option<usize>>, Vec<Option<usize>>, Vec<usize>) {
+    let mut display_node_to_structural_node = vec![None; display_nodes.len()];
+    let mut structural_node_to_display_node = Vec::new();
+    for (display_node, node) in display_nodes.iter().enumerate() {
+        if node.is_disconnected_component_tile {
+            continue;
+        }
+        let structural_node = structural_node_to_display_node.len();
+        display_node_to_structural_node[display_node] = Some(structural_node);
+        structural_node_to_display_node.push(display_node);
+    }
+    let hierarchy_vertex_to_structural_node = hierarchy_vertex_to_display_node
+        .iter()
+        .map(|display_node| {
+            display_node
+                .and_then(|display_node| display_node_to_structural_node.get(display_node))
+                .copied()
+                .flatten()
+        })
+        .collect();
+    (
+        hierarchy_vertex_to_structural_node,
+        display_node_to_structural_node,
+        structural_node_to_display_node,
+    )
+}
+
 #[derive(Clone, Debug, Default)]
 struct DenseCommunityGraphEdge {
     first_node: usize,
@@ -43511,6 +43543,7 @@ enum ScreenCentralityRankAudit {
 enum ScreenPortalHopAudit {
     #[default]
     NotComputed,
+    NoStructuralGraphNodes,
     Computed {
         compared_ordered_node_pairs: usize,
         changed_hop_pairs: usize,
@@ -43523,6 +43556,8 @@ enum ScreenPortalHopAudit {
 #[derive(Debug, Default)]
 struct DenseScreenPortalGraph {
     hierarchy_vertex_to_node: Vec<Option<usize>>,
+    display_node_to_structural_node: Vec<Option<usize>>,
+    structural_node_to_display_node: Vec<usize>,
     portal_vertices: Vec<usize>,
     portals_by_node: Vec<Vec<usize>>,
     portal_outgoing: Vec<Vec<(usize, usize)>>,
@@ -43542,13 +43577,23 @@ struct DenseScreenPortalPath {
 impl DenseScreenPortalGraph {
     fn shortest_path(
         &self,
-        source_node: usize,
-        target_node: usize,
+        source_display_node: usize,
+        target_display_node: usize,
     ) -> Option<DenseScreenPortalPath> {
-        if source_node == target_node
-            || source_node >= self.portals_by_node.len()
-            || target_node >= self.portals_by_node.len()
-        {
+        if source_display_node == target_display_node {
+            return None;
+        }
+        let source_node = self
+            .display_node_to_structural_node
+            .get(source_display_node)
+            .copied()
+            .flatten()?;
+        let target_node = self
+            .display_node_to_structural_node
+            .get(target_display_node)
+            .copied()
+            .flatten()?;
+        if source_node >= self.portals_by_node.len() || target_node >= self.portals_by_node.len() {
             return None;
         }
         let mut distance = vec![usize::MAX; self.portal_vertices.len()];
@@ -43611,17 +43656,21 @@ impl DenseScreenPortalGraph {
                 hierarchy_vertices.push(to_vertex);
             }
         }
-        let mut screen_nodes = Vec::new();
+        let mut structural_nodes = Vec::new();
         for &vertex in &hierarchy_vertices {
             let node = self
                 .hierarchy_vertex_to_node
                 .get(vertex)
                 .copied()
                 .flatten()?;
-            if screen_nodes.last() != Some(&node) {
-                screen_nodes.push(node);
+            if structural_nodes.last() != Some(&node) {
+                structural_nodes.push(node);
             }
         }
+        let screen_nodes = structural_nodes
+            .into_iter()
+            .map(|node| self.structural_node_to_display_node.get(node).copied())
+            .collect::<Option<Vec<_>>>()?;
         Some(DenseScreenPortalPath {
             hop_count: distance[*portal_path.last()?],
             hierarchy_vertices,
@@ -43729,6 +43778,13 @@ impl DensePortalRouteSelection {
         let Some(target) = overview.nodes.get(target_node) else {
             return;
         };
+        if target.is_disconnected_component_tile {
+            self.clear();
+            self.status = Some(
+                "COMPONENT SUMMARY TILE · SELECT AN INDIVIDUAL GRAPH NODE FOR A ROUTE".to_owned(),
+            );
+            return;
+        }
         if self.source_communities.is_none() || self.path_communities.is_some() {
             self.source_communities = Some(target.communities.clone());
             self.path_communities = None;
@@ -44196,9 +44252,28 @@ fn dense_average_descending_ranks(scores: &[u32]) -> Vec<f64> {
 /// Audit a route-aware quotient that stores exact directed distances between
 /// the boundary portals of each screen group. Internal portal edges carry
 /// their uncompressed hop distance; cross-group edges retain unit cost.
+#[cfg(test)]
 fn dense_screen_portal_hop_audit_and_graph(
     screen_node_count: usize,
     hierarchy_vertex_to_node: &[Option<usize>],
+    summaries: &[HierarchyInteractionSummary],
+) -> (ScreenPortalHopAudit, Option<DenseScreenPortalGraph>) {
+    let display_node_to_structural_node: Vec<_> = (0..screen_node_count).map(Some).collect();
+    let structural_node_to_display_node: Vec<_> = (0..screen_node_count).collect();
+    dense_screen_portal_hop_audit_and_graph_with_display_mapping(
+        screen_node_count,
+        hierarchy_vertex_to_node,
+        &display_node_to_structural_node,
+        &structural_node_to_display_node,
+        summaries,
+    )
+}
+
+fn dense_screen_portal_hop_audit_and_graph_with_display_mapping(
+    screen_node_count: usize,
+    hierarchy_vertex_to_node: &[Option<usize>],
+    display_node_to_structural_node: &[Option<usize>],
+    structural_node_to_display_node: &[usize],
     summaries: &[HierarchyInteractionSummary],
 ) -> (ScreenPortalHopAudit, Option<DenseScreenPortalGraph>) {
     const MAX_PORTAL_AUDIT_WORK: usize = 80_000_000;
@@ -44216,19 +44291,17 @@ fn dense_screen_portal_hop_audit_and_graph(
         return (ScreenPortalHopAudit::WorkBudgetExceeded, None);
     }
     if screen_node_count == 0 {
-        return (
-            ScreenPortalHopAudit::Computed {
-                compared_ordered_node_pairs: 0,
-                changed_hop_pairs: 0,
-                max_absolute_hop_delta: 0,
-            },
-            None,
-        );
+        return (ScreenPortalHopAudit::NoStructuralGraphNodes, None);
     }
     if hierarchy_vertex_to_node
         .iter()
         .flatten()
         .any(|node| *node >= screen_node_count)
+        || display_node_to_structural_node
+            .iter()
+            .flatten()
+            .any(|node| *node >= screen_node_count)
+        || structural_node_to_display_node.len() != screen_node_count
     {
         return (ScreenPortalHopAudit::DirectionDataUnavailable, None);
     }
@@ -44288,6 +44361,8 @@ fn dense_screen_portal_hop_audit_and_graph(
             },
             Some(DenseScreenPortalGraph {
                 hierarchy_vertex_to_node: hierarchy_vertex_to_node.to_vec(),
+                display_node_to_structural_node: display_node_to_structural_node.to_vec(),
+                structural_node_to_display_node: structural_node_to_display_node.to_vec(),
                 portal_vertices,
                 portals_by_node: vec![Vec::new(); screen_node_count],
                 portal_outgoing: Vec::new(),
@@ -44453,6 +44528,8 @@ fn dense_screen_portal_hop_audit_and_graph(
         },
         Some(DenseScreenPortalGraph {
             hierarchy_vertex_to_node: hierarchy_vertex_to_node.to_vec(),
+            display_node_to_structural_node: display_node_to_structural_node.to_vec(),
+            structural_node_to_display_node: structural_node_to_display_node.to_vec(),
             portal_vertices,
             portals_by_node,
             portal_outgoing,
@@ -44461,6 +44538,7 @@ fn dense_screen_portal_hop_audit_and_graph(
     )
 }
 
+#[cfg(test)]
 fn dense_screen_portal_hop_audit(
     screen_node_count: usize,
     hierarchy_vertex_to_node: &[Option<usize>],
@@ -46766,6 +46844,11 @@ fn dense_screen_modularity_suffix(overview: &DenseCommunityGraphOverview) -> Str
         overview.screen_directed_modularity_micros,
         overview.screen_uncompressed_modularity_micros,
     ) else {
+        if overview.screen_modularity_visible_vertex_count == 0
+            && overview.screen_modularity_total_vertex_count > 0
+        {
+            return "visible-induced Q n/a · no structural graph nodes".to_owned();
+        }
         return "visible-induced Q n/a · distinct-arc summary unavailable".to_owned();
     };
     let delta = screen_score.saturating_sub(uncompressed_score);
@@ -46867,6 +46950,9 @@ fn dense_screen_centrality_rank_label(overview: &DenseCommunityGraphOverview) ->
 fn dense_screen_portal_hop_label(audit: ScreenPortalHopAudit) -> String {
     match audit {
         ScreenPortalHopAudit::NotComputed => "PORTAL ROUTES · n/a".to_owned(),
+        ScreenPortalHopAudit::NoStructuralGraphNodes => {
+            "PORTAL ROUTES · n/a · no graph nodes".to_owned()
+        }
         ScreenPortalHopAudit::Computed {
             compared_ordered_node_pairs,
             changed_hop_pairs,
@@ -46882,7 +46968,7 @@ fn dense_screen_portal_hop_label(audit: ScreenPortalHopAudit) -> String {
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Screen ΔQ compares that partition with the same visible vertices left as separate quotient nodes, and the readout gives the visible/total vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. The CENTRALITY RANK audit compares sampled directed betweenness ranks on the screen quotient with the strongest source hierarchy-vertex descendant in each group. It reports Spearman rho and top-four retention as a rank-retention diagnostic; it does not claim a merged group has single-vertex centrality. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and internal directed shortest distances connect its portals, storing exact hop lengths inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. The top-ranked proxy in each cell, the four highest-ranked visible proxy representatives globally, and up to four highest non-zero sampled directed-betweenness hierarchy vertices remain explicit screen nodes. Betweenness anchors have a blue ring and hover rank; their visibility does not preserve compressed-graph centrality scores or ordering. Large overviews can show repeated-component graphlet tiles: eligible weak components of up to 5 hierarchy vertices are grouped only when their weighted directed adjacency matrices are isomorphic, while proxy and betweenness anchors remain explicit. The tile badge gives the motif multiplicity and hover details disclose its canonical directed arcs, represented groups, and internal ties. Each motif tile contains disconnected components only; no cross-component ties are introduced. Grouping is available only when a finer hierarchy level remains for drill-down. At the finest level, eligible linked components keep separate tiles and visible isolates may share a count tile. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Ordinary contractions do not preserve shortest paths or centrality values. The plain screen quotient does not preserve shortest paths or centrality values. CENTRALITY RANK reports n/a when either source or screen betweenness has no non-zero signal or no varying betweenness, rather than reporting a perfect rank match. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available; press Escape to clear it. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Repeated-component and isolate count tiles summarize graph instances but are not graph vertices, so structural Q, reachability, betweenness, and portal-route audits exclude those tiles and compare only actual displayed graph nodes. Screen ΔQ compares that partition with the same visible graph vertices left as separate quotient nodes, and the readout gives the included/total hierarchy-vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. The CENTRALITY RANK audit compares sampled directed betweenness ranks on the screen quotient with the strongest source hierarchy-vertex descendant in each group. It reports Spearman rho and top-four retention as a rank-retention diagnostic; it does not claim a merged group has single-vertex centrality. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and internal directed shortest distances connect its portals, storing exact hop lengths inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. Component summary tiles have no single route identity; select an individual graph node for a route query. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. The top-ranked proxy in each cell, the four highest-ranked visible proxy representatives globally, and up to four highest non-zero sampled directed-betweenness hierarchy vertices remain explicit screen nodes. Betweenness anchors have a blue ring and hover rank; their visibility does not preserve compressed-graph centrality scores or ordering. Large overviews can show repeated-component graphlet tiles: eligible weak components of up to 5 hierarchy vertices are grouped only when their weighted directed adjacency matrices are isomorphic, while proxy and betweenness anchors remain explicit. The tile badge gives the motif multiplicity and hover details disclose its canonical directed arcs, represented groups, and internal ties. Each motif tile contains disconnected components only; no cross-component ties are introduced. Grouping is available only when a finer hierarchy level remains for drill-down. At the finest level, eligible linked components keep separate tiles and visible isolates may share a count tile. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Ordinary contractions do not preserve shortest paths or centrality values. The plain screen quotient does not preserve shortest paths or centrality values. CENTRALITY RANK reports n/a when either source or screen betweenness has no non-zero signal or no varying betweenness, rather than reporting a perfect rank match. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available; press Escape to clear it. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -48219,6 +48305,12 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
         overview.nodes.push(node);
         node_cells.push((cell_x, cell_y));
     }
+    let (
+        hierarchy_vertex_to_structural_node,
+        display_node_to_structural_node,
+        structural_node_to_display_node,
+    ) = dense_topology_structural_node_mapping(&overview.nodes, &hierarchy_vertex_to_node);
+    let structural_node_count = structural_node_to_display_node.len();
     // Count each visible compressed node's complete distinct quotient
     // neighborhood. Unlike the tie details below, this is not paginated and
     // repeated source records cannot inflate it.
@@ -48521,12 +48613,12 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     // Use worker-built hierarchy summaries when available, independent of the
     // rendered edge budget. Compatibility previews aggregate their full input.
     let total_modularity_vertices = focus_vertices.map_or(topology_community_count, Vec::len);
-    let visible_modularity_vertices = hierarchy_vertex_to_node.iter().flatten().count();
+    let visible_modularity_vertices = hierarchy_vertex_to_structural_node.iter().flatten().count();
     overview.screen_modularity_visible_vertex_count = visible_modularity_vertices;
     overview.screen_modularity_total_vertex_count = total_modularity_vertices;
-    let mut hierarchy_vertex_to_local = vec![None; hierarchy_vertex_to_node.len()];
+    let mut hierarchy_vertex_to_local = vec![None; hierarchy_vertex_to_structural_node.len()];
     let mut next_local_vertex = 0;
-    for (vertex, mapped_node) in hierarchy_vertex_to_node.iter().enumerate() {
+    for (vertex, mapped_node) in hierarchy_vertex_to_structural_node.iter().enumerate() {
         if mapped_node.is_some() {
             hierarchy_vertex_to_local[vertex] = Some(next_local_vertex);
             next_local_vertex += 1;
@@ -48539,13 +48631,13 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             .hierarchy_internal_out_volumes
             .get(hierarchy_level)
             .zip(analysis.hierarchy_internal_in_volumes.get(hierarchy_level))
-            && internal_out.len() == hierarchy_vertex_to_node.len()
-            && internal_in.len() == hierarchy_vertex_to_node.len()
+            && internal_out.len() == hierarchy_vertex_to_structural_node.len()
+            && internal_in.len() == hierarchy_vertex_to_structural_node.len()
         {
-            let mut screen = DenseScreenModularityAccumulator::new(overview.nodes.len());
+            let mut screen = DenseScreenModularityAccumulator::new(structural_node_count);
             let mut uncompressed =
                 DenseScreenModularityAccumulator::new(visible_modularity_vertices);
-            for (vertex, mapped_node) in hierarchy_vertex_to_node.iter().enumerate() {
+            for (vertex, mapped_node) in hierarchy_vertex_to_structural_node.iter().enumerate() {
                 let Some(node) = mapped_node else {
                     continue;
                 };
@@ -48579,16 +48671,16 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
     if let Some(summaries) = analysis.hierarchy_interactions.get(hierarchy_level) {
         for summary in summaries {
             let (Some(first_node_slot), Some(second_node_slot)) = (
-                hierarchy_vertex_to_node.get(summary.first_community),
-                hierarchy_vertex_to_node.get(summary.second_community),
+                hierarchy_vertex_to_structural_node.get(summary.first_community),
+                hierarchy_vertex_to_structural_node.get(summary.second_community),
             ) else {
                 screen_modularity_accumulator = None;
                 uncompressed_modularity_accumulator = None;
                 continue;
             };
             let (Some(first_node), Some(second_node)) = (first_node_slot, second_node_slot) else {
-                // Interactions with an offscreen hierarchy vertex are outside
-                // this visible-induced graph and are excluded from both Qs.
+                // Count tiles summarize disconnected components and are
+                // excluded from graph partitions and their score comparison.
                 continue;
             };
             let (Some(first_local), Some(second_local)) = (
@@ -48625,20 +48717,26 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
                 screen_modularity_accumulator = None;
                 uncompressed_modularity_accumulator = None;
             }
-            if first_node == second_node {
+            let (Some(Some(first_display_node)), Some(Some(second_display_node))) = (
+                hierarchy_vertex_to_node.get(summary.first_community),
+                hierarchy_vertex_to_node.get(summary.second_community),
+            ) else {
+                continue;
+            };
+            if first_display_node == second_display_node {
                 continue;
             }
-            overview.nodes[*first_node].external_out_record_count +=
+            overview.nodes[*first_display_node].external_out_record_count +=
                 summary.first_to_second_record_count;
-            overview.nodes[*first_node].external_in_record_count +=
+            overview.nodes[*first_display_node].external_in_record_count +=
                 summary.second_to_first_record_count;
-            overview.nodes[*first_node].external_undirected_record_count +=
+            overview.nodes[*first_display_node].external_undirected_record_count +=
                 summary.undirected_record_count;
-            overview.nodes[*second_node].external_out_record_count +=
+            overview.nodes[*second_display_node].external_out_record_count +=
                 summary.second_to_first_record_count;
-            overview.nodes[*second_node].external_in_record_count +=
+            overview.nodes[*second_display_node].external_in_record_count +=
                 summary.first_to_second_record_count;
-            overview.nodes[*second_node].external_undirected_record_count +=
+            overview.nodes[*second_display_node].external_undirected_record_count +=
                 summary.undirected_record_count;
         }
     } else {
@@ -48735,25 +48833,30 @@ fn dense_community_graph_overview_with_focus_render_data_policy(
             true,
         );
     }
-    overview.screen_reachability_audit = if let Some(summaries) =
-        analysis.hierarchy_interactions.get(hierarchy_level)
-    {
-        dense_screen_reachability_audit(overview.nodes.len(), &hierarchy_vertex_to_node, summaries)
-    } else {
-        ScreenReachabilityAudit::IncompleteVisibleGraph
-    };
+    overview.screen_reachability_audit =
+        if let Some(summaries) = analysis.hierarchy_interactions.get(hierarchy_level) {
+            dense_screen_reachability_audit(
+                structural_node_count,
+                &hierarchy_vertex_to_structural_node,
+                summaries,
+            )
+        } else {
+            ScreenReachabilityAudit::IncompleteVisibleGraph
+        };
     if let Some(summaries) = analysis.hierarchy_interactions.get(hierarchy_level) {
         overview.screen_centrality_rank_audit = dense_screen_centrality_rank_audit(
-            overview.nodes.len(),
-            &hierarchy_vertex_to_node,
+            structural_node_count,
+            &hierarchy_vertex_to_structural_node,
             summaries,
         );
         (
             overview.screen_portal_hop_audit,
             overview.screen_portal_graph,
-        ) = dense_screen_portal_hop_audit_and_graph(
-            overview.nodes.len(),
-            &hierarchy_vertex_to_node,
+        ) = dense_screen_portal_hop_audit_and_graph_with_display_mapping(
+            structural_node_count,
+            &hierarchy_vertex_to_structural_node,
+            &display_node_to_structural_node,
+            &structural_node_to_display_node,
             summaries,
         );
     } else {
@@ -66372,6 +66475,136 @@ mod tests {
     }
 
     #[test]
+    fn portal_routes_map_structural_nodes_back_to_display_nodes_around_summary_tiles() {
+        let hierarchy_vertex_to_structural_node = [Some(0), Some(1)];
+        let display_node_to_structural_node = [None, Some(1), None, Some(0)];
+        let structural_node_to_display_node = [3, 1];
+        let summaries = [super::HierarchyInteractionSummary {
+            first_community: 0,
+            second_community: 1,
+            relationship_record_count: 1,
+            first_to_second_record_count: 1,
+            distinct_endpoint_pair_count: 1,
+            distinct_first_to_second_arc_count: 1,
+            ..Default::default()
+        }];
+        let (_, graph) = super::dense_screen_portal_hop_audit_and_graph_with_display_mapping(
+            2,
+            &hierarchy_vertex_to_structural_node,
+            &display_node_to_structural_node,
+            &structural_node_to_display_node,
+            &summaries,
+        );
+        let graph = graph.expect("connected structural nodes retain an exact portal graph");
+        let path = graph
+            .shortest_path(3, 1)
+            .expect("structural route maps to the corresponding displayed nodes");
+        assert_eq!(path.screen_nodes, [3, 1]);
+        assert_eq!(path.hierarchy_vertices, [0, 1]);
+        assert!(graph.shortest_path(0, 1).is_none());
+        assert!(graph.shortest_path(3, 2).is_none());
+    }
+
+    #[test]
+    fn structural_audits_exclude_count_tiles_but_preserve_brokerage_on_a_chain() {
+        let display_nodes = vec![
+            super::DenseCommunityGraphNode {
+                is_disconnected_component_tile: true,
+                ..Default::default()
+            },
+            super::DenseCommunityGraphNode::default(),
+            super::DenseCommunityGraphNode::default(),
+            super::DenseCommunityGraphNode::default(),
+            super::DenseCommunityGraphNode::default(),
+            super::DenseCommunityGraphNode::default(),
+            super::DenseCommunityGraphNode {
+                is_disconnected_component_tile: true,
+                ..Default::default()
+            },
+        ];
+        let hierarchy_vertex_to_display_node = [Some(1), Some(2), Some(3), Some(4), Some(5)];
+        let summaries: Vec<_> = (0..4)
+            .map(|vertex| super::HierarchyInteractionSummary {
+                first_community: vertex,
+                second_community: vertex + 1,
+                relationship_record_count: 1,
+                first_to_second_record_count: 1,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            })
+            .collect();
+        let (
+            hierarchy_vertex_to_structural_node,
+            display_node_to_structural_node,
+            structural_node_to_display_node,
+        ) = super::dense_topology_structural_node_mapping(
+            &display_nodes,
+            &hierarchy_vertex_to_display_node,
+        );
+        assert_eq!(
+            hierarchy_vertex_to_structural_node,
+            [Some(0), Some(1), Some(2), Some(3), Some(4)]
+        );
+        assert_eq!(
+            display_node_to_structural_node,
+            [None, Some(0), Some(1), Some(2), Some(3), Some(4), None]
+        );
+        assert_eq!(structural_node_to_display_node, [1, 2, 3, 4, 5]);
+
+        assert!(matches!(
+            super::dense_screen_centrality_rank_audit(
+                5,
+                &hierarchy_vertex_to_structural_node,
+                &summaries,
+            ),
+            super::ScreenCentralityRankAudit::Computed {
+                screen_node_count: 5,
+                spearman_milli: 1_000,
+                top_four_retained: 4,
+            }
+        ));
+        assert_eq!(
+            super::dense_screen_reachability_audit(
+                5,
+                &hierarchy_vertex_to_structural_node,
+                &summaries,
+            ),
+            super::ScreenReachabilityAudit::Computed {
+                compared_ordered_node_pairs: 20,
+                overstated_pairs: 0,
+                understated_pairs: 0,
+                compared_geodesic_pairs: 10,
+                shortened_geodesic_pairs: 0,
+                lengthened_geodesic_pairs: 0,
+                max_absolute_hop_delta: 0,
+            }
+        );
+        let (portal_audit, portal_graph) =
+            super::dense_screen_portal_hop_audit_and_graph_with_display_mapping(
+                5,
+                &hierarchy_vertex_to_structural_node,
+                &display_node_to_structural_node,
+                &structural_node_to_display_node,
+                &summaries,
+            );
+        assert_eq!(
+            portal_audit,
+            super::ScreenPortalHopAudit::Computed {
+                compared_ordered_node_pairs: 10,
+                changed_hop_pairs: 0,
+                max_absolute_hop_delta: 0,
+            }
+        );
+        let path = portal_graph
+            .expect("the five-node chain remains routeable")
+            .shortest_path(1, 5)
+            .expect("the route returns display-node indexes");
+        assert_eq!(path.hop_count, 4);
+        assert_eq!(path.screen_nodes, [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
     fn portal_route_selection_resolves_and_retains_displayed_group_path() {
         let mapping = [Some(0), Some(1), Some(1), Some(2)];
         let summaries = [
@@ -81338,6 +81571,9 @@ mod tests {
             "CENTRALITY RANK reports n/a when either source or screen betweenness has no non-zero signal",
             "no varying betweenness",
             "eligible weak components of up to 5 hierarchy vertices are grouped only when their weighted directed adjacency matrices are isomorphic",
+            "count tiles summarize graph instances but are not graph vertices",
+            "structural Q, reachability, betweenness, and portal-route audits exclude those tiles",
+            "Component summary tiles have no single route identity",
             "Grouping is available only when a finer hierarchy level remains for drill-down",
             "At the finest level, eligible linked components keep separate tiles",
             "visible isolates may share a count tile",
@@ -83290,7 +83526,28 @@ mod tests {
             overview.edges.len()
         );
         assert!(overview.edges.is_empty());
-        assert!(overview.screen_directed_modularity_micros.is_some());
+        assert!(
+            overview.screen_directed_modularity_micros.is_none(),
+            "an overview made only of count tiles has no screen graph partition to score"
+        );
+        assert_eq!(overview.screen_modularity_visible_vertex_count, 0);
+        assert_eq!(
+            overview.screen_reachability_audit,
+            super::ScreenReachabilityAudit::Computed {
+                compared_ordered_node_pairs: 0,
+                overstated_pairs: 0,
+                understated_pairs: 0,
+                compared_geodesic_pairs: 0,
+                shortened_geodesic_pairs: 0,
+                lengthened_geodesic_pairs: 0,
+                max_absolute_hop_delta: 0,
+            }
+        );
+        assert_eq!(
+            overview.screen_centrality_rank_audit,
+            super::ScreenCentralityRankAudit::TooFewScreenNodes
+        );
+        assert!(overview.screen_portal_graph.is_none());
         assert_eq!(
             overview
                 .nodes
@@ -83494,10 +83751,10 @@ mod tests {
         let screen_modularity = component_tile_frame
             .1
             .iter()
-            .find(|text| text.starts_with("SCREEN Q"))
-            .expect("production chart shows visible-induced screen modularity");
+            .find(|text| text.contains("visible-induced Q n/a"))
+            .expect("count-tile-only view discloses that structural Q is unavailable");
         assert!(
-            screen_modularity.contains("ΔQ ") && screen_modularity.contains("1300/1300"),
+            screen_modularity.contains("no structural graph nodes"),
             "{screen_modularity}"
         );
         assert!(headless_text_fits_clip(
@@ -83732,6 +83989,34 @@ mod tests {
         assert!(
             super::dense_screen_reachability_label(&overview)
                 .contains("motif tiles summarize disconnected components")
+        );
+        assert_eq!(
+            overview.screen_modularity_visible_vertex_count, 0,
+            "count tiles are not treated as graph vertices in structural Q"
+        );
+        assert_eq!(
+            overview.screen_centrality_rank_audit,
+            super::ScreenCentralityRankAudit::TooFewScreenNodes,
+            "motif summaries do not add artificial zero-centrality nodes"
+        );
+        assert!(
+            overview.screen_portal_graph.is_none(),
+            "disconnected motif count tiles have no individual route identity"
+        );
+        assert_eq!(
+            overview.screen_portal_hop_audit,
+            super::ScreenPortalHopAudit::NoStructuralGraphNodes
+        );
+        assert!(
+            super::dense_screen_portal_hop_label(overview.screen_portal_hop_audit)
+                .contains("no graph nodes")
+        );
+        let mut route_selection = super::DensePortalRouteSelection::default();
+        route_selection.select_node(one_way, &overview);
+        assert!(
+            route_selection
+                .label(&overview)
+                .contains("COMPONENT SUMMARY TILE")
         );
         assert_eq!(
             overview
