@@ -1,0 +1,23 @@
+    Finished `release` profile [optimized] target(s) in 0.14s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links ... DENSE_QUOTIENT_BACKBONE_100K entities=100000 links=1000000 communities=10000 screen_nodes=46 initially_dense=false page_edges=47 backbone_edges=47 backbone_painted=47 all_ties_painted=47
+DENSE_QUOTIENT_SCREEN_FOLD_10K groups=10000 nodes=2 edges=1 folded_pairs=99980 visible_pairs=20 folded_records=49999996 visible_records=5004 folded_cut_members=9998 visible_cut_members=2
+DENSE_QUOTIENT_SCREEN_AUDIT SCREEN Q≈+0.969 · ΔQ +0.969 · 10000/10000 · PAIR EST. · quotient reach +0/-0/2162 · hops ↓2115/↑0/2162 · max Δ9685
+DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms=5.082 dense_overview_ms=0.181 chart_prepare_ms=0.001 scene_setup_ms=0.182 canvas_render_ms=1.499 canvas_panel_ms=1.567 total_update_ms=3.723
+DENSE_QUOTIENT_100K entities=100000 links=1000000 communities=10000 visible_nodes=46 source_ties_on_page=240 selected_quotient_edges=47 rendered_line_segments=132 center_matched_edge_segments=47 max_prepare_frame_ms=5.082 prepare_dense_overview_ms=0.181 max_warmed_frame_ms=0.903 warmed_dense_overview_ms=0.022
+DENSE_QUOTIENT_PHASES cold_chart_prepare_ms=0.001 cold_scene_setup_ms=0.182 cold_canvas_pre_scene_ms=0.012 cold_relationship_paint_ms=0.001 cold_entity_paint_ms=0.000 cold_canvas_render_ms=1.499 cold_canvas_panel_ms=1.567 cold_total_update_ms=3.723 warm_chart_prepare_ms=0.001 warm_scene_setup_ms=0.022 warm_canvas_pre_scene_ms=0.005 warm_relationship_paint_ms=0.000 warm_entity_paint_ms=0.009 warm_canvas_render_ms=0.074 warm_canvas_panel_ms=0.091 warm_total_update_ms=0.536
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 362 filtered out; finished in 3.13s
+
+    Finished `release` profile [optimized] target(s) in 0.20s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::hub_skew_and_parallel_records_preserve_structural_topology_at_scale ... COMMUNITY_HUB_SKEW_100K entities=100000 links=1000000 unique_pairs=100000 duplicate_records=900000 hubs=100 hub_unique_neighbors=1001 base_communities=100 hierarchy_levels=1 proxy_entities=100 articulation_entities=100 quotient_nodes=100 quotient_edges=100 quotient_edge_pairs=100 quotient_edge_records=100 minimum_node_clearance_px=2.020 hierarchy_internal_pairs=99900 screen_folded_pairs=0 hierarchy_internal_records=999900 screen_folded_records=0 quotient_entities=100000 screen_modularity="SCREEN Q +0.989 · ΔQ +0.000 · 100/100 · quotient reach +0/-0/9900 · hops ↓0/↑0/9900 · max Δ0" cold_graph_frame_ms=11.714 warm_graph_frame_ms=7.911 elapsed_ms=1347 peak_rss_before_kib=Some(643952) peak_rss_after_kib=Some(800360)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 362 filtered out; finished in 4.08s
+
