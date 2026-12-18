@@ -6,7 +6,7 @@
 - **Baseline:** `3de950b6e99efaffdffe2e6f182db992ff82debc` on `codex/ui-00-chart-nested-conditions`.
 - **Scope:** runtime audit and its visible summary in `src/main.rs`; merge policy is unchanged.
 - **Source digest at full-suite run:** `src/main.rs` SHA-256 `7e34f4b0b9fc69ba224a540bc6f288f4a24de76b7fd253e883e0048009f36b2a`.
-- **Final source digest:** `src/main.rs` SHA-256 `19c0e136122198b946304fa46130237de8f8868e3405b3343115fc1041e3838b`. Follow-up changes clarified the help text and added assertions for that wording and the unit-hop confidence semantics; the focused help and shortest-path tests passed afterward.
+- **Final source digest:** `src/main.rs` SHA-256 `f98890c12c5e52bee3578d76db9751f3e5e14cb0202e601b4ebc60fb03f11bca`.
 
 ## Behavior
 
@@ -16,7 +16,7 @@ The audit keeps its 250,000 estimated-work refusal behavior. It reuses per-sourc
 
 ## Verification
 
-The one-hop transit fixture now checks both the Floyd–Warshall oracle and production audit: 3 reachable ordered screen pairs compared, 1 shortened, 0 lengthened, maximum absolute difference 1 hop. Uncompressed DAG identity, invented reachability, and five protected/summarized topology fixtures also pass exact expectations. The overview summary test checks that the UI label exposes both reachability and geodesic fields.
+The one-hop transit fixture now checks both the Floyd–Warshall oracle and production audit: 3 reachable ordered screen pairs compared, 1 shortened, 0 lengthened, maximum absolute difference 1 hop. A 10,000-vertex / 9,999-summary directed chain is also audited across 3 screen groups: 3 reachable pairs compared, 1 shortened, maximum absolute difference 7,999 hops, with **3.468 ms** measured elapsed in the focused debug run. Uncompressed DAG identity, invented reachability, and five protected/summarized topology fixtures also pass exact expectations. The overview summary test checks that the UI label exposes both reachability and geodesic fields.
 
 Full command:
 
@@ -24,7 +24,7 @@ Full command:
 CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- --test-threads=1
 ```
 
-Observed exit code: **0**. Result: **331 passed, 0 failed, 26 ignored**, 267.79 seconds. Raw output: [full debug suite log](GEODESIC-RUNTIME-AUDIT-FULL-DEBUG-20261217.log). After follow-up help and path-semantics assertions, `tests::topology_compression_help_explains_graph_invariants_and_summary_limits` and `tests::shortest_path_ignores_relationships_with_missing_endpoints` each passed (1 passed). Formatting and diff checks pass.
+Observed exit code: **0**. Result: **332 passed, 0 failed, 26 ignored**, 264.45 seconds. Raw output: [full debug suite log](GEODESIC-RUNTIME-AUDIT-FULL-DEBUG-20261217.log). Focused output for the 10k case: [10k audit log](GEODESIC-RUNTIME-AUDIT-10K-DEBUG-20261217.log). The help-text and unit-hop confidence regression tests each passed in focused runs. Formatting and diff checks pass.
 
 ## Limits and next work
 

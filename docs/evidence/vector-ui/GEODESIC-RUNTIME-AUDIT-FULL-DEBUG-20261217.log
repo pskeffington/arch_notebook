@@ -1,8 +1,7 @@
-   Compiling arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.02s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
      Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
 
-running 357 tests
+running 358 tests
 test case_fingerprint_matches_compact_json_without_buffering_the_document ... ok
 test community::tests::community_hierarchy_does_not_merge_dense_communities_on_one_bridge ... ok
 test community::tests::community_hierarchy_finds_a_reproducible_parent_partition ... ok
@@ -305,6 +304,7 @@ test tests::scheduled_batch_auto_resume_requires_latest_matching_pending_batch_w
 test tests::schema_adaptation_reference_excludes_wrapped_query_context ... ok
 test tests::screen_compression_prefers_stronger_modularity_merge_before_protected_cut ... ok
 test tests::screen_compression_recomputes_modularity_after_each_component_merge ... ok
+test tests::screen_geodesic_audit_handles_10k_chain_with_three_screen_groups ... ok
 test tests::screen_geodesic_oracle_measures_distance_shortening_from_quotient_transit ... ok
 test tests::screen_merge_modularity_gain_matches_configuration_model_expectation ... ok
 test tests::screen_partition_modularity_compares_folds_on_the_same_visible_induced_graph ... ok
@@ -361,5 +361,5 @@ test tests::undirected_connection_identity_is_endpoint_order_independent ... ok
 test tests::very_dense_chart_sidebar_snapshot_is_batched_across_frames ... ok
 test tests::xml_xslt_import_worker_reports_source_validation_errors_with_target_chart ... ok
 
-test result: ok. 331 passed; 0 failed; 26 ignored; 0 measured; 0 filtered out; finished in 267.79s
+test result: ok. 332 passed; 0 failed; 26 ignored; 0 measured; 0 filtered out; finished in 264.45s
 

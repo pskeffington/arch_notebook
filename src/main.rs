@@ -64332,6 +64332,48 @@ mod tests {
     }
 
     #[test]
+    fn screen_geodesic_audit_handles_10k_chain_with_three_screen_groups() {
+        const VERTEX_COUNT: usize = 10_000;
+        let summaries = reachability_fixture_summaries(
+            VERTEX_COUNT,
+            &(0..VERTEX_COUNT - 1)
+                .map(|vertex| (vertex, vertex + 1))
+                .collect::<Vec<_>>(),
+        );
+        let mapping: Vec<_> = (0..VERTEX_COUNT)
+            .map(|vertex| {
+                Some(if vertex < 1_000 {
+                    0
+                } else if vertex < 9_000 {
+                    1
+                } else {
+                    2
+                })
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let audit = super::dense_screen_reachability_audit(3, &mapping, &summaries);
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        assert_eq!(
+            audit,
+            super::ScreenReachabilityAudit::Computed {
+                compared_ordered_node_pairs: 6,
+                overstated_pairs: 0,
+                understated_pairs: 0,
+                compared_geodesic_pairs: 3,
+                shortened_geodesic_pairs: 1,
+                lengthened_geodesic_pairs: 0,
+                max_absolute_hop_delta: 7_999,
+            },
+            "three contiguous chain groups preserve reachability while quotient transit shortens the long route"
+        );
+        println!(
+            "SCREEN_GEODESIC_AUDIT_10K vertices={VERTEX_COUNT} summaries={} screen_nodes=3 elapsed_ms={elapsed_ms:.3} result={audit:?}",
+            summaries.len()
+        );
+    }
+
+    #[test]
     fn screen_quotient_fixture_exposes_betweenness_shift_on_unmerged_proxy() {
         let source_outgoing = vec![vec![1], vec![2], vec![3], vec![4], vec![]];
         let quotient_outgoing = vec![vec![1], vec![2], vec![3], vec![]];
