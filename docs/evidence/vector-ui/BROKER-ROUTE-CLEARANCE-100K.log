@@ -1,0 +1,19 @@
+   Compiling arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.24s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
+
+running 1 test
+test tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links ... SOURCE_BROKER_LABELS visible=4
+DENSE_QUOTIENT_CENTRALITY CENTRALITY RANK · group vs best source node ρ -0.492 · top-four 0/4 · 50 groups
+DENSE_QUOTIENT_BACKBONE_100K entities=100000 links=1000000 communities=10000 screen_nodes=50 initially_dense=false page_edges=52 backbone_edges=52 backbone_painted=52 all_ties_painted=52
+DENSE_QUOTIENT_SCREEN_FOLD_10K groups=10000 nodes=10 edges=10 folded_pairs=99900 visible_pairs=100 folded_records=49933590 visible_records=71410 folded_cut_members=9990 visible_cut_members=10 portal_audit=Computed { compared_ordered_node_pairs: 90, changed_hop_pairs: 0, max_absolute_hop_delta: 0 }
+DENSE_QUOTIENT_SCREEN_AUDIT SCREEN Q≈+0.969 · ΔQ +0.969 · 10000/10000 · PAIR EST.
+DENSE_QUOTIENT_REACHABILITY_AUDIT quotient reach +0/-0/2970 · PATHS SHORTER · hops ↓2911/↑0/2970 · max Δ9925
+WARM_CYCLE nodes=55 source=0 target=1 hops=9675 dots=251
+DENSE_QUOTIENT_PORTAL_AUDIT PORTAL ROUTES · exact hop summary · Δ 0/2970 · max 0
+DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms=34.944 dense_overview_ms=1.219 chart_prepare_ms=0.014 scene_setup_ms=1.220 canvas_render_ms=8.010 canvas_panel_ms=8.525 total_update_ms=22.455
+DENSE_QUOTIENT_100K entities=100000 links=1000000 communities=10000 visible_nodes=50 source_ties_on_page=240 selected_quotient_edges=55 rendered_line_segments=148 center_matched_edge_segments=55 max_prepare_frame_ms=34.944 prepare_dense_overview_ms=1.219 max_warmed_frame_ms=10.945 warmed_dense_overview_ms=0.125
+DENSE_QUOTIENT_PHASES cold_chart_prepare_ms=0.014 cold_scene_setup_ms=1.220 cold_canvas_pre_scene_ms=0.047 cold_relationship_paint_ms=0.014 cold_entity_paint_ms=0.015 cold_canvas_render_ms=8.010 cold_canvas_panel_ms=8.525 cold_total_update_ms=22.455 warm_chart_prepare_ms=0.006 warm_scene_setup_ms=0.126 warm_canvas_pre_scene_ms=0.032 warm_relationship_paint_ms=0.005 warm_entity_paint_ms=0.234 warm_canvas_render_ms=0.679 warm_canvas_panel_ms=0.888 warm_total_update_ms=4.407
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 383 filtered out; finished in 52.73s

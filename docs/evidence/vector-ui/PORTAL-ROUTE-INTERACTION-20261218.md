@@ -251,3 +251,13 @@ Codex added labels to the topology chart in src/main.rs from baseline 8f9a69e. T
 `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` exited 0 in 52.15 seconds. The synthetic million-link initial frame contained Source #1 through Source #4 exactly once each (PASS). Recomputed screen rank retention remains 0/4 (FAIL). [Debug log](SOURCE-BROKER-LABELS-100K.log) SHA-256 `7682707eec889cbcb079f5115e0327c198f50e3ddc6275b62993a4a6704afcd4`.
 
 `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- topology_compression_help topology_legend_text clinton_scale_dense_quotient` exited 0 with three passes. Formatting and diff checks exited 0. Headless text presence does not verify native readability or real mailbox behavior.
+
+## Broker label and route clearance
+
+Codex updated src/main.rs from ae5d6d5. The painter reserves hidden-hop text bounds and checks broker connectors against nearby node radii. The initial rectangle-based check failed the million-link test with exit 101 because Source #4 appeared zero times. The revision checks node distance to the painted segment and tries twelve placements. The original four-label assertion remains.
+
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- broker_label_moves portal_route topology_legend_text` passed six tests, exit 0. The new headless test forces a badge into the preferred location and verifies the label moves left.
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` passed in 52.73 s, exit 0. The initial frame showed four ranks and the later cycle frame showed a 9,675-hop route. [Debug log](BROKER-ROUTE-CLEARANCE-100K.log) SHA-256 `f9e86aff46ca9afc06f2aaa88505ccb404a8fe5b71bfac2a853c722ab183671d`.
+- `cargo fmt --all -- --check` and `git diff --check` exited 0.
+
+The two scale frames are distinct. This run does not establish native readability, real corpus performance or preservation of compressed broker order.

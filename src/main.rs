@@ -35136,6 +35136,7 @@ impl eframe::App for App {
                         let mut clicked_graph_cluster: Option<(egui::Pos2, egui::Pos2, Vec<usize>)> = None;
                         let mut nearest_dense_marker_hover: Option<(f32, String)> = None;
                         let mut portal_dots = Vec::new();
+                        let mut route_badges = Vec::new();
                         let active_portal_route_nodes = if topology_quotient_mode {
                             self.topology_portal_route_selection
                                 .route_node_indices(&community_graph_overview)
@@ -35220,13 +35221,13 @@ impl eframe::App for App {
                                             .nodes
                                             .get(route_node)
                                     {
-                                        p.text(
+                                        route_badges.push(p.text(
                                             node.center + egui::vec2(0.0, -16.0),
                                             egui::Align2::CENTER_BOTTOM,
                                             badge,
                                             egui::FontId::proportional(8.0),
                                             egui::Color32::from_rgb(255, 211, 105),
-                                        );
+                                        ));
                                     }
                                 }
                                 let route_color = egui::Color32::from_rgb(255, 211, 105);
@@ -36215,7 +36216,7 @@ impl eframe::App for App {
                             }
                         }
                         if topology_quotient_mode {
-                            paint_hierarchy_broker_ranks(&p, rect, &community_graph_overview.nodes);
+                            paint_hierarchy_broker_ranks(&p, rect, &community_graph_overview.nodes, route_badges);
                         }
                         // Keep ties beneath nodes and the schematic transfers above their fills.
                         for point in portal_dots {
@@ -47449,13 +47450,13 @@ fn paint_hierarchy_broker_ranks(
     p: &egui::Painter,
     canvas: egui::Rect,
     nodes: &[DenseCommunityGraphNode],
+    mut occupied: Vec<egui::Rect>,
 ) {
     let mut anchors: Vec<_> = nodes
         .iter()
         .filter_map(|node| node.centrality_anchor_rank.map(|rank| (rank, node)))
         .collect();
     anchors.sort_by_key(|(rank, _)| *rank);
-    let mut placed: Vec<egui::Rect> = Vec::new();
     let mut bounds = canvas.shrink(5.0);
     bounds.min.y += 202.0;
     for (rank, node) in anchors {
@@ -47478,15 +47479,29 @@ fn paint_hierarchy_broker_ranks(
             (-dx, dy),
             (dx, -dy),
             (-dx, -dy),
+            (dx, dy * 0.75),
+            (-dx, dy * 0.75),
+            (dx, -dy * 0.75),
+            (-dx, -dy * 0.75),
         ]
         .into_iter()
         .map(|(x, y)| egui::Rect::from_center_size(node.center + egui::vec2(x, y), size))
         .find(|r| {
+            let end = r.clamp(node.center);
+            let start = node.center + (end - node.center).normalized() * (gap - 7.0);
+            let leader = egui::Rect::from_two_pos(start, end);
             bounds.contains_rect(*r)
-                && !placed.iter().any(|other| other.expand(3.0).intersects(*r))
+                && !occupied.iter().any(|other| {
+                    other.expand(3.0).intersects(*r) || other.expand(1.0).intersects(leader)
+                })
                 && !nodes.iter().any(|other| {
-                    dense_community_graph_component_tile_badge_rect(other)
-                        .is_some_and(|tile| tile.intersects(*r))
+                    if std::ptr::eq(node, other) {
+                        return false;
+                    }
+                    point_segment_distance_sq(other.center, start, end)
+                        < (dense_community_graph_node_visual_radius(other) + 0.5).powi(2)
+                        || dense_community_graph_component_tile_badge_rect(other)
+                            .is_some_and(|tile| tile.intersects(*r))
                         || r.distance_to_pos(other.center)
                             < dense_community_graph_node_visual_radius(other) + 4.0
                 })
@@ -47497,7 +47512,8 @@ fn paint_hierarchy_broker_ranks(
             p.line_segment([start, end], egui::Stroke::new(1.0_f32, color));
             p.rect_filled(r, 4.0, egui::Color32::from_rgb(15, 40, 63));
             p.galley(r.center() - label.size() * 0.5, label, color);
-            placed.push(r);
+            occupied.push(r);
+            occupied.push(egui::Rect::from_two_pos(start, end));
         }
     }
 }
@@ -83438,6 +83454,35 @@ mod tests {
             )),
             "parent drill-down must paint a clickable topology node"
         );
+    }
+
+    #[test]
+    fn broker_label_moves_away_from_route_badge() {
+        let context = egui::Context::default();
+        let node = super::DenseCommunityGraphNode {
+            center: egui::pos2(300.0, 350.0),
+            centrality_anchor_rank: Some(0),
+            ..Default::default()
+        };
+        let badge = egui::Rect::from_min_max(egui::pos2(315.0, 340.0), egui::pos2(400.0, 360.0));
+        let output = context.run(egui::RawInput::default(), |_| {
+            super::paint_hierarchy_broker_ranks(
+                &context.debug_painter(),
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 600.0)),
+                std::slice::from_ref(&node),
+                vec![badge],
+            );
+        });
+        let label = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Rect(rect) => Some(rect.rect),
+                _ => None,
+            })
+            .expect("the alternate label position fits");
+        assert!(label.right() < node.center.x);
+        assert!(!label.intersects(badge));
     }
 
     #[test]
