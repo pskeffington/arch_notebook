@@ -230,3 +230,16 @@ Codex reproduced stale route selection on baseline `31a885f` by changing the hie
 The chart now suppresses the saved path and hop count on a different level, during a missing portal summary, or if a route group becomes a count tile. Returning to the original compatible view restores the selection.
 
 `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- portal_ clicking_rendered_parent_node_starts_scoped_topology_drilldown` exited 0 with seven passes, including the 10,000-vertex transfer fixture and headless drilldown. `cargo fmt --all -- --check` and `git diff --check` exited 0. The zoom regression changes the view model directly. Native zoom remains unverified.
+
+## Cycle replay with refreshed graph metrics
+
+Codex found that the stress fixture at `9da3e25` replaced the interactions but retained the initial graph's neighbors, broker ranks, modularity and cross-group volume. The test now rebuilds these fields. This supersedes the earlier 2,804/2,862 cycle measurement. The change affects test data only.
+
+| Synthetic view | Result |
+| --- | --- |
+| Initial 100k entities and 1m links | FAIL for broker retention, 50 groups, ρ −0.492 and 0/4 |
+| 10k cycle forced into one cell | PASS for portal distances across 90 ordered pairs in 10 nodes |
+| Same cycle with spread positions | 55 nodes, PASS for portal distances across 2,970 pairs. FAIL for ordinary screen distances with 2,911 shortened by up to 9,925 hops |
+| Selected route from group 0 to 1 | PASS for the rendered 9,675-hop label and route marks. The frame emitted 251 dots |
+
+`CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` exited 0 in 53.81 seconds of debug test execution. [Log](WARM-CYCLE-ROUTE-20261219.log) SHA-256 `fc5e52d357c848833f10d24ee6196f5d1e083ab2fed6907dabfddb623a7b264b`. Selection used the application model and inspected headless shapes. Native legibility and Clinton corpus behavior remain unverified.

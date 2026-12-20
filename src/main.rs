@@ -78367,6 +78367,37 @@ mod tests {
             COMMUNITY_COUNT,
         );
         let stress_analysis = std::sync::Arc::make_mut(app.community_analysis.as_mut().unwrap());
+        stress_analysis.cross_community_record_count = stress_interactions
+            .iter()
+            .map(|tie| tie.relationship_record_count)
+            .sum();
+        stress_analysis.hierarchy_neighbors = vec![
+            (0..COMMUNITY_COUNT)
+                .map(|v| {
+                    let mut neighbors = vec![
+                        (v + COMMUNITY_COUNT - 1) % COMMUNITY_COUNT,
+                        (v + 1) % COMMUNITY_COUNT,
+                    ];
+                    neighbors.sort_unstable();
+                    neighbors
+                })
+                .collect(),
+        ];
+        stress_analysis.hierarchy_directed_modularity_micros = vec![
+            super::dense_screen_partition_modularity_scores(
+                COMMUNITY_COUNT,
+                &all_hierarchy_vertices,
+                &hierarchy_internal_arcs,
+                &hierarchy_internal_arcs,
+                &stress_hierarchy_interactions[0],
+            )
+            .map(|(_, q, _)| q),
+        ];
+        stress_analysis.hierarchy_betweenness_representative_ranks =
+            super::hierarchy_directed_betweenness_ranks(
+                &stress_hierarchy_interactions,
+                &[COMMUNITY_COUNT],
+            );
         stress_analysis.interactions = stress_interactions;
         stress_analysis.hierarchy_interactions = stress_hierarchy_interactions;
         app.topology_graph_overview_cache = None;
@@ -78622,6 +78653,42 @@ mod tests {
             .iter()
             .find(|text| text.starts_with("PORTAL ROUTES"))
             .expect("large topology view exposes its route-aware hop summary status");
+        let cycle = &app.topology_graph_overview_cache.as_ref().unwrap().overview;
+        let graph = cycle
+            .screen_portal_graph
+            .as_ref()
+            .expect("cycle portal graph");
+        let (hops, target) = (1..cycle.nodes.len())
+            .filter_map(|target| {
+                graph
+                    .shortest_path(0, target)
+                    .map(|path| (path.hop_count, target))
+            })
+            .max()
+            .unwrap();
+        assert!(hops > cycle.nodes.len());
+        app.topology_portal_route_selection.select_node(0, cycle);
+        app.topology_portal_route_selection
+            .select_node(target, cycle);
+        assert_eq!(app.topology_portal_route_selection.hop_count, Some(hops));
+        let count = cycle.nodes.len();
+        let shapes = render_headless_app_frame_at(
+            &context,
+            &mut app,
+            &mut frame,
+            time + 1.0,
+            Vec::new(),
+            viewport,
+        );
+        let dots = shapes.iter().filter(|shape| matches!(&shape.shape,
+            egui::epaint::Shape::Circle(c) if c.radius == 1.3 && c.fill == egui::Color32::from_rgb(255, 211, 105))).count();
+        assert!(dots > 2);
+        assert!(
+            collect_headless_texts(&shapes)
+                .iter()
+                .any(|t| t.contains(&format!("· {hops} hops ·")))
+        );
+        eprintln!("WARM_CYCLE nodes={count} source=0 target={target} hops={hops} dots={dots}");
         eprintln!("DENSE_QUOTIENT_PORTAL_AUDIT {portal_route_text}");
         eprintln!(
             "DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms={:.3} dense_overview_ms={:.3} chart_prepare_ms={:.3} scene_setup_ms={:.3} canvas_render_ms={:.3} canvas_panel_ms={:.3} total_update_ms={:.3}",
