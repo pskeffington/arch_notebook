@@ -1,0 +1,18 @@
+Native Arch Notebook display launch recheck — 2026-12-19
+
+Desktop inventory
+  Command: wayland-info
+  Result: exit 0
+  Observed: wl_compositor v6; HDMI-A-1 2560x1440 at 143.967 Hz; /dev/dri/card1.
+
+Default Wayland application launch
+  Command: timeout 30s /tmp/arch-notebook-target/release/arch-notebook --open-case /home/sysadmin/.cache/arch-notebook-dense-10k.case.json --open-topology
+  Result: exit 1
+  Output: Error: WinitEventLoop(Os(OsError { line: 89, file: "/home/sysadmin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/winit-0.30.13/src/platform_impl/linux/wayland/event_loop/mod.rs", error: WaylandError(Connection(NoCompositor)) }))
+
+XWayland fallback
+  Command: env -u WAYLAND_DISPLAY WINIT_UNIX_BACKEND=x11 DISPLAY=:0 timeout 30s /tmp/arch-notebook-target/release/arch-notebook --open-case /home/sysadmin/.cache/arch-notebook-dense-10k.case.json --open-topology
+  Result: remained alive until timeout (status 124); no Arch Notebook window was visible in the subsequent desktop inspection.
+  Limitation: XWayland window inspection did not remain available after this attempt, so no native interaction or screenshot acceptance is claimed.
+
+Acceptance: native desktop window launch BLOCKED. The compositor and output are discoverable, but this application did not open a visible window. No screenshot was retained because the desktop capture included unrelated personal content.

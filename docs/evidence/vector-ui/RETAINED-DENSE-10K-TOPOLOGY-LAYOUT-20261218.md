@@ -329,3 +329,27 @@ The route selector already computed an exact expanded hierarchy path, but the ch
 - **FAIL / OPEN:** overview path-distance fidelity and broker-rank retention remain as recorded above; selected-route rendering does not fix those quotient-wide distortions.
 
 **Changed paths:** `src/main.rs` and this evidence report. **Next action:** run native viewport inspection and replay the real corpus when the mounted source is available; continue testing connected proxy-rich graphs and quotient path/rank distortion.
+
+
+## Schematic route interior disclosure and bounded large-path rendering
+
+**Task / owner:** continue graph UI/UX scale testing and correct route-rendering ambiguity / Codex (2026-12-19)
+**Baseline:** `4e0a462cea83c82876a614cc8b492f6cf1785830` on `codex/screen-centrality-rank-retention-20261217`
+**Fixture:** deterministic directed chain with 10,000 hidden hierarchy vertices, plus the optimized 100k-entity / 1m-link synthetic overview. No Clinton corpus was used.
+
+The prior selected-route trace drew each hidden group interior as a solid continuous curve through the group center. The route calculation is exact, but that curve is not source-node geometry; it could be mistaken for the actual internal topology. Interior route samples now render as dots, while visible inter-group ties remain solid with direction arrows. The selected-route status and topology help explicitly say that interior geometry is schematic and portal paths / hop counts are exact.
+
+A 10,000-hidden-vertex chain (10,001 exact hops) verifies that the route still expands to all hierarchy vertices for exact counts, while trace geometry stays at 11 points total. The painter emits five evenly spaced dots inside the compressed group plus boundary-port marks; visible inter-group ties remain solid. Headless UI acceptance verifies the solid visible tie, route marks, and schematic status; the topology-help text test passes.
+
+**Scale run:** `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` → exit 0, 1 passed in 3.81 s. The production view has 100,000 entities, 1,000,000 links, 10,000 hierarchy groups, 50 visible nodes, and all 52 selected ties painted; maximum preparation frame is 4.615 ms and warmed frame is 0.744 ms. In a separate 10,000-group cycle phase, portal-route audit matches 90/90 ordered pairs, but ordinary quotient path lengths shorten for 2,804/2,862 comparable pairs (maximum 9,942 hops). The source-vs-screen centrality audit remains **FAIL** at ρ `-0.492` and top-four retention `0/4`. These two phases are separate synthetic graphs.
+
+**Validation:** four portal-route tests pass, including the 10k-hidden-hop bounded trace; the topology-help and headless rendered-route tests pass. `cargo fmt --all -- --check` and `git diff --check` pass. Raw commands and test output: [route rendering and scale log](PORTAL-ROUTE-SCHEMATIC-DISPLAY-100K-20261219.log), SHA-256 `ecbee8bfe46b04ff490f7ec2ad7a2cbc92cfa6defcaa275bc7e66adc3db517ba`.
+
+**Acceptance:** dotted/solid line semantics and explicit schematic disclosure **PASS**; hidden-route drawing remains bounded at 10,000 internal vertices **PASS**; 100k/1m synthetic overview runtime **PASS**; path-distance fidelity and broker-rank retention **FAIL**; real Clinton corpus and native desktop/GPU visual acceptance **NOT VERIFIED**. **Changed paths:** `src/main.rs`, `docs/notebook-workflows.md`, `README.md`, this report, and the raw test log. **Next action:** continue with proxy-rich connected graphs and seek a quotient representation that preserves analyst-relevant path and brokerage structure without overwhelming the screen; inspect natively and validate on the real corpus when available.
+
+
+## Current native display launch recheck — 2026-12-19
+
+The display session is available to `wayland-info`: it reports `wl_compositor` v6, HDMI-A-1 at 2560×1440 / 143.967 Hz, and DRM device `/dev/dri/card1`. The application still cannot attach through its default Wayland path: launching the current optimized binary with the retained synthetic 10k case and `--open-topology` exits 1 with `WinitEventLoop ... WaylandError(Connection(NoCompositor))`. An XWayland fallback with `WAYLAND_DISPLAY` unset remained alive until the 30-second timeout but did not produce a visible Arch Notebook window. The subsequent desktop capture showed unrelated foreground applications; that capture was not retained in the repository because it included personal desktop content.
+
+**Native visual acceptance: BLOCKED** pending a supported way to launch this winit application in the active user session. This supersedes the earlier assumption that the compositor itself was absent: the compositor is discoverable, but application window initialization remains failing. Probe details: [native display launch log](PORTAL-ROUTE-NATIVE-DISPLAY-ATTEMPT-20261219.log), SHA-256 `c9b6c936de89225f38f204f2fe12022a9539e430100a9285946882b5218c3fcb`.

@@ -35242,11 +35242,10 @@ impl eframe::App for App {
                                     });
                                 if let Some(sections) = route_trace {
                                     for (_, points) in &sections {
-                                        for pair in points.windows(2) {
-                                            p.line_segment(
-                                                [pair[0], pair[1]],
-                                                egui::Stroke::new(2.5_f32, route_color),
-                                            );
+                                        for point in
+                                            dense_screen_portal_route_dot_samples(points)
+                                        {
+                                            p.circle_filled(point, 1.3, route_color);
                                         }
                                     }
                                     for pair in sections.windows(2) {
@@ -43920,7 +43919,7 @@ impl DensePortalRouteSelection {
                 .unwrap_or(0);
             let visible_ties = hop_count.saturating_sub(hidden_hops);
             return format!(
-                "DIRECTED PORTAL ROUTE · {hop_count} hops · {hidden_hops} inside groups + {visible_ties} visible ties · {groups} groups · Shift-click to replace · Esc clears"
+                "DIRECTED PORTAL ROUTE · {hop_count} hops · {hidden_hops} inside groups + {visible_ties} visible ties · {groups} groups · schematic geometry; hop counts exact · Shift-click to replace · Esc clears"
             );
         }
         if self.source_communities.is_some() && self.source_node_index(overview).is_none() {
@@ -44101,6 +44100,13 @@ fn dense_screen_portal_route_trace(
         start = end;
     }
     Some(sections)
+}
+
+fn dense_screen_portal_route_dot_samples(points: &[egui::Pos2]) -> Vec<egui::Pos2> {
+    if points.len() <= 1 {
+        return points.to_vec();
+    }
+    points.iter().step_by(2).copied().collect()
 }
 
 /// Compare existential reachability between screen groups in the exact
@@ -47276,7 +47282,7 @@ fn dense_screen_portal_hop_label(audit: ScreenPortalHopAudit) -> String {
 }
 
 fn dense_topology_compression_help_text() -> &'static str {
-    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Component cohort and isolate count tiles summarize disconnected graph instances but are not graph vertices, so structural Q, reachability, betweenness, and portal-route audits exclude those tiles and compare only actual displayed graph nodes. Screen ΔQ compares that partition with the same visible graph vertices left as separate quotient nodes, and the readout gives the included/total hierarchy-vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. The CENTRALITY RANK audit compares directed betweenness ranks using the same sampled source vertices in both graphs, mapping each source to its screen group; each group is compared with its strongest source hierarchy-vertex descendant. It reports Spearman rho and top-four retention as a rank-retention diagnostic; it does not claim a merged group has single-vertex centrality. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and internal directed shortest distances connect its portals, storing exact hop lengths inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. Component summary tiles have no single route identity; select an individual graph node for a route query. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. The top-ranked proxy in each cell, the four highest-ranked visible proxy representatives globally, and up to four highest non-zero sampled directed-betweenness hierarchy vertices remain explicit screen nodes. Betweenness anchors have a blue ring and hover rank; their visibility does not preserve compressed-graph centrality scores or ordering. Large overviews can show component cohort tiles for eligible weak components of up to 5 hierarchy vertices. Cohorts share exact vertex count, directed arc weight, reciprocal-pair count, weak cycle rank, and directed SCC count; members may have different exact topology, which the tile hover discloses. Proxy and betweenness anchors remain explicit. Cohort tiles summarize disconnected instances only and add no cross-component ties. They are available when a finer hierarchy level remains for drill-down. At the finest level, eligible linked components keep separate tiles and visible isolates may share a count tile. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Ordinary contractions do not preserve shortest paths or centrality values. The plain screen quotient does not preserve shortest paths or centrality values. CENTRALITY RANK reports n/a when either source or screen betweenness has no non-zero signal or no varying betweenness, rather than reporting a perfect rank match. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available. The route label separates hops hidden inside compressed groups from visible ties between groups, and each group on the route marks its internal hops; press Escape to clear it. Zoom or click a group to inspect finer structure."
+    "Two graph reductions are shown here. Each LOD reports directed modularity Q from distinct arcs, evaluated against the same source graph at every hierarchy level. Visible-induced Q scores the final visible-node grouping only on the hierarchy vertices and arcs in view. Component cohort and isolate count tiles summarize disconnected graph instances but are not graph vertices, so structural Q, reachability, betweenness, and portal-route audits exclude those tiles and compare only actual displayed graph nodes. Screen ΔQ compares that partition with the same visible graph vertices left as separate quotient nodes, and the readout gives the included/total hierarchy-vertex counts so viewport scope is explicit. A negative ΔQ can occur when exact role equivalence folds disconnected nodes with identical contact profiles; Q is one structural measure, not a total compression-quality score. The bounded quotient reachability audit compares the full directed screen quotient built from complete aggregate ties against the uncompressed visible hierarchy graph, independent of which reduced or forest subset the canvas currently draws. It uses existential source reachability (any represented source member can reach any represented target member); + counts pairs reachable only in the compressed graph, - counts pairs reachable in the source quotient but absent in the compressed graph. For pairs reachable in both graphs, the same bounded pass compares minimum directed hop counts, reporting how many were shortened or lengthened and the maximum absolute hop change. This unweighted comparison excludes pairs whose reachability differs. The visible status says PATHS SHORTER, PATHS LONGER, PATH DISTORTION, PATHS MATCH, or PATH DIST N/A before the hop counts. The CENTRALITY RANK audit compares directed betweenness ranks using the same sampled source vertices in both graphs, mapping each source to its screen group; each group is compared with its strongest source hierarchy-vertex descendant. It reports Spearman rho and top-four retention as a rank-retention diagnostic; it does not claim a merged group has single-vertex centrality. A separate bounded PORTAL ROUTES audit keeps boundary vertices as portals and internal directed shortest distances connect its portals, storing exact hop lengths inside each compressed node, so route lengths between displayed groups can be checked without drawing all interior nodes. It can report n/a when its work budget is exceeded or direction data is unavailable. Component summary tiles have no single route identity; select an individual graph node for a route query. These audits can run while the canvas pages edge details because they use complete hierarchy interaction summaries. When directional arc totals are missing but distinct endpoint-pair counts exist, Q uses a reciprocal-pair estimate and marks it with ≈ and PAIR EST.; this fallback assumes one arc in each direction per pair. Q describes fit to the directed configuration null model; it is not a confidence score or affiliation claim, and modularity has resolution limits. Hierarchy levels group entities with directed modularity; by default screen compression tries same-SCC neighbors first, then may merge across SCCs in bounded mode. Ordinary adjacency merges require positive directed modularity gain plus non-worsening conductance; equal-gain candidates are ordered by a compact MinHash estimate of distinct incoming/outgoing neighbor overlap. A separate role-equivalence pass groups unprotected, same-cell quotient nodes only when their weighted incoming and outgoing contact profiles match exactly; those nodes need not be connected to each other, and no internal tie is invented. Role grouping does not cross articulation separators and skips vertices incident to protected bridges, weak ties, or certified two-edge cuts. The top-ranked proxy in each cell, the four highest-ranked visible proxy representatives globally, and up to four highest non-zero sampled directed-betweenness hierarchy vertices remain explicit screen nodes. Betweenness anchors have a blue ring and hover rank; their visibility does not preserve compressed-graph centrality scores or ordering. Large overviews can show component cohort tiles for eligible weak components of up to 5 hierarchy vertices. Cohorts share exact vertex count, directed arc weight, reciprocal-pair count, weak cycle rank, and directed SCC count; members may have different exact topology, which the tile hover discloses. Proxy and betweenness anchors remain explicit. Cohort tiles summarize disconnected instances only and add no cross-component ties. They are available when a finer hierarchy level remains for drill-down. At the finest level, eligible linked components keep separate tiles and visible isolates may share a count tile. Preserve SCCs prevents screen merges across directed strongly connected components, including role groups, and disables component tiles. In bounded mode, a node spanning multiple SCCs reports that reachability may be overstated. Bridges, articulation vertices, weak ties, and uniquely paired two-edge cuts constrain ordinary merges. One undirected maximum k-core representative remains explicit per screen cell; directed in-core and out-core values are retained as exact ranges and their strongest vertices may coarsen. Counts for folded ties and records remain available in node details. Dense DAG overviews use transitive reduction. In Preserve SCCs mode, a complete bounded cyclic overview keeps inward and outward spanning trees inside each SCC and transitive-reduces the SCC condensation DAG; this preserves all-pairs reachability between displayed nodes. Certified two-edge-cut ties are restored. An incomplete DAG page preserves reachability only within that page; incomplete cyclic pages and oversized graphs use an undirected maximum spanning forest without a full-graph reachability guarantee. Ordinary contractions do not preserve shortest paths or centrality values. The plain screen quotient does not preserve shortest paths or centrality values. CENTRALITY RANK reports n/a when either source or screen betweenness has no non-zero signal or no varying betweenness, rather than reporting a perfect rank match. Shift-click a source and target screen group to highlight the exact directed portal route when its summary is available. The route label separates hops hidden inside compressed groups from visible ties between groups, and each group on the route marks its internal hops. Dotted interior geometry is schematic; portal paths and hop counts are exact. Press Escape to clear the route. Zoom or click a group to inspect finer structure."
 }
 
 fn dense_community_graph_component_tile_badge(node: &DenseCommunityGraphNode) -> Option<String> {
@@ -67228,6 +67234,11 @@ mod tests {
                 .label(&overview)
                 .contains("1 inside groups + 2 visible ties")
         );
+        assert!(
+            selection
+                .label(&overview)
+                .contains("schematic geometry; hop counts exact")
+        );
         assert_eq!(
             super::dense_screen_portal_route_internal_hop_badge(1).as_deref(),
             Some("+1h")
@@ -67317,11 +67328,73 @@ mod tests {
         assert_eq!(trace[0].1.len(), 1);
         assert_eq!(trace[1].1.len(), 9);
         assert_eq!(trace[2].1.len(), 1);
+        let dotted_interior = super::dense_screen_portal_route_dot_samples(&trace[1].1);
+        assert_eq!(dotted_interior.len(), 5);
+        assert_eq!(dotted_interior[2], trace[1].1[4]);
         assert!(trace[0].1[0].distance(overview.nodes[0].center) > 5.0);
         assert!(trace[2].1[0].distance(overview.nodes[2].center) > 5.0);
         assert!(
             trace[1].1[4].distance(overview.nodes[1].center) < 0.01,
             "the compressed group's hidden transfer is visible through its center"
+        );
+    }
+
+    #[test]
+    fn portal_route_trace_stays_bounded_through_ten_thousand_hidden_hops() {
+        const HIDDEN_VERTICES: usize = 10_000;
+        const VERTEX_COUNT: usize = HIDDEN_VERTICES + 2;
+        let mut mapping = vec![Some(1); VERTEX_COUNT];
+        mapping[0] = Some(0);
+        mapping[VERTEX_COUNT - 1] = Some(2);
+        let summaries: Vec<_> = (0..VERTEX_COUNT - 1)
+            .map(|vertex| super::HierarchyInteractionSummary {
+                first_community: vertex,
+                second_community: vertex + 1,
+                distinct_endpoint_pair_count: 1,
+                distinct_first_to_second_arc_count: 1,
+                ..Default::default()
+            })
+            .collect();
+        let (_, graph) = super::dense_screen_portal_hop_audit_and_graph(3, &mapping, &summaries);
+        let path = graph
+            .as_ref()
+            .and_then(|graph| graph.shortest_path(0, 2))
+            .expect("the directed chain route crosses the compressed middle group");
+        assert_eq!(path.hop_count, VERTEX_COUNT - 1);
+        assert_eq!(path.hierarchy_vertices.len(), VERTEX_COUNT);
+
+        let overview = super::DenseCommunityGraphOverview {
+            nodes: vec![
+                super::DenseCommunityGraphNode {
+                    center: egui::pos2(100.0, 100.0),
+                    ..Default::default()
+                },
+                super::DenseCommunityGraphNode {
+                    center: egui::pos2(300.0, 100.0),
+                    ..Default::default()
+                },
+                super::DenseCommunityGraphNode {
+                    center: egui::pos2(500.0, 100.0),
+                    ..Default::default()
+                },
+            ],
+            screen_portal_graph: graph,
+            ..Default::default()
+        };
+        let trace = super::dense_screen_portal_route_trace(
+            overview.screen_portal_graph.as_ref().unwrap(),
+            &path.hierarchy_vertices,
+            &overview,
+        )
+        .expect("the long route projects to a bounded visual trace");
+
+        assert_eq!(trace.len(), 3);
+        assert_eq!(trace[0].1.len(), 1);
+        assert_eq!(trace[1].1.len(), 9);
+        assert_eq!(trace[2].1.len(), 1);
+        assert_eq!(
+            trace.iter().map(|(_, points)| points.len()).sum::<usize>(),
+            11
         );
     }
 
@@ -82212,6 +82285,7 @@ mod tests {
             "internal directed shortest distances connect its portals",
             "same sampled source vertices in both graphs",
             "route label separates hops hidden inside compressed groups from visible ties between groups",
+            "Dotted interior geometry is schematic; portal paths and hop counts are exact",
             "The plain screen quotient does not preserve shortest paths or centrality",
             "maximum absolute hop change",
             "+ counts pairs reachable only in the compressed graph",
@@ -83103,7 +83177,21 @@ mod tests {
                 egui::epaint::Shape::LineSegment { stroke, .. }
                     if stroke.color == egui::Color32::from_rgb(255, 211, 105)
             )),
-            "the selected portal path is painted over the quotient edge"
+            "the selected visible group-to-group tie stays solid"
+        );
+        assert!(
+            route_shapes.iter().any(|clipped| matches!(
+                &clipped.shape,
+                egui::epaint::Shape::Circle(circle)
+                    if circle.fill == egui::Color32::from_rgb(255, 211, 105)
+            )),
+            "the selected portal route uses dots for schematic group interiors"
+        );
+        assert!(
+            collect_headless_texts(&route_shapes)
+                .iter()
+                .any(|text| text.contains("schematic geometry; hop counts exact")),
+            "the route status distinguishes schematic geometry from exact route counts"
         );
 
         time += 1.0 / 60.0;

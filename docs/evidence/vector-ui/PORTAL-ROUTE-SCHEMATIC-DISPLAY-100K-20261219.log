@@ -1,0 +1,184 @@
+$ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline portal_route -- --nocapture
+exit_code=0
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.47s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
+
+running 4 tests
+test tests::portal_routes_map_structural_nodes_back_to_display_nodes_around_summary_tiles ... ok
+test tests::portal_route_selection_resolves_and_retains_displayed_group_path ... ok
+test tests::portal_route_trace_uses_group_boundary_ports_and_shows_hidden_transfer ... ok
+test tests::portal_route_trace_stays_bounded_through_ten_thousand_hidden_hops ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 379 filtered out; finished in 0.02s
+
+
+$ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::topology_compression_help_explains_graph_invariants_and_summary_limits -- --exact --nocapture
+exit_code=0
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
+
+running 1 test
+test tests::topology_compression_help_explains_graph_invariants_and_summary_limits ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 382 filtered out; finished in 0.00s
+
+
+$ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::clicking_rendered_parent_node_starts_scoped_topology_drilldown -- --exact --nocapture
+exit_code=0
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/debug/build/arch-notebook/7c7fdbc713ca38b6/out/arch_notebook-7c7fdbc713ca38b6)
+
+running 1 test
+test tests::clicking_rendered_parent_node_starts_scoped_topology_drilldown ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 382 filtered out; finished in 0.25s
+
+
+$ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --release --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1
+exit_code=0
+    Finished `release` profile [optimized] target(s) in 0.21s
+     Running unittests src/main.rs (/tmp/arch-notebook-target/release/build/arch-notebook/53cc4e3ef7ff654e/out/arch_notebook-53cc4e3ef7ff654e)
+
+running 1 test
+test tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links ... DENSE_QUOTIENT_CENTRALITY CENTRALITY RANK · group vs best source node ρ -0.492 · top-four 0/4 · 50 groups
+DENSE_QUOTIENT_BACKBONE_100K entities=100000 links=1000000 communities=10000 screen_nodes=50 initially_dense=false page_edges=52 backbone_edges=52 backbone_painted=52 all_ties_painted=52
+DENSE_QUOTIENT_SCREEN_FOLD_10K groups=10000 nodes=10 edges=10 folded_pairs=99900 visible_pairs=100 folded_records=49925435 visible_records=79565 folded_cut_members=9990 visible_cut_members=10 portal_audit=Computed { compared_ordered_node_pairs: 90, changed_hop_pairs: 0, max_absolute_hop_delta: 0 }
+DENSE_QUOTIENT_SCREEN_AUDIT SCREEN Q≈+0.969 · ΔQ +0.969 · 10000/10000 · PAIR EST.
+DENSE_QUOTIENT_REACHABILITY_AUDIT quotient reach +0/-0/2862 · PATHS SHORTER · hops ↓2804/↑0/2862 · max Δ9942
+DENSE_QUOTIENT_PORTAL_AUDIT PORTAL ROUTES · exact hop summary · Δ 0/2862 · max 0
+DENSE_QUOTIENT_PREP_DIAGNOSTIC max_frame_ms=4.615 dense_overview_ms=0.180 chart_prepare_ms=0.001 scene_setup_ms=0.183 canvas_render_ms=1.547 canvas_panel_ms=1.597 total_update_ms=3.551
+DENSE_QUOTIENT_100K entities=100000 links=1000000 communities=10000 visible_nodes=50 source_ties_on_page=240 selected_quotient_edges=54 rendered_line_segments=142 center_matched_edge_segments=54 max_prepare_frame_ms=4.615 prepare_dense_overview_ms=0.180 max_warmed_frame_ms=0.744 warmed_dense_overview_ms=0.020
+DENSE_QUOTIENT_PHASES cold_chart_prepare_ms=0.001 cold_scene_setup_ms=0.183 cold_canvas_pre_scene_ms=0.008 cold_relationship_paint_ms=0.001 cold_entity_paint_ms=0.000 cold_canvas_render_ms=1.547 cold_canvas_panel_ms=1.597 cold_total_update_ms=3.551 warm_chart_prepare_ms=0.001 warm_scene_setup_ms=0.020 warm_canvas_pre_scene_ms=0.004 warm_relationship_paint_ms=0.000 warm_entity_paint_ms=0.010 warm_canvas_render_ms=0.061 warm_canvas_panel_ms=0.076 warm_total_update_ms=0.307
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 382 filtered out; finished in 3.81s
+
+
+$ CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo check --locked --offline
+exit_code=0
+    Checking arch-notebook v0.1.0 (/tmp/arch-notebook-remote-candidate)
+warning: function `quotient_neighbors` is never used
+     --> src/main.rs:23299:4
+      |
+23299 | fn quotient_neighbors(
+      |    ^^^^^^^^^^^^^^^^^^
+      |
+      = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `community_count`, `cross_community_relationship_count`, `proxy_entity_count`, and `community_centers` are never read
+     --> src/main.rs:42687:5
+      |
+42682 | struct DenseEntityOverview {
+      |        ------------------- fields in this struct
+...
+42687 |     community_count: usize,
+      |     ^^^^^^^^^^^^^^^
+42688 |     cross_community_relationship_count: usize,
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+42689 |     proxy_entity_count: usize,
+      |     ^^^^^^^^^^^^^^^^^^
+42690 |     community_centers: HashMap<usize, egui::Pos2>,
+      |     ^^^^^^^^^^^^^^^^^
+      |
+      = note: `DenseEntityOverview` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: function `dense_community_graph_overview_edge_indices` is never used
+     --> src/main.rs:43111:4
+      |
+43111 | fn dense_community_graph_overview_edge_indices(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_community_graph_overview_edge_selection` is never used
+     --> src/main.rs:43118:4
+      |
+43118 | fn dense_community_graph_overview_edge_selection(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated function `new` is never used
+     --> src/main.rs:44842:8
+      |
+44841 | impl DenseCommunityGraphOverviewCacheKey {
+      | ---------------------------------------- associated function in this implementation
+44842 |     fn new(
+      |        ^^^
+
+warning: function `cached_dense_community_graph_overview` is never used
+     --> src/main.rs:44907:4
+      |
+44907 | fn cached_dense_community_graph_overview(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `deferred_async_dense_community_graph_overview` is never used
+     --> src/main.rs:44969:4
+      |
+44969 | fn deferred_async_dense_community_graph_overview(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `deferred_dense_community_graph_overview` is never used
+     --> src/main.rs:45064:4
+      |
+45064 | fn deferred_dense_community_graph_overview(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_topology_coarsest_overview_zoom` is never used
+     --> src/main.rs:45869:4
+      |
+45869 | fn dense_topology_coarsest_overview_zoom(level_count: usize) -> f32 {
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `directed_quotient_screen_component_roots` is never used
+     --> src/main.rs:46615:4
+      |
+46615 | fn directed_quotient_screen_component_roots(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `directed_quotient_screen_component_roots_with_scc` is never used
+     --> src/main.rs:46638:4
+      |
+46638 | fn directed_quotient_screen_component_roots_with_scc(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_community_graph_overview` is never used
+     --> src/main.rs:47603:4
+      |
+47603 | fn dense_community_graph_overview(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_community_graph_overview_with_focus` is never used
+     --> src/main.rs:47643:4
+      |
+47643 | fn dense_community_graph_overview_with_focus(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_community_graph_overview_with_focus_render_data` is never used
+     --> src/main.rs:47690:4
+      |
+47690 | fn dense_community_graph_overview_with_focus_render_data(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_visible_community_interactions` is never used
+     --> src/main.rs:49485:4
+      |
+49485 | fn dense_visible_community_interactions<'a>(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `dense_visible_community_interactions_page` is never used
+     --> src/main.rs:49492:4
+      |
+49492 | fn dense_visible_community_interactions_page<'a>(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `detected_directed_community_hierarchy` is never used
+   --> src/community.rs:286:15
+    |
+286 | pub(super) fn detected_directed_community_hierarchy<'a, E, L>(
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `arch-notebook` (bin "arch-notebook") generated 17 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.96s
+
+$ cargo fmt --all -- --check
+exit_code=0
+
+$ git diff --check
+exit_code=0
