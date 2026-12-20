@@ -35135,6 +35135,7 @@ impl eframe::App for App {
                         let mut clicked_community_members = None;
                         let mut clicked_graph_cluster: Option<(egui::Pos2, egui::Pos2, Vec<usize>)> = None;
                         let mut nearest_dense_marker_hover: Option<(f32, String)> = None;
+                        let mut portal_dots = Vec::new();
                         let active_portal_route_nodes = if topology_quotient_mode {
                             self.topology_portal_route_selection
                                 .route_node_indices(&community_graph_overview)
@@ -35242,11 +35243,7 @@ impl eframe::App for App {
                                     });
                                 if let Some(sections) = route_trace {
                                     for (_, points) in &sections {
-                                        for point in
-                                            dense_screen_portal_route_dot_samples(points)
-                                        {
-                                            p.circle_filled(point, 1.3, route_color);
-                                        }
+                                        portal_dots.extend(dense_screen_portal_route_dot_samples(points));
                                     }
                                     for pair in sections.windows(2) {
                                         let (Some(from), Some(to)) = (
@@ -36216,6 +36213,10 @@ impl eframe::App for App {
                                     }
                                 }
                             }
+                        }
+                        // Keep ties beneath nodes and the schematic transfers above their fills.
+                        for point in portal_dots {
+                            p.circle_filled(point, 1.3, egui::Color32::from_rgb(255, 211, 105));
                         }
                         if let Some((center, pointer, communities)) = clicked_graph_cluster {
                             let hierarchy_level_count = self
@@ -44102,11 +44103,10 @@ fn dense_screen_portal_route_trace(
     Some(sections)
 }
 
-fn dense_screen_portal_route_dot_samples(points: &[egui::Pos2]) -> Vec<egui::Pos2> {
-    if points.len() <= 1 {
-        return points.to_vec();
-    }
-    points.iter().step_by(2).copied().collect()
+fn dense_screen_portal_route_dot_samples(
+    points: &[egui::Pos2],
+) -> impl Iterator<Item = egui::Pos2> + '_ {
+    points.iter().step_by(2).copied()
 }
 
 /// Compare existential reachability between screen groups in the exact
@@ -67328,7 +67328,8 @@ mod tests {
         assert_eq!(trace[0].1.len(), 1);
         assert_eq!(trace[1].1.len(), 9);
         assert_eq!(trace[2].1.len(), 1);
-        let dotted_interior = super::dense_screen_portal_route_dot_samples(&trace[1].1);
+        let dotted_interior: Vec<_> =
+            super::dense_screen_portal_route_dot_samples(&trace[1].1).collect();
         assert_eq!(dotted_interior.len(), 5);
         assert_eq!(dotted_interior[2], trace[1].1[4]);
         assert!(trace[0].1[0].distance(overview.nodes[0].center) > 5.0);
@@ -83179,14 +83180,31 @@ mod tests {
             )),
             "the selected visible group-to-group tie stays solid"
         );
-        assert!(
-            route_shapes.iter().any(|clipped| matches!(
-                &clipped.shape,
+        let last_node = route_shapes
+            .iter()
+            .rposition(|shape| {
+                matches!(
+                    &shape.shape, egui::epaint::Shape::Circle(circle)
+                        if circle.stroke.color == egui::Color32::from_gray(225)
+                            && node_centers.contains(&circle.center)
+                )
+            })
+            .expect("the route frame still paints the graph nodes");
+        let dots: Vec<_> = route_shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, shape)| match &shape.shape {
                 egui::epaint::Shape::Circle(circle)
                     if circle.fill == egui::Color32::from_rgb(255, 211, 105)
-            )),
-            "the selected portal route uses dots for schematic group interiors"
-        );
+                        && circle.radius == 1.3 =>
+                {
+                    Some(index)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dots.len(), 2);
+        assert!(dots[0] > last_node, "node fills must precede portal dots");
         assert!(
             collect_headless_texts(&route_shapes)
                 .iter()

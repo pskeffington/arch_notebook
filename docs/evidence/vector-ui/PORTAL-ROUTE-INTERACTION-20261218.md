@@ -212,3 +212,13 @@ Both variants produced the same scale result: 46 visible nodes; centrality ρ +0
 **Acceptance:** **PASS** for deterministic derived layout, disconnected-component separation, incomplete-page safety, and a hard 2,000-node bound. **NOT PROVEN** for fixing the native 821-node matrix appearance: the actual screenshot fixture was not replayed, edge-crossing/readability was not measured, native display access is unavailable in this session, and no Clinton corpus case file is present. The new layout is a presentation improvement, not path-faithful compression. Next: replay the 10k case in a native desktop, compare node/edge crossings and analyst navigation, then repeat with the retained Clinton case.
 
 Raw release logs: [821-node topology layout](SCREEN-TOPOLOGY-LAYOUT-821-20261218.log), [100k/1m render regression](SCREEN-TOPOLOGY-LAYOUT-100K-20261218.log).
+
+## Route overlay paint order
+
+Codex tested the production chart at baseline `1695945` with a stronger assertion in `src/main.rs`. The previous check accepted any gold circle even when a later node fill could obscure the trace. The painter now collects samples into one buffer and draws them after the node fills. Connecting lines remain below the nodes.
+
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::clicking_rendered_parent_node_starts_scoped_topology_drilldown -- --exact` failed before the fix with exit 101 and “node fills must precede portal dots”. After the fix it passed with exit 0. This 3,200-entity pointer fixture checks that both boundary dots follow the final node fill.
+- `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline portal_` passed all six checks with exit 0, including the separate 10,000-vertex interior geometry fixture.
+- `cargo fmt --all -- --check` and `git diff --check` exited 0.
+
+The interaction test covers a single tie. Native readability of a folded route remains unverified.
