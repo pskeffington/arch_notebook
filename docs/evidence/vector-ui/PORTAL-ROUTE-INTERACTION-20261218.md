@@ -222,3 +222,11 @@ Codex tested the production chart at baseline `1695945` with a stronger assertio
 - `cargo fmt --all -- --check` and `git diff --check` exited 0.
 
 The interaction test covers a single tie. Native readability of a folded route remains unverified.
+
+## Route validity after zoom
+
+Codex reproduced stale route selection on baseline `31a885f` by changing the hierarchy level while retaining identical community lists. The regression in `src/main.rs` failed before the fix with exit 101 under `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::portal_route_selection_resolves_and_retains_displayed_group_path -- --exact`.
+
+The chart now suppresses the saved path and hop count on a different level, during a missing portal summary, or if a route group becomes a count tile. Returning to the original compatible view restores the selection.
+
+`CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- portal_ clicking_rendered_parent_node_starts_scoped_topology_drilldown` exited 0 with seven passes, including the 10,000-vertex transfer fixture and headless drilldown. `cargo fmt --all -- --check` and `git diff --check` exited 0. The zoom regression changes the view model directly. Native zoom remains unverified.

@@ -43893,6 +43893,7 @@ struct DensePortalRouteSelection {
     source_communities: Option<Vec<usize>>,
     path_communities: Option<Vec<Vec<usize>>>,
     path_hierarchy_vertices: Option<Vec<usize>>,
+    path_level: usize,
     internal_hops_by_group: Option<Vec<usize>>,
     hop_count: Option<usize>,
     status: Option<String>,
@@ -43938,10 +43939,15 @@ impl DensePortalRouteSelection {
         overview
             .nodes
             .iter()
-            .position(|node| &node.communities == source)
+            .position(|node| !node.is_disconnected_component_tile && &node.communities == source)
     }
 
     fn route_node_indices(&self, overview: &DenseCommunityGraphOverview) -> Option<Vec<usize>> {
+        // Vertex IDs and hop counts are scoped to a single hierarchy level.
+        if overview.hierarchy_level != self.path_level {
+            return None;
+        }
+        let graph = overview.screen_portal_graph.as_ref()?;
         self.path_communities
             .as_ref()?
             .iter()
@@ -43949,7 +43955,15 @@ impl DensePortalRouteSelection {
                 overview
                     .nodes
                     .iter()
-                    .position(|node| &node.communities == communities)
+                    .position(|node| {
+                        !node.is_disconnected_component_tile && &node.communities == communities
+                    })
+                    .filter(|&index| {
+                        graph
+                            .display_node_to_structural_node
+                            .get(index)
+                            .is_some_and(Option::is_some)
+                    })
             })
             .collect()
     }
@@ -44033,6 +44047,7 @@ impl DensePortalRouteSelection {
             return;
         };
         self.hop_count = Some(path.hop_count);
+        self.path_level = overview.hierarchy_level;
         self.path_hierarchy_vertices = Some(path.hierarchy_vertices);
         self.internal_hops_by_group = Some(path.internal_hops_by_screen_node);
         self.path_communities = Some(path_communities);
@@ -67196,7 +67211,7 @@ mod tests {
         ];
         let (_, portal_graph) =
             super::dense_screen_portal_hop_audit_and_graph(3, &mapping, &summaries);
-        let overview = super::DenseCommunityGraphOverview {
+        let mut overview = super::DenseCommunityGraphOverview {
             nodes: vec![
                 super::DenseCommunityGraphNode {
                     communities: vec![0],
@@ -67244,6 +67259,18 @@ mod tests {
             Some("+1h")
         );
         assert_eq!(super::dense_screen_portal_route_internal_hop_badge(0), None);
+        // Base memberships may survive a zoom while hierarchy IDs change.
+        overview.hierarchy_level += 1;
+        assert!(selection.route_node_indices(&overview).is_none());
+        assert!(selection.label(&overview).contains("ROUTE GROUPS CHANGED"));
+        overview.hierarchy_level -= 1;
+        let graph = overview.screen_portal_graph.take();
+        assert!(selection.route_node_indices(&overview).is_none());
+        overview.screen_portal_graph = graph;
+        overview.nodes[1].is_disconnected_component_tile = true;
+        assert!(selection.route_node_indices(&overview).is_none());
+        overview.nodes[1].is_disconnected_component_tile = false;
+        assert_eq!(selection.route_node_indices(&overview), Some(vec![0, 1, 2]));
         let changed_overview = super::DenseCommunityGraphOverview {
             nodes: vec![super::DenseCommunityGraphNode {
                 communities: vec![99],
