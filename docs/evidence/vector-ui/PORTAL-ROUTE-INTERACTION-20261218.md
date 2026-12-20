@@ -243,3 +243,11 @@ Codex found that the stress fixture at `9da3e25` replaced the interactions but r
 | Selected route from group 0 to 1 | PASS for the rendered 9,675-hop label and route marks. The frame emitted 251 dots |
 
 `CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` exited 0 in 53.81 seconds of debug test execution. [Log](WARM-CYCLE-ROUTE-20261219.log) SHA-256 `fc5e52d357c848833f10d24ee6196f5d1e083ab2fed6907dabfddb623a7b264b`. Selection used the application model and inspected headless shapes. Native legibility and Clinton corpus behavior remain unverified.
+
+## Source broker labels
+
+Codex added labels to the topology chart in src/main.rs from baseline 8f9a69e. The chart tries eight placements per anchor and skips a label if it cannot clear the header, node markers and prior labels. Hover still gives the sampled hierarchy rank.
+
+`CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline tests::dense_community_quotient_overview_bounds_100k_nodes_and_million_links -- --ignored --exact --nocapture --test-threads=1` exited 0 in 52.15 seconds. The synthetic million-link initial frame contained Source #1 through Source #4 exactly once each (PASS). Recomputed screen rank retention remains 0/4 (FAIL). [Debug log](SOURCE-BROKER-LABELS-100K.log) SHA-256 `7682707eec889cbcb079f5115e0327c198f50e3ddc6275b62993a4a6704afcd4`.
+
+`CARGO_TARGET_DIR=/tmp/arch-notebook-target cargo test --locked --offline -- topology_compression_help topology_legend_text clinton_scale_dense_quotient` exited 0 with three passes. Formatting and diff checks exited 0. Headless text presence does not verify native readability or real mailbox behavior.
